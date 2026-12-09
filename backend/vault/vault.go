@@ -204,6 +204,11 @@ func safePath(s string) bool {
 // Name implements backend.Backend.
 func (b *Backend) Name() string { return b.name }
 
+// SupportsPeople implements backend.PeopleSupporter: in token mode a
+// person's Vault token records the user and the client acting for them
+// (login JWT claims or token metadata, subject_type "person").
+func (b *Backend) SupportsPeople() bool { return b.cfg.Mode == ModeToken }
+
 // Mode returns the configured mode.
 func (b *Backend) Mode() string { return b.cfg.Mode }
 
@@ -211,6 +216,9 @@ func (b *Backend) Mode() string { return b.cfg.Mode }
 func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Token, error) {
 	if b.cfg.Mode != ModeToken {
 		return nil, errors.New("vault: backend is in ssh mode; use it from /ssh/sign")
+	}
+	if (req.Person == nil) == (req.Grant == nil) {
+		return nil, errors.New("vault: a request names exactly one agent or person")
 	}
 	if b.cfg.Auth.Method == AuthJWT {
 		return b.issueJWTLogin(ctx, req)
@@ -244,13 +252,27 @@ func (b *Backend) issueJWTLogin(ctx context.Context, req *backend.Request) (*bac
 		}
 		role = r
 	}
-	g := req.Grant
-	jwt, err := b.loginJWT(req.Registration+":"+req.Agent.Subject, map[string]any{
-		"wag_iss": req.Agent.Issuer, "wag_sub": req.Agent.Subject, "wag_tenant": req.Agent.Tenant,
-		"wag_workspace": g.Workspace, "wag_agent_id": g.AgentID, "wag_aud_tenant": g.AudTenant,
-		"wag_registration": req.Registration, "wag_policy": req.Policy, "wag_resource": req.Resource,
-		"scope": strings.Join(req.Scopes, " "),
-	})
+	var jwt string
+	var err error
+	if p := req.Person; p != nil {
+		// sub is the local user name (never contains ':', so it cannot be
+		// an agent's "<registration>:<sub>"); the client is recorded.
+		jwt, err = b.loginJWT(p.User, map[string]any{
+			"subject_type": "person", "act": map[string]string{"sub": p.ClientID}, "client_id": p.ClientID,
+			"idjag_identity_provider": p.IdentityProvider, "idjag_iss": p.Issuer, "idjag_sub": p.Subject,
+			"idjag_tenant": p.Tenant, "idjag_user": p.User, "idjag_policy": req.Policy, "idjag_resource": req.Resource,
+			"scope": strings.Join(req.Scopes, " "),
+		})
+	} else {
+		g := req.Grant
+		jwt, err = b.loginJWT(req.Registration+":"+req.Agent.Subject, map[string]any{
+			"subject_type": "agent",
+			"wag_iss":      req.Agent.Issuer, "wag_sub": req.Agent.Subject, "wag_tenant": req.Agent.Tenant,
+			"wag_workspace": g.Workspace, "wag_agent_id": g.AgentID, "wag_aud_tenant": g.AudTenant,
+			"wag_registration": req.Registration, "wag_policy": req.Policy, "wag_resource": req.Resource,
+			"scope": strings.Join(req.Scopes, " "),
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -283,18 +305,28 @@ func (b *Backend) issueChildToken(ctx context.Context, req *backend.Request) (*b
 	if len(policies) == 0 {
 		return nil, errors.New("vault: no Vault policies configured for this rule (token.policies or params.vault_policies)")
 	}
-	g := req.Grant
 	body := map[string]any{
 		"policies":         policies,
 		"ttl":              seconds(req.TTL),
 		"explicit_max_ttl": seconds(req.TTL),
 		"renewable":        false,
-		"display_name":     "wag-" + req.Registration,
-		"meta": map[string]string{
-			"wag_iss": req.Agent.Issuer, "wag_sub": req.Agent.Subject, "wag_tenant": req.Agent.Tenant,
+	}
+	if p := req.Person; p != nil {
+		body["display_name"] = "idjag-" + p.User
+		body["meta"] = map[string]string{
+			"subject_type": "person", "idjag_user": p.User, "idjag_client": p.ClientID,
+			"idjag_identity_provider": p.IdentityProvider, "idjag_iss": p.Issuer, "idjag_sub": p.Subject,
+			"idjag_tenant": p.Tenant, "idjag_policy": req.Policy, "idjag_resource": req.Resource,
+		}
+	} else {
+		g := req.Grant
+		body["display_name"] = "wag-" + req.Registration
+		body["meta"] = map[string]string{
+			"subject_type": "agent",
+			"wag_iss":      req.Agent.Issuer, "wag_sub": req.Agent.Subject, "wag_tenant": req.Agent.Tenant,
 			"wag_workspace": g.Workspace, "wag_agent_id": g.AgentID, "wag_registration": req.Registration,
 			"wag_policy": req.Policy, "wag_resource": req.Resource,
-		},
+		}
 	}
 	s, err := b.withSelf(ctx, func(tok string) (*secret, error) {
 		return b.c.post(ctx, "auth/token/create/"+b.cfg.Token.Role, tok, body)

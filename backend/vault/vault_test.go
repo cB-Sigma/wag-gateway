@@ -318,3 +318,66 @@ func TestSSHSign(t *testing.T) {
 		t.Fatal("ssh-mode backend issued a token")
 	}
 }
+
+func personRequest(ttl time.Duration) *backend.Request {
+	return &backend.Request{
+		Person: &backend.Person{User: "alice", IdentityProvider: "corp", Issuer: "https://idp.example.com", Subject: "00u1",
+			ClientID: "desk-agent"},
+		Policy: "people", Resource: "https://vault.example.com", Scopes: []string{"read"}, TTL: ttl,
+	}
+}
+
+func TestPeople(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	fv, srv := newFakeVault(t, ks)
+	b := newBackend(t, srv, ks, Config{Auth: AuthConfig{Method: AuthJWT, Role: "people"}})
+	if !b.SupportsPeople() {
+		t.Fatal("token mode should support people")
+	}
+	if _, err := b.Issue(context.Background(), personRequest(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	c := fv.logins[0]
+	act, _ := c["act"].(map[string]any)
+	if c["sub"] != "alice" || c["subject_type"] != "person" || c["client_id"] != "desk-agent" || act["sub"] != "desk-agent" ||
+		c["idjag_identity_provider"] != "corp" || c["idjag_sub"] != "00u1" || c["idjag_policy"] != "people" {
+		t.Fatalf("login claims %v", c)
+	}
+	for k := range c {
+		if strings.HasPrefix(k, "wag_") && k != "wag_gateway" {
+			t.Fatalf("agent claim %s in a person's login", k)
+		}
+	}
+	// Agents' logins say subject_type agent.
+	if _, err := b.Issue(context.Background(), request(5*time.Minute, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if fv.logins[1]["subject_type"] != "agent" {
+		t.Fatalf("agent login %v", fv.logins[1])
+	}
+	// A request naming both, or neither, is refused.
+	both := personRequest(5 * time.Minute)
+	both.Grant = &wag.Grant{}
+	if _, err := b.Issue(context.Background(), both); err == nil {
+		t.Fatal("request with agent and person accepted")
+	}
+	if _, err := b.Issue(context.Background(), &backend.Request{TTL: time.Minute}); err == nil {
+		t.Fatal("request with neither accepted")
+	}
+
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "rid"), []byte("rid"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "sid"), []byte("sid"), 0o600)
+	b2 := newBackend(t, srv, ks, Config{
+		Auth:  AuthConfig{Method: AuthAppRole, RoleIDFile: filepath.Join(dir, "rid"), SecretIDFile: filepath.Join(dir, "sid")},
+		Token: TokenConfig{Role: "wag-agents", Policies: []string{"people"}},
+	})
+	if _, err := b2.Issue(context.Background(), personRequest(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	cr := fv.created[len(fv.created)-1]
+	meta := cr["meta"].(map[string]any)
+	if cr["display_name"] != "idjag-alice" || meta["idjag_user"] != "alice" || meta["idjag_client"] != "desk-agent" || meta["subject_type"] != "person" {
+		t.Fatalf("create body %v", cr)
+	}
+}
