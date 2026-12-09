@@ -36,5 +36,5 @@ docker compose up -d
 docker compose down -v
 ```
 
-Until the first release is published, build the gateway image yourself: run `docker build -t wag-gateway:dev .` at
-the repository root, then `export WAG_IMAGE=wag-gateway:dev`.
+The examples use `ghcr.io/cb-sigma/wag-gateway:latest`. To try a local build instead, run `docker build -t wag-gateway:dev .` at the
+repository root, then `export WAG_IMAGE=wag-gateway:dev`.
