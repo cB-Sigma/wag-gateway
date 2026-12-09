@@ -22,14 +22,15 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/cB-Sigma/wag-gateway/backend"
+	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/wag"
 )
 
 // Well-known values.
 const (
-	GrantTypeJWTBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
-	GrantProfileWAG    = "urn:ietf:params:oauth:grant-profile:wag"
+	GrantTypeJWTBearer = wag.GrantTypeJWTBearer
+	GrantProfileWAG    = wag.GrantProfileWAG
 	maxFormBytes       = 64 << 10
 )
 
@@ -62,6 +63,15 @@ type Config struct {
 	InsecureHTTPIssuer bool
 	// Extra handlers mounted on the mux (e.g. /ssh/sign).
 	Extra map[string]http.Handler
+
+	// IDJAG, Clients and People enable ID-JAGs (a client acting for a
+	// person); all three or none.
+	IDJAG   *wag.IDJAGValidator
+	Clients *Clients
+	People  *people.Directory
+	// IDJAGDefaultResource per identity provider, used when neither the
+	// grant nor the request names a resource.
+	IDJAGDefaultResource map[string]string
 }
 
 // Server is an http.Handler.
@@ -80,6 +90,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Validator == nil || cfg.Policy == nil || len(cfg.Backends) == 0 || cfg.JWKS == nil {
 		return nil, errors.New("server: validator, policy, backends and JWKS are required")
+	}
+	if (cfg.IDJAG == nil) != (cfg.Clients == nil) || (cfg.IDJAG == nil) != (cfg.People == nil) {
+		return nil, errors.New("server: ID-JAG needs the verifier, the clients and the people directory together")
 	}
 	if cfg.TokenPath == "" {
 		cfg.TokenPath = "/token"
@@ -167,16 +180,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Metadata returns the RFC 8414 document.
 func (s *Server) Metadata() map[string]any {
 	base := strings.TrimSuffix(s.cfg.Issuer, "/")
-	return map[string]any{
-		"issuer":                                 s.cfg.Issuer,
-		"authorization_endpoint":                 base + "/authorize",
-		"token_endpoint":                         s.TokenEndpoint(),
-		"jwks_uri":                               base + "/jwks.json",
-		"grant_types_supported":                  []string{GrantTypeJWTBearer},
-		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
-		"token_endpoint_auth_methods_supported":  []string{"none"},
-		"response_types_supported":               []string{},
+	return s.grantMetadata(map[string]any{
+		"authorization_endpoint":   base + "/authorize",
+		"jwks_uri":                 base + "/jwks.json",
+		"response_types_supported": []string{},
+	})
+}
+
+// grantMetadata adds issuer, token endpoint, grant types, grant profiles
+// and client authentication methods to a metadata document.
+func (s *Server) grantMetadata(base map[string]any) map[string]any {
+	m, err := wag.GrantMetadata(base, s.cfg.Issuer, s.TokenEndpoint(), s.grantProfiles(), false)
+	if err != nil { // the issuer was validated in New
+		panic(err)
 	}
+	return s.authMetadata(m)
 }
 
 func (s *Server) asMetadata(w http.ResponseWriter, _ *http.Request) {
@@ -187,18 +205,13 @@ func (s *Server) asMetadata(w http.ResponseWriter, _ *http.Request) {
 // credentials) discover the gateway's keys. The gateway issues no ID tokens.
 func (s *Server) oidcMetadata(w http.ResponseWriter, _ *http.Request) {
 	base := strings.TrimSuffix(s.cfg.Issuer, "/")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                                 s.cfg.Issuer,
-		"jwks_uri":                               base + "/jwks.json",
-		"token_endpoint":                         s.TokenEndpoint(),
-		"authorization_endpoint":                 base + "/authorize",
-		"response_types_supported":               []string{"id_token"},
-		"subject_types_supported":                []string{"public"},
-		"id_token_signing_alg_values_supported":  []string{"ES256", "EdDSA"},
-		"grant_types_supported":                  []string{GrantTypeJWTBearer},
-		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
-		"token_endpoint_auth_methods_supported":  []string{"none"},
-	}, "public, max-age=300")
+	writeJSON(w, http.StatusOK, s.grantMetadata(map[string]any{
+		"jwks_uri":                              base + "/jwks.json",
+		"authorization_endpoint":                base + "/authorize",
+		"response_types_supported":              []string{"id_token"},
+		"subject_types_supported":               []string{"public"},
+		"id_token_signing_alg_values_supported": []string{"ES256", "EdDSA"},
+	}), "public, max-age=300")
 }
 
 func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
@@ -266,7 +279,12 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 	if form.Get("grant_type") != GrantTypeJWTBearer {
 		s.refuse(w, log, &wag.Error{Code: wag.CodeUnsupportedGrantType, Reason: wag.ReasonMalformed, Actor: wag.ActorPlatform,
-			Description: "only " + GrantTypeJWTBearer + " carrying a Workload Authorization Grant is supported"}, start)
+			Description: "only " + GrantTypeJWTBearer + " carrying a Workload Authorization Grant or an ID-JAG is supported"}, start)
+		return
+	}
+	// The grant's typ alone decides which profile handles it.
+	if wag.Dispatch(form.Get("assertion")) == "idjag" {
+		s.tokenIDJAG(w, r, form, log.With("profile", "idjag"), start)
 		return
 	}
 	assertion := form.Get("assertion")
@@ -320,23 +338,34 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, log, backend.ToOAuth(err), start)
 		return
 	}
-	limit := dec.TTL + 5*time.Second
+	resp, werr := s.response(log, tok, dec.TTL, dec.Scopes)
+	if werr != nil {
+		s.refuse(w, log, werr, start)
+		return
+	}
+	log.Info("token issued", "scope", resp.Scope, "expires_in", resp.ExpiresIn, "duration", time.Since(start))
+	writeJSON(w, http.StatusOK, resp, "no-store")
+}
+
+// response checks a backend's token against the policy and builds the
+// token response.
+func (s *Server) response(log *slog.Logger, tok *backend.Token, ttl time.Duration, scopes []string) (tokenResponse, *wag.Error) {
+	limit := ttl + 5*time.Second
 	if tok.LifetimeSetDownstream {
 		limit = s.cfg.MaxDownstreamTTL
-		if tok.ExpiresIn > dec.TTL+5*time.Second {
+		if tok.ExpiresIn > ttl+5*time.Second {
 			log.Warn("downstream token outlives the policy TTL; its lifetime is set by the downstream identity system",
-				"expires_in", tok.ExpiresIn.String(), "policy_ttl", dec.TTL.String())
+				"expires_in", tok.ExpiresIn.String(), "policy_ttl", ttl.String())
 		}
 	}
 	for _, sc := range tok.Scopes {
-		if !slices.Contains(dec.Scopes, sc) && !tok.LifetimeSetDownstream {
+		if !slices.Contains(scopes, sc) && !tok.LifetimeSetDownstream {
 			log.Warn("backend granted a scope the policy did not", "scope", sc)
 		}
 	}
 	if tok.ExpiresIn <= 0 || tok.AccessToken == "" || tok.ExpiresIn > limit {
-		s.refuse(w, log, &wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
-			Err: fmt.Errorf("backend returned an empty token or a lifetime (%s) outside the policy's %s", tok.ExpiresIn, dec.TTL)}, start)
-		return
+		return tokenResponse{}, &wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
+			Err: fmt.Errorf("backend returned an empty token or a lifetime (%s) outside the policy's %s", tok.ExpiresIn, ttl)}
 	}
 	resp := tokenResponse{
 		AccessToken: tok.AccessToken,
@@ -357,11 +386,10 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 	granted := tok.Scopes
 	if granted == nil {
-		granted = dec.Scopes
+		granted = scopes
 	}
 	resp.Scope = strings.Join(granted, " ")
-	log.Info("token issued", "scope", resp.Scope, "expires_in", resp.ExpiresIn, "duration", time.Since(start))
-	writeJSON(w, http.StatusOK, resp, "no-store")
+	return resp, nil
 }
 
 func (s *Server) allow(reg string) bool {
@@ -377,6 +405,8 @@ func (s *Server) refuse(w http.ResponseWriter, log *slog.Logger, e *wag.Error, s
 	switch e.Code {
 	case wag.CodeServerError:
 		status = http.StatusInternalServerError
+	case wag.CodeInvalidClient:
+		status = http.StatusUnauthorized
 	case wag.CodeTemporarilyUnavailable:
 		status = http.StatusServiceUnavailable
 		if w.Header().Get("Retry-After") == "" {

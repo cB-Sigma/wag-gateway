@@ -340,3 +340,46 @@ func (s *seedReader) Read(p []byte) (int, error) {
 	s.buf = s.buf[n:]
 	return n, nil
 }
+
+// MintIDJAG signs a valid ID-JAG (typ oauth-id-jag+jwt) from this issuer,
+// acting as an enterprise identity provider: the person sub may use client
+// clientID at the authorization server aud, for 5 minutes. A nil override
+// deletes a claim.
+func (i *Issuer) MintIDJAG(sub, aud, clientID string, overrides map[string]any) (string, error) {
+	now := i.Now()
+	c := map[string]any{
+		"iss": i.issuer, "sub": sub, "aud": aud, "client_id": clientID,
+		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "jti": randomID(),
+	}
+	for k, v := range overrides {
+		if v == nil {
+			delete(c, k)
+		} else {
+			c[k] = v
+		}
+	}
+	h := i.Header()
+	h["typ"] = "oauth-id-jag+jwt"
+	return i.Sign(h, c)
+}
+
+// MintClientAssertion signs a private_key_jwt client assertion (RFC 7523)
+// with this issuer's key, acting as the client clientID: iss = sub =
+// clientID, aud = the authorization server's issuer, 60 s lifetime.
+func (i *Issuer) MintClientAssertion(clientID, aud string, overrides map[string]any) (string, error) {
+	now := i.Now()
+	c := map[string]any{
+		"iss": clientID, "sub": clientID, "aud": aud,
+		"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(), "jti": randomID(),
+	}
+	for k, v := range overrides {
+		if v == nil {
+			delete(c, k)
+		} else {
+			c[k] = v
+		}
+	}
+	h := i.Header()
+	h["typ"] = "client-authentication+jwt"
+	return i.Sign(h, c)
+}

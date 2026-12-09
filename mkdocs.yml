@@ -80,6 +80,7 @@ nav:
       - Quick start: quickstart.md
       - Configuration: configuration.md
       - Federation: federation.md
+      - "People (ID-JAG)": guides/id-jag.md
       - Integration examples: examples.md
       - Demos (video): demos.md
   - Platforms:

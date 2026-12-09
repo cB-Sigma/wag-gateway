@@ -1,0 +1,308 @@
+package config
+
+import (
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/cB-Sigma/wag-gateway/backend"
+	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
+	"github.com/cB-Sigma/wag-gateway/people"
+	"github.com/cB-Sigma/wag-gateway/policy"
+	"github.com/cB-Sigma/wag-gateway/replay"
+	"github.com/cB-Sigma/wag-gateway/server"
+	"github.com/cB-Sigma/wag-gateway/wag"
+)
+
+// idjagParts is the ID-JAG half of the gateway; all nil without
+// identity_providers.
+type idjagParts struct {
+	verifier        *wag.IDJAGValidator
+	clients         *server.Clients
+	people          *people.Directory
+	defaultResource map[string]string
+	idpNames        map[string]bool
+	idpScopes       map[string][]string
+	clientIDs       map[string]bool
+	keySources      []wag.Registration // for warming remote keys at startup
+}
+
+func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger *slog.Logger) (*idjagParts, error) {
+	id := &idjagParts{idpNames: map[string]bool{}, idpScopes: map[string][]string{}, clientIDs: map[string]bool{}, defaultResource: map[string]string{}}
+	fail := func(format string, a ...any) (*idjagParts, error) {
+		return nil, fmt.Errorf("config: "+format, a...)
+	}
+	if len(f.IdentityProviders) == 0 {
+		switch {
+		case len(f.Clients) > 0 || len(f.Users) > 0:
+			return fail("clients and users are for ID-JAGs; configure identity_providers too")
+		}
+		for _, p := range f.Policies {
+			if p.IdentityProvider != "" {
+				return fail("policy %q names identity_provider %q, but no identity_providers are configured", p.Name, p.IdentityProvider)
+			}
+		}
+		return id, nil
+	}
+	if len(f.Clients) == 0 {
+		return fail("identity_providers need clients: an ID-JAG is presented by an authenticated client")
+	}
+
+	// Issuer URLs of both kinds: one issuer is either a workload identity
+	// provider or an enterprise identity provider, never both (only typ
+	// would then tell its grants apart), and no client may be named after
+	// one.
+	issuerURLs := map[string]string{}
+	for _, ic := range f.Issuers {
+		iss := ic.Issuer
+		if iss == "" && ic.Profile == string(wag.ProfileClaudeTag) {
+			iss = "https://identity.anthropic.com/agents"
+		}
+		issuerURLs[normIssuer(iss)] = "issuer " + ic.Name
+	}
+	for _, ic := range f.IdentityProviders {
+		if prev, dup := issuerURLs[normIssuer(ic.Issuer)]; dup && strings.HasPrefix(prev, "issuer ") {
+			return fail("identity provider %q has the same issuer as %s; an issuer is either a workload identity provider or an enterprise identity provider", ic.Name, prev)
+		}
+		issuerURLs[normIssuer(ic.Issuer)] = "identity provider " + ic.Name
+	}
+
+	// Clients. Assertions name the issuer identifier alone (rfc7523bis).
+	audiences := []string{f.Issuer}
+	var clients []*server.Client
+	for _, cc := range f.Clients {
+		if cc.ClientID == "" || id.clientIDs[cc.ClientID] || strings.TrimSpace(cc.ClientID) != cc.ClientID || len(cc.ClientID) > 255 {
+			return fail("client ids must be unique, non-empty, at most 255 characters and without surrounding spaces (%q)", cc.ClientID)
+		}
+		if strings.HasPrefix(strings.ToLower(cc.ClientID), "wag:") {
+			return fail("client %q: ids starting with wag: are reserved for agents' tokens", cc.ClientID)
+		}
+		if what, ok := issuerURLs[normIssuer(cc.ClientID)]; ok {
+			return fail("client %q: the id is the issuer of %s", cc.ClientID, what)
+		}
+		id.clientIDs[cc.ClientID] = true
+		var c *server.Client
+		var err error
+		hasKeys := cc.Keys.Discovery || cc.Keys.JWKSURI != "" || cc.Keys.JWKSFile != "" || cc.Keys.JWKS.Kind != 0
+		switch cc.AuthMethod {
+		case server.AuthClientSecretBasic:
+			if hasKeys || len(cc.Algorithms) > 0 {
+				return fail("client %q: keys and algorithms are for private_key_jwt", cc.ClientID)
+			}
+			secret, rerr := readSecretFile(cc.SecretFile)
+			if rerr != nil || cc.SecretFile == "" {
+				return fail("client %q: secret_file is required and must be readable", cc.ClientID)
+			}
+			c, err = server.NewSecretClient(cc.ClientID, secret)
+		case server.AuthPrivateKeyJWT:
+			if cc.SecretFile != "" {
+				return fail("client %q: secret_file is for client_secret_basic", cc.ClientID)
+			}
+			if cc.Keys.Discovery {
+				return fail("client %q: discovery is not available for client keys; use jwks_uri, jwks_file or jwks", cc.ClientID)
+			}
+			if len(cc.Algorithms) == 0 {
+				cc.Algorithms = []string{"ES256"}
+			}
+			for _, a := range cc.Algorithms {
+				if !slices.Contains([]string{"ES256", "ES384", "ES512", "RS256", "PS256", "EdDSA"}, a) {
+					return fail("client %q: algorithm %q is not supported", cc.ClientID, a)
+				}
+			}
+			src, kerr := keySource("", cc.Keys, f.InsecureDev)
+			if kerr != nil {
+				return fail("client %q: %v", cc.ClientID, kerr)
+			}
+			c, err = server.NewKeyClient(cc.ClientID, wag.ClientKeys{Keys: src, Algorithms: cc.Algorithms})
+			id.keySources = append(id.keySources, wag.Registration{Name: "client " + cc.ClientID, Keys: src})
+		default:
+			return fail("client %q: auth_method must be client_secret_basic or private_key_jwt", cc.ClientID)
+		}
+		if err != nil {
+			return fail("client %q: %v", cc.ClientID, err)
+		}
+		clients = append(clients, c)
+	}
+	var err error
+	if f.IDJAG.MaxClientAssertionLifetime < 0 || f.IDJAG.MaxClientAssertionLifetime > wag.MaxClientAssertionLifetime {
+		return fail("id_jag.max_client_assertion_lifetime must be at most %s", wag.MaxClientAssertionLifetime)
+	}
+	// With the in-memory store, each private_key_jwt client keeps its
+	// assertion jtis in its own store (sized below), apart from the grants'
+	// store and from other clients. With Redis they share the one store.
+	clientCache := cache
+	if f.Replay.Type == "memory" {
+		nKey := 0
+		for _, c := range clients {
+			if c.Method == server.AuthPrivateKeyJWT {
+				nKey++
+			}
+		}
+		capacity := f.Replay.MemoryCapacity
+		if capacity <= 0 {
+			capacity = 1_000_000
+		}
+		for _, c := range clients {
+			if c.Method == server.AuthPrivateKeyJWT {
+				c.Replay = replay.NewMemory(max(capacity/max(nKey, 1), 10_000))
+			}
+		}
+		if nKey*10_000 > capacity {
+			logger.Warn("many private_key_jwt clients: each keeps at least 10000 assertion ids in memory, more than replay.memory_capacity in total",
+				"clients", nKey, "memory_capacity", capacity)
+		}
+	}
+	id.clients, err = server.NewClients(clients, wag.ClientAssertionOptions{
+		Audiences: audiences, MaxLifetime: f.IDJAG.MaxClientAssertionLifetime, ClockSkew: f.ClockSkew, Replay: clientCache,
+	})
+	if err != nil {
+		return fail("%v", err)
+	}
+
+	// Resources governed for people: those of the policies for people.
+	var resources []string
+	for _, p := range f.Policies {
+		if p.IdentityProvider == "" {
+			continue
+		}
+		for _, r := range p.Resources {
+			if !slices.Contains(resources, r) {
+				resources = append(resources, r)
+			}
+		}
+	}
+	if len(resources) == 0 {
+		return fail("identity_providers are configured but no policy for people (identity_provider) lists resources")
+	}
+
+	// Identity providers.
+	var regs []wag.IDJAGRegistration
+	dirIDPs := map[string]people.IdentityProvider{}
+	for _, ic := range f.IdentityProviders {
+		if !validName(ic.Name) || wagRegs[ic.Name] || id.idpNames[ic.Name] {
+			return fail("identity provider name %q: use letters, digits, '.', '_' or '-', unique across issuers and identity_providers", ic.Name)
+		}
+		id.idpNames[ic.Name] = true
+		src, err := keySource(ic.Issuer, ic.Keys, f.InsecureDev)
+		if err != nil {
+			return fail("identity provider %q: %v", ic.Name, err)
+		}
+		id.keySources = append(id.keySources, wag.Registration{Name: ic.Name, Keys: src})
+		for _, c := range ic.Clients {
+			if !id.clientIDs[c] {
+				return fail("identity provider %q: client %q is not in clients", ic.Name, c)
+			}
+		}
+		pol := wag.IDJAGPolicy{Subjects: ic.Subjects, Claims: ic.Claims}
+		if ic.Clients != nil {
+			pol.Clients = ic.Clients
+		}
+		if ic.SubPrefix != "" {
+			pol.SubjectPrefix = &ic.SubPrefix
+		}
+		id.idpScopes[ic.Name] = ic.Scopes
+		if ic.Scopes != nil {
+			for _, sc := range ic.Scopes {
+				if p, err := wag.ParseScope(sc); err != nil || len(p) != 1 {
+					return fail("identity provider %q: invalid scope %q", ic.Name, sc)
+				}
+			}
+			pol.Scopes = ic.Scopes
+		}
+		if ic.DefaultScope != "" {
+			pol.DefaultScope = &ic.DefaultScope
+		}
+		if ic.DefaultResource != "" {
+			if !slices.Contains(resources, ic.DefaultResource) {
+				return fail("identity provider %q: default_resource must be a resource of a policy for people", ic.Name)
+			}
+			id.defaultResource[ic.Name] = ic.DefaultResource
+		}
+		regs = append(regs, wag.IDJAGRegistration{
+			Name: ic.Name, Issuer: ic.Issuer, Keys: src, Algorithms: ic.Algorithms, MultiTenant: ic.MultiTenant,
+			Tenant: ic.Tenant, AudTenants: ic.AudTenants, MaxAssertionLifetime: ic.MaxAssertionLifetime,
+			TrustEmail: ic.TrustEmail, Policy: pol,
+		})
+		dirIDPs[ic.Name] = people.IdentityProvider{TrustEmail: ic.TrustEmail}
+	}
+	id.verifier, err = wag.NewIDJAG(regs, wag.IDJAGOptions{
+		Issuer: f.Issuer, Resources: resources, RequireResource: f.IDJAG.RequireResource,
+		MaxAssertionLifetime: f.IDJAG.MaxAssertionLifetime, ClockSkew: f.ClockSkew, Replay: cache,
+		InsecureAllowHTTPIssuers: f.InsecureDev,
+	})
+	if err != nil {
+		return fail("identity_providers: %v", err)
+	}
+
+	// Users.
+	var users []people.User
+	for _, uc := range f.Users {
+		u := people.User{Name: uc.Name, SSHPrincipals: uc.SSHPrincipals}
+		for _, l := range uc.Links {
+			u.Links = append(u.Links, people.Link{IdentityProvider: l.IdentityProvider, Subject: l.Subject, Email: l.Email})
+		}
+		users = append(users, u)
+	}
+	id.people, err = people.New(users, dirIDPs)
+	if err != nil {
+		return fail("users: %v", err)
+	}
+	if len(users) == 0 {
+		logger.Warn("identity_providers are configured but no users are linked: every ID-JAG will be refused")
+	}
+	return id, nil
+}
+
+// checkRules validates the policies for people against clients, users and
+// backends.
+func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.Backend) error {
+	for _, r := range e.Rules() {
+		if !r.IsPerson() {
+			continue
+		}
+		for _, c := range r.Match.Clients {
+			if !id.clientIDs[c] {
+				return fmt.Errorf("config: policy %q: client %q is not in clients", r.Name, c)
+			}
+		}
+		for _, u := range r.Match.Users {
+			if _, ok := id.people.User(u); !ok {
+				return fmt.Errorf("config: policy %q: user %q is not in users", r.Name, u)
+			}
+		}
+		// A policy may not grant (by default) a scope the identity
+		// provider's list would refuse when requested.
+		if idpScopes := id.idpScopes[r.IdentityProvider]; idpScopes != nil {
+			for _, sc := range append(slices.Clone(r.Scopes.Allowed), r.Scopes.Default...) {
+				if !slices.Contains(idpScopes, sc) {
+					return fmt.Errorf("config: policy %q: scope %q is not in identity provider %q's scopes", r.Name, sc, r.IdentityProvider)
+				}
+			}
+		}
+		b := backends[r.Backend]
+		if !backend.SupportsPeople(b) {
+			hint := ""
+			if _, ok := b.(*jwtbackend.Backend); ok {
+				hint = " (a jwt backend with subject: original cannot tell users from agents)"
+			}
+			return fmt.Errorf("config: policy %q: backend %q does not issue tokens for people%s", r.Name, r.Backend, hint)
+		}
+	}
+	return nil
+}
+
+// normIssuer compares issuer-like URLs loosely (case of scheme and host,
+// a trailing slash), for the "used twice" checks only.
+func normIssuer(s string) string {
+	s = strings.TrimSuffix(s, "/")
+	if i := strings.Index(s, "://"); i > 0 {
+		rest := s[i+3:]
+		host, path, _ := strings.Cut(rest, "/")
+		s = strings.ToLower(s[:i]) + "://" + strings.ToLower(host)
+		if path != "" {
+			s += "/" + path
+		}
+	}
+	return s
+}

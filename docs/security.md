@@ -66,6 +66,23 @@ failure: each refuses the request. Infrastructure failures return `temporarily_u
   is refused, except where the downstream decides lifetimes (Entra, Keycloak, Hydra), which is logged.
 - The raw grant is never forwarded. Backends authenticate as the gateway and re-sign what they need.
 
+## People (ID-JAG)
+
+- **The grant's `typ` alone decides the profile.** An ID-JAG must say `oauth-id-jag+jwt`; a WAG never passes as an
+  ID-JAG, nor the reverse.
+- **The client authenticates before the grant is read** (`client_secret_basic` with secrets of at least 32
+  characters compared as SHA-256 digests in constant time, or `private_key_jwt`). Client assertions must name the
+  client in `iss` and `sub`, name only this gateway's issuer identifier in `aud` (never its token endpoint), live at most 5 minutes by default (15 at most), carry a `jti` accepted once, and
+  have a `typ` that is absent, `JWT` or `client-authentication+jwt`. A grant or access token is never accepted as a
+  client assertion.
+- **The grant must name the authenticated client** in `client_id`, and only this gateway in `aud`.
+- **People are linked explicitly** by subject at a named identity provider. Email links need `trust_email` on the
+  identity provider and `email_verified: true` in the grant. An unlinked person is refused without saying whether the
+  person exists.
+- **Tokens for people cannot be mistaken for agents' tokens.** `sub` is a local user name, which never contains `:`.
+  `act` names the client. `protectedresource` refuses these tokens unless `AcceptPeople` is set. Only backends that
+  support people can serve policies for people.
+
 ## Not covered
 
 - **Bearer only.** A stolen grant is worth its remaining seconds (and one use). Proof of possession is an open issue
