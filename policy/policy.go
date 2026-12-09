@@ -282,6 +282,13 @@ func (r *Rule) grantScopes(g *wag.Grant, requested []string, scopePresent bool) 
 	return granted, nil
 }
 
+// Matches reports whether the rule's matcher selects the agent of g (the
+// registration must also match). Used to re-check a policy recorded in a
+// gateway access token.
+func (r *Rule) Matches(g *wag.Grant) bool {
+	return r.Registration == g.Registration && r.Match.matches(g)
+}
+
 func (m *Match) matches(g *wag.Grant) bool {
 	if m.AllAgents {
 		return true
