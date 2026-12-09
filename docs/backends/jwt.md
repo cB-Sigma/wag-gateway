@@ -4,6 +4,7 @@ The `jwt` backend issues an RFC 9068 access token signed with the gateway's key.
 `backends:` section, every policy uses it.
 
 ```yaml
+# fragment: add to a complete configuration
 backends:
   - name: default
     type: jwt

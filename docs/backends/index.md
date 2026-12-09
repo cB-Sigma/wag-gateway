@@ -3,6 +3,11 @@
 After a grant passes validation and policy, the matched rule's `backend` issues the token. Every backend gets only
 the validated claims and the policy decision, never the raw Workload Authorization Grant (WAG).
 
+These pages are the reference for each backend. For a complete, tested set-up per scenario, see the
+[guides](../guides/index.md); every `config` field is listed in the
+[configuration reference](../reference/configuration.md#backend-configuration). All backends except Entra also
+serve policies for people ([People (ID-JAG)](../guides/id-jag.md#backends)).
+
 | Backend | `type` | Token the agent gets | Per-agent identity downstream |
 | --- | --- | --- | --- |
 | [Own JWT](jwt.md) (default) | `jwt` | RFC 9068 JWT signed by the gateway, `aud` = resource | yes (`sub`, `wag` claims) |

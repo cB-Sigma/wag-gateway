@@ -51,11 +51,15 @@ type Deps struct {
 // Factory builds a backend from its config node.
 type Factory func(name string, node *yaml.Node, deps *Deps) (backend.Backend, error)
 
+// JWTConfig is the configuration of a jwt backend (backends[].config).
+type JWTConfig struct {
+	// Subject is "prefixed" (default) or "original".
+	Subject string `yaml:"subject"`
+}
+
 var factories = map[string]Factory{
 	"jwt": func(name string, node *yaml.Node, d *Deps) (backend.Backend, error) {
-		var c struct {
-			Subject string `yaml:"subject"`
-		}
+		var c JWTConfig
 		if err := DecodeNode(node, &c); err != nil {
 			return nil, err
 		}
@@ -482,13 +486,16 @@ func validName(s string) bool {
 	return true
 }
 
-func knownTypes() string {
+func knownTypes() string { return strings.Join(BackendTypes(), ", ") }
+
+// BackendTypes lists the registered backend types, sorted.
+func BackendTypes() []string {
 	var t []string
 	for k := range factories {
 		t = append(t, k)
 	}
 	sort.Strings(t)
-	return strings.Join(t, ", ")
+	return t
 }
 
 func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {

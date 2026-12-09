@@ -39,7 +39,7 @@ type Options struct {
 	// Audiences are the accepted aud values: this authorization server's
 	// issuer identifier and, optionally, its token endpoint URL. Required.
 	Audiences []string
-	// ClockSkew tolerated on exp, iat and nbf. Default 10s, at most 30s.
+	// ClockSkew tolerated on exp, iat and nbf. Default 10s, at most 60s.
 	ClockSkew time.Duration
 	// Replay makes each (issuer, tenant, jti) single-use until
 	// exp + ClockSkew. Required unless DisableReplay is set; Anthropic
