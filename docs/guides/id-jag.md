@@ -16,8 +16,10 @@ is handled:
 
 !!! note "Status"
     ID-JAG is specified in draft-ietf-oauth-identity-assertion-authz-grant-06, an OAuth working group Internet-Draft
-    and not yet an RFC. wag-gateway follows the shared behavioural contract and test vectors of
-    [oauth-wag](https://github.com/cB-Sigma/oauth-wag) (`spec/vectors/idjag.json`).
+    and not yet an RFC. wag-gateway verifies ID-JAGs with the Go `idjag` package of
+    [oauth-wag](https://github.com/cB-Sigma/oauth-wag), its reference implementation of the shared behavioural
+    contract, and runs that project's test vectors (`spec/vectors/idjag.json`) in its own tests.
+    Identity provider issuers must be `https://` URLs.
 
 ## The request
 

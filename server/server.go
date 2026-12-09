@@ -21,6 +21,8 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+
 	"github.com/cB-Sigma/wag-gateway/backend"
 	"github.com/cB-Sigma/wag-gateway/extpolicy"
 	"github.com/cB-Sigma/wag-gateway/people"
@@ -67,7 +69,7 @@ type Config struct {
 
 	// IDJAG, Clients and People enable ID-JAGs (a client acting for a
 	// person); all three or none.
-	IDJAG   *wag.IDJAGValidator
+	IDJAG   *idjag.Verifier
 	Clients *Clients
 	People  *people.Directory
 	// IDJAGDefaultResource per identity provider, used when neither the

@@ -1,15 +1,14 @@
 package vectors
 
 // Runs oauth-wag's ID-JAG vectors (testdata/idjag.json, see SOURCE-idjag)
-// against wag.IDJAGValidator: configuration errors, verification steps,
-// dispatch on typ and the metadata profiles.
+// against oauth-wag's go/idjag as this module uses it (its configuration
+// reader, this module's replay store and error conversion), plus this
+// module's dispatch on typ and metadata profiles.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"os"
@@ -18,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cB-Sigma/oauth-wag/go/config"
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+
 	"github.com/cB-Sigma/wag-gateway/replay"
 	"github.com/cB-Sigma/wag-gateway/wag"
-	"github.com/cB-Sigma/wag-gateway/wag/keys"
 )
 
 type idjagFile struct {
@@ -81,140 +82,19 @@ type idjagCase struct {
 	} `json:"steps"`
 }
 
-type idjagVerifier struct {
-	Issuer             string   `json:"issuer"`
-	Resources          []string `json:"resources"`
-	RequireResource    bool     `json:"require_resource"`
-	SingleUse          bool     `json:"single_use"`
-	ClockSkew          float64  `json:"clock_skew"`
-	MaxLifetime        float64  `json:"max_lifetime"`
-	KeyCacheTTL        float64  `json:"key_cache_ttl"`
-	KeyRefetchInterval float64  `json:"key_refetch_interval"`
-}
-
-type idjagRegistration struct {
-	ID          string          `json:"id"`
-	Issuer      string          `json:"issuer"`
-	JWKS        json.RawMessage `json:"jwks"`
-	JWKSURI     *string         `json:"jwks_uri"`
-	Discovery   *string         `json:"discovery"`
-	Algorithms  []string        `json:"algorithms"`
-	Tenant      *string         `json:"tenant"`
-	MultiTenant bool            `json:"multi_tenant"`
-	AudTenants  []string        `json:"aud_tenants"`
-	MaxLifetime *float64        `json:"max_lifetime"`
-	TrustEmail  bool            `json:"trust_email"`
-	TrustAudSub bool            `json:"trust_aud_sub"`
-	Policy      *struct {
-		Clients       []string            `json:"clients"`
-		Subjects      []string            `json:"subjects"`
-		SubjectPrefix *string             `json:"subject_prefix"`
-		Claims        map[string][]string `json:"claims"`
-		Scopes        []string            `json:"scopes"`
-		DefaultScope  *string             `json:"default_scope"`
-	} `json:"policy"`
-}
-
-func strictDecode(raw json.RawMessage, out any) error {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return errors.New("not an object")
-	}
-	for k, v := range m {
-		if string(v) == "null" {
-			return errors.New("null " + k)
-		}
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	return dec.Decode(out)
-}
-
 type idjagBuilt struct {
-	v     *wag.IDJAGValidator
+	v     *idjag.Verifier
 	clock *time.Time
 	fake  *fakeHTTP
 }
 
+// buildIDJAG builds the verifier with go/idjag's own configuration reader,
+// handing it this module's replay store.
 func buildIDJAG(c *idjagCase) (*idjagBuilt, error) {
-	var vr idjagVerifier
-	if err := strictDecode(c.Verifier, &vr); err != nil {
-		return nil, fmt.Errorf("verifier_invalid: %w", err)
-	}
-	if wag.CheckURL(vr.Issuer, true, false) != nil {
-		return nil, errors.New("issuer_invalid: verifier issuer")
-	}
-	if vr.ClockSkew < 0 || vr.ClockSkew > 60 || vr.MaxLifetime < 1 || vr.KeyCacheTTL < 1 || vr.KeyRefetchInterval < 1 {
-		return nil, errors.New("verifier_invalid")
-	}
 	clock := time.Unix(0, 0)
 	b := &idjagBuilt{clock: &clock, fake: &fakeHTTP{resp: c.HTTP, counts: map[string]int{}}}
 	now := func() time.Time { return *b.clock }
-	client := &http.Client{Transport: b.fake, Timeout: 5 * time.Second}
-	var regs []wag.IDJAGRegistration
-	for _, raw := range c.Registrations {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil || fields == nil {
-			return nil, errors.New("policy_invalid: registration is not an object")
-		}
-		if p, ok := fields["policy"]; !ok || string(p) == "null" {
-			return nil, errors.New("policy_missing")
-		}
-		var r idjagRegistration
-		if err := strictDecode(raw, &r); err != nil {
-			return nil, fmt.Errorf("policy_invalid: %w", err)
-		}
-		reg := wag.IDJAGRegistration{Name: r.ID, Issuer: r.Issuer, Algorithms: r.Algorithms, MultiTenant: r.MultiTenant,
-			AudTenants: r.AudTenants, TrustEmail: r.TrustEmail, TrustAudSub: r.TrustAudSub}
-		if r.Tenant != nil {
-			reg.Tenant = *r.Tenant
-		}
-		if r.MaxLifetime != nil {
-			if *r.MaxLifetime <= 0 {
-				return nil, errors.New("policy_invalid: max_lifetime")
-			}
-			reg.MaxAssertionLifetime = secs(*r.MaxLifetime)
-		}
-		if wag.CheckURL(r.Issuer, false, false) != nil {
-			return nil, errors.New("issuer_invalid: registration issuer")
-		}
-		nsrc := 0
-		for _, set := range []bool{r.JWKS != nil, r.JWKSURI != nil, r.Discovery != nil} {
-			if set {
-				nsrc++
-			}
-		}
-		if nsrc != 1 {
-			return nil, errors.New("keys_missing")
-		}
-		var err error
-		switch {
-		case r.JWKS != nil:
-			reg.Keys, err = keys.NewStatic(r.JWKS)
-		default:
-			opt := keys.RemoteOptions{Issuer: r.Issuer, HTTPClient: client, Now: now,
-				RefreshInterval: secs(vr.KeyCacheTTL), MinRefetchInterval: secs(vr.KeyRefetchInterval), MaxStale: 100 * 365 * 24 * time.Hour}
-			if r.JWKSURI != nil {
-				opt.JWKSURI = *r.JWKSURI
-			} else {
-				opt.Discovery, opt.DiscoveryKind = true, *r.Discovery
-			}
-			reg.Keys, err = keys.NewRemote(opt)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("keys_missing: %w", err)
-		}
-		p := r.Policy
-		reg.Policy = wag.IDJAGPolicy{Clients: p.Clients, Subjects: p.Subjects, SubjectPrefix: p.SubjectPrefix,
-			Claims: p.Claims, Scopes: p.Scopes, DefaultScope: p.DefaultScope}
-		regs = append(regs, reg)
-	}
-	opt := wag.IDJAGOptions{Issuer: vr.Issuer, Resources: vr.Resources, RequireResource: vr.RequireResource,
-		MultiUse: !vr.SingleUse, MaxAssertionLifetime: secs(vr.MaxLifetime), ClockSkew: secs(vr.ClockSkew),
-		InsecureAllowHTTPIssuers: true, Now: now}
-	if vr.ClockSkew == 0 {
-		opt.ClockSkew = time.Nanosecond // the vectors' 0 means none; the library's zero means the default
-	}
+	opt := config.Options{HTTPClient: &http.Client{Transport: b.fake, Timeout: 5 * time.Second}, Now: now}
 	if c.ReplayStore == "failing" {
 		opt.Replay = failingStore{}
 	} else {
@@ -222,10 +102,11 @@ func buildIDJAG(c *idjagCase) (*idjagBuilt, error) {
 		m.SetClock(now)
 		opt.Replay = m
 	}
-	var err error
-	if b.v, err = wag.NewIDJAG(regs, opt); err != nil {
+	v, err := idjag.FromConfig(c.Verifier, c.Registrations, opt)
+	if err != nil {
 		return nil, err
 	}
+	b.v = v
 	return b, nil
 }
 
@@ -247,8 +128,9 @@ func TestIDJAGVectors(t *testing.T) {
 				if err == nil {
 					t.Fatalf("configuration accepted; want %s", c.ConfigError)
 				}
-				if cat, _, _ := strings.Cut(err.Error(), ":"); cat != c.ConfigError {
-					t.Fatalf("configuration refused as %s; want %s (%v)", cat, c.ConfigError, err)
+				var ce *config.Error
+				if !errors.As(err, &ce) || ce.Code != c.ConfigError {
+					t.Fatalf("configuration refused as %v; want %s", err, c.ConfigError)
 				}
 				pass++
 				return
@@ -259,12 +141,13 @@ func TestIDJAGVectors(t *testing.T) {
 			for si, s := range c.Steps {
 				sec, frac := math.Modf(s.Now)
 				*b.clock = time.Unix(int64(sec), int64(frac*1e9))
-				req := wag.IDJAGRequest{ClientID: s.Request.ClientID, Scope: s.Request.Scope,
+				req := idjag.Request{ClientID: s.Request.ClientID, Scope: s.Request.Scope,
 					ActorToken: s.Request.ActorToken, DPoP: s.Request.DPoP}
 				if s.Request.Resource != nil {
 					req.Resource = *s.Request.Resource
 				}
 				r, err := b.v.Verify(context.Background(), s.Request.Assertion, req)
+				err = wag.FromIDJAG(err)
 				if !s.Expect.OK {
 					if err == nil {
 						t.Fatalf("step %d: accepted; want %s/%s", si, s.Expect.Error, s.Expect.Reason)
@@ -284,7 +167,7 @@ func TestIDJAGVectors(t *testing.T) {
 					if u.Tenant != nil {
 						tenant = *u.Tenant
 					}
-					if r.User != (wag.IDJAGUser{Issuer: u.Issuer, Tenant: tenant, Subject: u.Subject}) {
+					if r.User != (idjag.User{Issuer: u.Issuer, Tenant: tenant, Subject: u.Subject}) {
 						t.Fatalf("step %d: user %+v; want %+v", si, r.User, u)
 					}
 				}
@@ -297,20 +180,20 @@ func TestIDJAGVectors(t *testing.T) {
 				if e.Resources != nil && !slices.Equal(r.Resources, e.Resources) {
 					t.Fatalf("step %d: resources %v; want %v", si, r.Resources, e.Resources)
 				}
-				if e.Email != nil && (r.Email == nil || *r.Email != *e.Email) {
-					t.Fatalf("step %d: email %v; want %q", si, r.Email, *e.Email)
+				if e.Email != nil && r.Email != *e.Email {
+					t.Fatalf("step %d: email %q; want %q", si, r.Email, *e.Email)
 				}
-				if e.Email == nil && r.Email != nil {
-					t.Fatalf("step %d: email returned (%q); the vector expects none", si, *r.Email)
+				if e.Email == nil && r.Email != "" {
+					t.Fatalf("step %d: email returned (%q); the vector expects none", si, r.Email)
 				}
 				if want := e.EmailVerified != nil && *e.EmailVerified; r.EmailVerified != want {
 					t.Fatalf("step %d: email_verified %v; want %v", si, r.EmailVerified, want)
 				}
-				if e.AudSub != nil && (r.AudSub == nil || *r.AudSub != *e.AudSub) {
-					t.Fatalf("step %d: aud_sub %v; want %q", si, r.AudSub, *e.AudSub)
+				if e.AudSub != nil && r.AudSub != *e.AudSub {
+					t.Fatalf("step %d: aud_sub %q; want %q", si, r.AudSub, *e.AudSub)
 				}
-				if e.AudSub == nil && r.AudSub != nil {
-					t.Fatalf("step %d: aud_sub returned (%q); the vector expects none", si, *r.AudSub)
+				if e.AudSub == nil && r.AudSub != "" {
+					t.Fatalf("step %d: aud_sub returned (%q); the vector expects none", si, r.AudSub)
 				}
 				for k, want := range e.Claims {
 					if got, ok := r.Claims[k]; !ok || !jsonEqual(got, want) {
@@ -373,7 +256,7 @@ func TestIDJAGCheckThenConsume(t *testing.T) {
 		t.Fatalf("first case is %s", c.ID)
 	}
 	s := c.Steps[0]
-	req := wag.IDJAGRequest{ClientID: s.Request.ClientID, Scope: s.Request.Scope}
+	req := idjag.Request{ClientID: s.Request.ClientID, Scope: s.Request.Scope}
 	at := func(b *idjagBuilt, sec float64) { *b.clock = time.Unix(int64(sec), 0) }
 
 	b, err := buildIDJAG(c)
@@ -390,15 +273,15 @@ func TestIDJAGCheckThenConsume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at(b, float64(r.ExpiresAt().Unix())+3600)
-	if err := b.v.Consume(context.Background(), r); wag.AsError(err).Reason != wag.ReasonExpired {
+	at(b, float64(r.ExpiresAt.Unix())+3600)
+	if err := wag.FromIDJAG(b.v.Consume(context.Background(), r)); wag.AsError(err).Reason != wag.ReasonExpired {
 		t.Fatalf("consume after expiry: %v", err)
 	}
 	at(b, s.Now)
 	if err := b.v.Consume(context.Background(), r); err != nil {
 		t.Fatalf("consume: %v", err)
 	}
-	if err := b.v.Consume(context.Background(), r); wag.AsError(err).Reason != wag.ReasonReplay {
+	if err := wag.FromIDJAG(b.v.Consume(context.Background(), r)); wag.AsError(err).Reason != wag.ReasonReplay {
 		t.Fatalf("second consume: %v", err)
 	}
 }

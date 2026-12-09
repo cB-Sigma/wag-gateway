@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
 	"github.com/cB-Sigma/wag-gateway/people"
@@ -18,7 +20,7 @@ import (
 // idjagParts is the ID-JAG half of the gateway; all nil without
 // identity_providers.
 type idjagParts struct {
-	verifier        *wag.IDJAGValidator
+	verifier        *idjag.Verifier
 	clients         *server.Clients
 	people          *people.Directory
 	defaultResource map[string]string
@@ -180,7 +182,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	}
 
 	// Identity providers.
-	var regs []wag.IDJAGRegistration
+	var regs []idjag.Registration
 	dirIDPs := map[string]people.IdentityProvider{}
 	for _, ic := range f.IdentityProviders {
 		if !validName(ic.Name) || wagRegs[ic.Name] || id.idpNames[ic.Name] {
@@ -197,12 +199,9 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 				return fail("identity provider %q: client %q is not in clients", ic.Name, c)
 			}
 		}
-		pol := wag.IDJAGPolicy{Subjects: ic.Subjects, Claims: ic.Claims}
+		pol := &idjag.Policy{Subjects: ic.Subjects, Claims: ic.Claims, SubjectPrefix: ic.SubPrefix, DefaultScope: ic.DefaultScope}
 		if ic.Clients != nil {
 			pol.Clients = ic.Clients
-		}
-		if ic.SubPrefix != "" {
-			pol.SubjectPrefix = &ic.SubPrefix
 		}
 		id.idpScopes[ic.Name] = ic.Scopes
 		id.idpIssuer[ic.Name] = ic.Issuer
@@ -216,27 +215,31 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			}
 			pol.Scopes = ic.Scopes
 		}
-		if ic.DefaultScope != "" {
-			pol.DefaultScope = &ic.DefaultScope
-		}
 		if ic.DefaultResource != "" {
 			if !slices.Contains(resources, ic.DefaultResource) {
 				return fail("identity provider %q: default_resource must be a resource of a policy for people", ic.Name)
 			}
 			id.defaultResource[ic.Name] = ic.DefaultResource
 		}
-		regs = append(regs, wag.IDJAGRegistration{
-			Name: ic.Name, Issuer: ic.Issuer, Keys: src, Algorithms: ic.Algorithms, MultiTenant: ic.MultiTenant,
-			Tenant: ic.Tenant, AudTenants: ic.AudTenants, MaxAssertionLifetime: ic.MaxAssertionLifetime,
+		regs = append(regs, idjag.Registration{
+			ID: ic.Name, Issuer: ic.Issuer, Keys: src, Algorithms: ic.Algorithms, MultiTenant: ic.MultiTenant,
+			Tenant: ic.Tenant, AudTenants: ic.AudTenants, MaxLifetime: ic.MaxAssertionLifetime,
 			TrustEmail: ic.TrustEmail, Policy: pol,
 		})
 		dirIDPs[ic.Name] = people.IdentityProvider{TrustEmail: ic.TrustEmail}
 	}
-	id.verifier, err = wag.NewIDJAG(regs, wag.IDJAGOptions{
+	// go/idjag applies no defaults: use the gateway's.
+	skew, maxLife := f.ClockSkew, f.IDJAG.MaxAssertionLifetime
+	if skew == 0 {
+		skew = wag.DefaultClockSkew
+	}
+	if maxLife == 0 {
+		maxLife = wag.DefaultIDJAGMaxLifetime
+	}
+	id.verifier, err = idjag.New(idjag.Options{
 		Issuer: f.Issuer, Resources: resources, RequireResource: f.IDJAG.RequireResource,
-		MaxAssertionLifetime: f.IDJAG.MaxAssertionLifetime, ClockSkew: f.ClockSkew, Replay: cache,
-		InsecureAllowHTTPIssuers: f.InsecureDev,
-	})
+		MaxLifetime: maxLife, ClockSkew: skew, Replay: cache,
+	}, regs)
 	if err != nil {
 		return fail("identity_providers: %v", err)
 	}

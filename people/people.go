@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/cB-Sigma/wag-gateway/wag"
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
 )
 
 // UserNamePattern is what a local user name may look like: short, lower
@@ -117,7 +117,7 @@ var ErrUnknown = errors.New("people: person not linked to a local user")
 // Resolve returns the user an accepted ID-JAG names: by subject first, then
 // by email when the verifier returned one (it does so only for identity
 // providers with trust_email) and email_verified is true.
-func (d *Directory) Resolve(r *wag.IDJAGResult) (*User, error) {
+func (d *Directory) Resolve(r *idjag.Result) (*User, error) {
 	u, _, err := d.ResolveLink(r)
 	return u, err
 }
@@ -125,12 +125,12 @@ func (d *Directory) Resolve(r *wag.IDJAGResult) (*User, error) {
 // ResolveLink is Resolve that also returns an opaque id of the email link
 // used ("" when the person was linked by subject), so a later re-check can
 // test exactly that link without the token carrying the address.
-func (d *Directory) ResolveLink(r *wag.IDJAGResult) (*User, string, error) {
+func (d *Directory) ResolveLink(r *idjag.Result) (*User, string, error) {
 	if u := d.bySubject[key{r.Registration, r.User.Subject}]; u != nil {
 		return u, "", nil
 	}
-	if r.Email != nil && r.EmailVerified {
-		if e := normEmail(*r.Email); e != "" {
+	if r.Email != "" && r.EmailVerified {
+		if e := normEmail(r.Email); e != "" {
 			if u := d.byEmail[key{r.Registration, e}]; u != nil {
 				return u, EmailLinkID(r.Registration, e), nil
 			}

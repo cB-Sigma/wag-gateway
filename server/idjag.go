@@ -10,6 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+
 	"github.com/cB-Sigma/wag-gateway/backend"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/wag"
@@ -37,7 +39,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		refuse(werr, auth.basic)
 		return
 	}
-	req := wag.IDJAGRequest{
+	req := idjag.Request{
 		ClientID:   auth.clientID,
 		Resource:   form.Get("resource"),
 		ActorToken: form.Has("actor_token") || form.Has("actor_token_type"),
@@ -63,11 +65,12 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		return e
 	}
 	res, err := s.cfg.IDJAG.Check(r.Context(), form.Get("assertion"), req)
+	err = wag.FromIDJAG(err)
 	if err != nil {
 		refuse(denied(wag.AsError(err)), auth.basic)
 		return
 	}
-	log = log.With("identity_provider", res.Registration, "client", res.ClientID, "jti_sha256", hashJTI(res.JTI()))
+	log = log.With("identity_provider", res.Registration, "client", res.ClientID, "jti_sha256", hashJTI(res.JTI))
 
 	if !s.allow("idjag:" + res.Registration) {
 		w.Header().Set("Retry-After", "1")
@@ -122,7 +125,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		return
 	}
 	if err := s.cfg.IDJAG.Consume(r.Context(), res); err != nil {
-		refuse(wag.AsError(err), false)
+		refuse(wag.AsError(wag.FromIDJAG(err)), false)
 		return
 	}
 	b := s.cfg.Backends[dec.Rule.Backend]
@@ -152,7 +155,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	writeJSON(w, http.StatusOK, resp, "no-store")
 }
 
-func personOf(res *wag.IDJAGResult, u *people.User, emailLink string) *backend.Person {
+func personOf(res *idjag.Result, u *people.User, emailLink string) *backend.Person {
 	return &backend.Person{
 		User: u.Name, IdentityProvider: res.Registration, Issuer: res.User.Issuer, Tenant: res.User.Tenant,
 		Subject: res.User.Subject, ClientID: res.ClientID, SSHPrincipals: slices.Clone(u.SSHPrincipals),
