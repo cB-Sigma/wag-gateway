@@ -461,6 +461,9 @@ func (v *Validator) verify(ctx context.Context, reg *Registration, input, sig []
 // length, and PS256 uses SHA-256, MGF1-SHA-256 and a 32-byte salt (the hash
 // length), as the oauth-wag contract requires.
 func verifySignature(key any, alg string, input, sig []byte) bool {
+	if !keyFitsAlg(key, alg) { // also checked during key selection; kept here as a guard
+		return false
+	}
 	switch k := key.(type) {
 	case *ecdsa.PublicKey:
 		size := (k.Curve.Params().BitSize + 7) / 8

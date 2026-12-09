@@ -196,3 +196,25 @@ func TestDiscoveryFallbackAndBadJWKSURI(t *testing.T) {
 		t.Fatal("http jwks_uri accepted")
 	}
 }
+
+func TestParseJWKSMemberSpelling(t *testing.T) {
+	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	b, _ := json.Marshal(jose.JSONWebKey{Key: priv.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"})
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	// x5t#S256 is the registered spelling (Keycloak publishes it): the key stays usable.
+	m["x5t#S256"] = "6c2ex6CVtL6WuAmW1HMEaUVz2Bd3Hr7wW1n1jqd0XUA"
+	withThumb, _ := json.Marshal(map[string]any{"keys": []any{m}})
+	if ks, err := ParseJWKS(withThumb); err != nil || len(ks) != 1 {
+		t.Fatalf("x5t#S256: %v %v", ks, err)
+	}
+	// Duplicate members are refused, not collapsed to the last value.
+	raw := strings.TrimSuffix(string(b), "}") + `,"use":"enc","use":"sig"}`
+	if _, err := ParseJWKS([]byte(`{"keys":[` + raw + `]}`)); err == nil {
+		t.Fatal("a key with duplicate members accepted")
+	}
+	raw = strings.TrimSuffix(strings.Replace(string(b), `"kid":"k",`, "", 1), "}") + `,"kid":null,"kid":"k"}`
+	if _, err := ParseJWKS([]byte(`{"keys":[` + raw + `]}`)); err == nil {
+		t.Fatal("a null kid hidden by a duplicate accepted")
+	}
+}

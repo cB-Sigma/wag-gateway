@@ -61,10 +61,11 @@ func (s *Static) Keys(context.Context, string) ([]jose.JSONWebKey, error) {
 // key is used for its public part, as the other oauth-wag languages do.
 var privateMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k"}
 
-// jwkMembers are the member names go-jose reads; encoding/json matches them
-// case-insensitively, so a key spelling one of them in another case is skipped.
+// jwkMembers are the JWK member names (RFC 7517/7518 spelling, x5t#S256
+// included). A key spelling one of them in another case is skipped, so that
+// no parser that matches names case-insensitively reads a different key.
 var jwkMembers = []string{"kty", "crv", "x", "y", "n", "e", "kid", "alg", "use", "key_ops",
-	"x5c", "x5u", "x5t", "x5t#s256", "d", "p", "q", "dp", "dq", "qi", "oth", "k"}
+	"x5c", "x5u", "x5t", "x5t#S256", "d", "p", "q", "dp", "dq", "qi", "oth", "k"}
 
 // ParseJWKS parses a JWK Set and returns only public keys usable for
 // signature verification. Unusable entries are skipped: symmetric keys, use
@@ -128,6 +129,9 @@ func ParseJWKS(b []byte) ([]jose.JSONWebKey, error) {
 // exactPublicMembers drops private members and refuses a key whose member
 // names differ only in case from ones go-jose reads.
 func exactPublicMembers(r json.RawMessage) (json.RawMessage, bool) {
+	if hasDuplicateMembers(r) {
+		return nil, false // a map would keep only the last value; refuse instead
+	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(r, &m) != nil {
 		return nil, false
@@ -144,6 +148,32 @@ func exactPublicMembers(r json.RawMessage) (json.RawMessage, bool) {
 	}
 	out, err := json.Marshal(m)
 	return out, err == nil
+}
+
+// hasDuplicateMembers reports whether the JSON object r names a member
+// twice at its top level (or isn't an object).
+func hasDuplicateMembers(r json.RawMessage) bool {
+	dec := json.NewDecoder(bytes.NewReader(r))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return true
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return true
+		}
+		name, _ := t.(string)
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func nullMember(r json.RawMessage, names ...string) bool {
