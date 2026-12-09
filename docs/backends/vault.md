@@ -75,3 +75,16 @@ Created tokens are non-renewable with `ttl` = `explicit_max_ttl` = the policy's 
 | --- | --- |
 | `vault_role` | JWT auth role for this rule (jwt method) |
 | `vault_policies` | comma-separated Vault policies for child tokens (approle/kubernetes) |
+
+## For people (ID-JAG)
+
+Token mode also serves policies for people ([People (ID-JAG)](../guides/id-jag.md)):
+
+- **Per-person JWT login.** The login JWT's `sub` is the local user name, which never contains `:`, so it can never be
+  an agent's `<registration>:<sub>`. It carries `subject_type: person`, `client_id` and `act.sub` (the client acting
+  for the person), `idjag_identity_provider`, `idjag_iss`, `idjag_sub`, `idjag_user`, `idjag_policy` and
+  `idjag_resource`. Agents' login JWTs carry `subject_type: agent`. Bind a role to one kind with
+  `bound_claims: {subject_type: person}`, and set `user_claim: sub` so each person gets their own entity alias.
+- **Child tokens** get `display_name: idjag-<user>` and the same facts in their metadata (`idjag_user`,
+  `idjag_client`, ...).
+
