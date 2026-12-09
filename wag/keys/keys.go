@@ -1,0 +1,120 @@
+// Package keys obtains the public keys of a Workload Identity Provider for a
+// single issuer registration: from an inline JWK Set, from a JWK Set URL, or
+// from the jwks_uri of the issuer's own RFC 8414 / OpenID Connect discovery
+// document.
+//
+// Keys are only ever looked up for an issuer that an administrator registered.
+// Nothing in an assertion (jku, jwk, x5u, x5c) is ever used to locate keys.
+package keys
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+)
+
+// ErrNoKeys is returned when a source has no usable verification key.
+var ErrNoKeys = errors.New("keys: no usable verification keys")
+
+// Source returns the verification keys of one issuer registration.
+type Source interface {
+	// Keys returns the current key set. When kid is non-empty and not present
+	// in the cached set, a remote source may refetch (rate-limited) before
+	// returning. Callers must still select by kid themselves.
+	Keys(ctx context.Context, kid string) ([]jose.JSONWebKey, error)
+}
+
+// Static is a fixed, administrator-provided JWK Set.
+type Static struct {
+	keys []jose.JSONWebKey
+}
+
+// NewStatic parses a JWK Set document and keeps its public signature keys.
+func NewStatic(jwksJSON []byte) (*Static, error) {
+	ks, err := ParseJWKS(jwksJSON)
+	if err != nil {
+		return nil, err
+	}
+	return &Static{keys: ks}, nil
+}
+
+// Keys implements Source.
+func (s *Static) Keys(context.Context, string) ([]jose.JSONWebKey, error) {
+	if len(s.keys) == 0 {
+		return nil, ErrNoKeys
+	}
+	return s.keys, nil
+}
+
+// ParseJWKS parses a JWK Set and returns only public keys usable for
+// signature verification (use "sig" or unset; supported key types). Private or
+// symmetric keys cause an error so that a misconfiguration is noticed.
+func ParseJWKS(b []byte) ([]jose.JSONWebKey, error) {
+	var raw struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("keys: parse JWK Set: %w", err)
+	}
+	var out []jose.JSONWebKey
+	for i, r := range raw.Keys {
+		var k jose.JSONWebKey
+		if err := k.UnmarshalJSON(r); err != nil {
+			// Skip keys we cannot parse (e.g. unknown kty) rather than
+			// failing the whole set: issuers may publish key types we do not
+			// support alongside ones we do.
+			continue
+		}
+		if !k.IsPublic() {
+			return nil, fmt.Errorf("keys: JWK Set entry %d is not a public key", i)
+		}
+		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
+		switch k.Key.(type) {
+		case *ecdsa.PublicKey, ed25519.PublicKey, *rsa.PublicKey:
+		default:
+			continue
+		}
+		if rk, ok := k.Key.(*rsa.PublicKey); ok && rk.N.BitLen() < 2048 {
+			continue
+		}
+		out = append(out, k)
+	}
+	if len(out) == 0 {
+		return nil, ErrNoKeys
+	}
+	return out, nil
+}
+
+// cache holds a fetched key set with timing information. It is shared by the
+// remote sources.
+type cache struct {
+	mu        sync.Mutex
+	keys      []jose.JSONWebKey
+	fetchedAt time.Time // last successful fetch
+	triedAt   time.Time // last attempt, successful or not
+}
+
+func (c *cache) snapshot() ([]jose.JSONWebKey, time.Time, time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.keys, c.fetchedAt, c.triedAt
+}
+
+func hasKid(ks []jose.JSONWebKey, kid string) bool {
+	for _, k := range ks {
+		if k.KeyID == kid {
+			return true
+		}
+	}
+	return false
+}
