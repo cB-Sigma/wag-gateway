@@ -1,6 +1,7 @@
 # Install
 
 wag-gateway ships three commands:
+
 - `wag-gateway`: the gateway itself.
 - `wag`: a command-line tool that mints test grants, decodes and verifies grants, and redeems them.
 - `wag-conformance`: the conformance suite.
@@ -34,15 +35,17 @@ prefer.
 
 === "Linux and macOS"
 
+    Set `OS` to `linux` or `darwin`, and `ARCH` to `amd64` or `arm64`. To pin a release, set `V=v0.3.0` instead of
+    the first line.
+
     ```sh
     V=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cB-Sigma/wag-gateway/releases/latest); V=${V##*/}
-    # or pin one: V=v0.3.0
-    OS=linux ARCH=amd64          # or OS=darwin, ARCH=arm64
+    OS=linux ARCH=amd64
     base=https://github.com/cB-Sigma/wag-gateway/releases/download/$V
     curl -fsSLO "$base/SHA256SUMS"
     for c in wag-gateway wag wag-conformance; do curl -fsSLO "$base/${c}_${V}_${OS}_${ARCH}"; done
-    grep "_${V}_${OS}_${ARCH}\$" SHA256SUMS > sums &&
-      sha256sum -c sums &&                       # macOS: shasum -a 256 -c sums &&
+    grep "_${V}_${OS}_${ARCH}\$" SHA256SUMS > sums && [ "$(wc -l < sums)" -eq 3 ] &&
+      { sha256sum -c sums 2>/dev/null || shasum -a 256 -c sums; } &&
       mkdir -p ~/.local/bin &&
       install -m 0755 "wag-gateway_${V}_${OS}_${ARCH}" ~/.local/bin/wag-gateway &&
       install -m 0755 "wag_${V}_${OS}_${ARCH}" ~/.local/bin/wag &&
