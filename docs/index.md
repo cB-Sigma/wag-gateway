@@ -31,7 +31,20 @@ never by issuer alone unless you say so explicitly. See the [security model](sec
 
 ## Status
 
-wag-gateway follows an **individual, exploratory IETF draft**. Expect it to change as the draft does. What exists today:
+**WAG is live in Claude today**: a public beta in Claude Tag and a private beta in Claude Managed Agents (by request,
+<https://claude.com/form/workload-authorization-grants>). It is being standardised at the IETF as
+[draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant), co-authored by engineers from Anthropic, Defakto, Okta, OpenAI and
+Ping Identity ([Anthropic's announcement](https://claude.com/resources/articles/workload-authorization-grant)).
+
+WAGs come from agent platforms such as Claude Managed Agents and Claude Tag, and from agentic identity providers such as
+Defakto, which supports WAG today ([source](https://claude.com/resources/articles/workload-authorization-grant)). Whether an issuer attests the workload before it signs is that issuer's
+choice; WAG itself doesn't require it. wag-gateway accepts grants from any issuer you register.
+
+**Compatibility.** wag-gateway follows what Anthropic's implementation actually sends (for example `aud` as a
+one-element array), treats Claude Tag's token format as an opt-in profile, and is tested against the shared
+[oauth-wag](https://github.com/cB-Sigma/oauth-wag) test vectors, which are updated if the draft changes.
+
+What exists today:
 
 | Piece | Status |
 | --- | --- |

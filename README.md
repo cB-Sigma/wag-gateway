@@ -8,12 +8,23 @@
 [![License](https://img.shields.io/github/license/cB-Sigma/wag-gateway)](LICENSE)
 
 AI-agent platforms such as Claude Managed Agents and Claude Tag give every agent a short-lived signed JWT, a
-**Workload Authorization Grant (WAG)**
-([draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant)),
-and the agent presents it at an OAuth token endpoint instead of holding a secret. wag-gateway is a small, self-hosted
-OAuth authorization server that accepts those grants. It validates each one, applies your policy per agent, and
-returns a token from what you already run: its own short-lived JWT, a scoped Vault or OpenBao token, an SSH
-certificate, a Microsoft Entra token, or a Keycloak or Ory Hydra token.
+**Workload Authorization Grant (WAG)**, and the agent presents it at an OAuth token endpoint instead of holding a
+secret. wag-gateway is a small, self-hosted OAuth authorization server that accepts those grants. It validates each
+one, applies your policy per agent, and returns a token from what you already run: its own short-lived JWT, a scoped
+Vault or OpenBao token, an SSH certificate, a Microsoft Entra token, or a Keycloak or Ory Hydra token.
+
+**WAG is live in Claude today**: a public beta in Claude Tag and a private beta in Claude Managed Agents (by request,
+<https://claude.com/form/workload-authorization-grants>). It is being standardised at the IETF as
+[draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant), co-authored by engineers from Anthropic, Defakto, Okta, OpenAI and
+Ping Identity ([Anthropic's announcement](https://claude.com/resources/articles/workload-authorization-grant)).
+
+WAGs come from agent platforms such as Claude Managed Agents and Claude Tag, and from agentic identity providers such as
+Defakto, which supports WAG today ([source](https://claude.com/resources/articles/workload-authorization-grant)). Whether an issuer attests the workload before it signs is that issuer's
+choice; WAG itself doesn't require it. wag-gateway accepts grants from any issuer you register.
+
+**Compatibility.** wag-gateway follows what Anthropic's implementation actually sends (for example `aud` as a
+one-element array), treats Claude Tag's token format as an opt-in profile, and is tested against the shared
+[oauth-wag](https://github.com/cB-Sigma/oauth-wag) test vectors, which are updated if the draft changes.
 
 It works standalone with safe defaults. Every integration only narrows access, and every failure refuses.
 
@@ -81,7 +92,8 @@ documented format, not from Anthropic.
 
 Be clear-eyed before you adopt it:
 
-- **The standard is an exploratory individual draft.** It will change, and so will this.
+- **The standard is still moving.** WAG is in beta in Claude and in IETF standardisation; details may change, and
+  wag-gateway will follow (see Compatibility above).
 - **Bearer only.** Proof of possession is unspecified; grants with `cnf` are refused.
 - **No admin UI or API.** Issuers and policies live in a YAML file; a change needs a restart.
 - **No RS256 access tokens** (ES256 and EdDSA only).
