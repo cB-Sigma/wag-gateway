@@ -341,8 +341,8 @@ policies:
 		"/.well-known/openid-configuration/oauth2":       200,
 		"/oauth2/jwks.json":                              200,
 		"/.well-known/oauth-authorization-server":        404,
-		"/jwks.json":                                     404,
-		"/oauth2/authorize":                              400,
+		"/jwks.json":        404,
+		"/oauth2/authorize": 400,
 	} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
