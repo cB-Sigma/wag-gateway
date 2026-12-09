@@ -16,9 +16,9 @@ wag mint -seed demo -iss "$ISSUER" -sub "${AGENT%agent_011demo}agent_other" -aud
 get_token https://reports.example.test
 expect '.status == 400 and .body.error == "invalid_grant"' "refused by OPA"
 
-echo "== OPA is down: refused (fail closed)"
+echo "== OPA is down: refused (fail closed, retryable 503)"
 docker compose stop opa >/dev/null 2>&1
 mint_grant && get_token https://reports.example.test
-expect '.status == 400 and .body.error == "invalid_grant"' "refused while OPA is unreachable"
+expect '.status == 503 and .body.error == "temporarily_unavailable"' "refused while OPA is unreachable"
 docker compose start opa >/dev/null 2>&1
 echo PASS
