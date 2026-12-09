@@ -276,6 +276,11 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		if err := sshcert.CheckPolicy(r, deps.SSHSigners); err != nil {
 			return nil, fmt.Errorf("config: %w", err)
 		}
+		if pc, ok := backends[r.Backend].(backend.PolicyChecker); ok {
+			if err := pc.CheckPolicy(r.Name, r.TokenTTL, r.Params); err != nil {
+				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
+			}
+		}
 		if _, isJWT := backends[r.Backend].(*jwtbackend.Backend); !isJWT {
 			continue
 		}
