@@ -26,7 +26,7 @@
 const SOURCES = [
   { id: "vault", t: "HashiCorp Vault or OpenBao", d: "a token or an SSH certificate", grants: ["WAG", "ID-JAG"] },
   { id: "cloud", t: "AWS or Google Cloud", d: "temporary cloud credentials", grants: ["WAG", "ID-JAG"] },
-  { id: "kc", t: "Keycloak or Ory Hydra", d: "a token your apps already trust", grants: ["WAG"] },
+  { id: "kc", t: "Keycloak or Ory Hydra", d: "a token your apps already trust", grants: ["WAG", "ID-JAG"] },
   { id: "entra", t: "Microsoft Entra ID", d: "an Entra ID token", grants: ["WAG"] },
   { id: "own", t: "or the gateway signs its own token", d: "", grants: ["WAG", "ID-JAG"], own: true },
 ];
