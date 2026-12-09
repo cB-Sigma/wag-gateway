@@ -100,9 +100,10 @@ external_policies:
 			pdp.set(c.reply, c.status, c.delay)
 			g := e.grant(nil)
 			status, body, _ := e.post(form(g, "resource", mcp))
-			// A "no" is final; a broken or unreachable PDP is a retryable 503.
+			// A "no" or an unusable answer is final; a PDP that fails
+			// (5xx) or does not answer in time is a retryable 503.
 			want, code := 400, "invalid_grant"
-			if name != "deny" {
+			if name == "500" || name == "slow" {
 				want, code = 503, "temporarily_unavailable"
 			}
 			if status != want || body["error"] != code {

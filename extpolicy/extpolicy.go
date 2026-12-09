@@ -77,6 +77,11 @@ type Decision struct {
 	// RequestID is the X-Request-ID sent to the PDP, for correlating logs.
 	RequestID string
 	Err       error
+	// Unavailable marks an error worth retrying: the PDP could not be
+	// reached, timed out, failed with a 5xx, or its body could not be read.
+	// A PDP that answers with anything else it should not (a 4xx, an
+	// undefined OPA rule, a malformed decision) is a final refusal.
+	Unavailable bool
 }
 
 // Options configure a Client.
@@ -126,6 +131,9 @@ func New(opt Options) (*Client, error) {
 	if err != nil || u.Host == "" || u.User != nil || strings.ContainsAny(opt.URL, "?#") ||
 		(u.Scheme != "https" && (!opt.AllowHTTP || u.Scheme != "http")) {
 		return nil, fmt.Errorf("external policy %q: url must be an https URL without userinfo, query or fragment", opt.Name)
+	}
+	if p := strings.TrimSuffix(u.Path, "/"); u.RawPath != "" || (p != "" && path.Clean(p) != p) {
+		return nil, fmt.Errorf("external policy %q: the url path must be plain: no encoded characters, '.' or '..' segments, or '//'", opt.Name)
 	}
 	if opt.Kind == KindOPA && (!strings.HasPrefix(u.Path, "/v1/data/") || path.Clean(u.Path) != u.Path ||
 		strings.TrimPrefix(u.Path, "/v1/data/") == "") {
@@ -233,16 +241,17 @@ func (c *Client) Decide(ctx context.Context, req *Request) Decision {
 	}
 	resp, err := c.http.Do(hreq)
 	if err != nil {
-		return Decision{RequestID: rid, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
+		return Decision{RequestID: rid, Unavailable: true, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxResponseSize))
-		return Decision{RequestID: rid, Err: fmt.Errorf("external policy %s: HTTP %d", c.opt.Name, resp.StatusCode)}
+		return Decision{RequestID: rid, Unavailable: resp.StatusCode >= 500,
+			Err: fmt.Errorf("external policy %s: HTTP %d", c.opt.Name, resp.StatusCode)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
-		return Decision{RequestID: rid, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
+		return Decision{RequestID: rid, Unavailable: true, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
 	}
 	if len(raw) > MaxResponseSize {
 		return Decision{RequestID: rid, Err: fmt.Errorf("external policy %s: response larger than %d bytes", c.opt.Name, MaxResponseSize)}

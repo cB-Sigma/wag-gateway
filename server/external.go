@@ -22,14 +22,14 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 	pdp := s.cfg.ExternalPolicies[name]
 	var d extpolicy.Decision
 	deny := func(reason string, err error) *wag.Error {
-		log.Debug("external policy refused", "external_policy", name, "external_decision", reason,
-			"external_request_id", d.RequestID)
+		// The caller logs the refusal once, with these fields.
+		log = log.With("external_policy", name, "external_decision", reason, "external_request_id", d.RequestID)
 		code := wag.CodeInvalidGrant
 		if grant == "id-jag" {
 			// The same answer as any other refusal for a person, so it
 			// does not tell the client whether the person is linked.
 			code = wag.CodeAccessDenied
-		} else if reason == "error" {
+		} else if d.Unavailable {
 			// The grant is still good: the agent may retry it.
 			return &wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal, Actor: wag.ActorAdministrator,
 				Description: "the external policy could not be reached; retry later", Err: err}
@@ -38,7 +38,8 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 			Description: "the external policy does not allow this request", Err: err}
 	}
 	if pdp == nil { // configuration prevents this
-		return log, deny("missing", nil)
+		e := deny("missing", nil)
+		return log, e
 	}
 	req := &extpolicy.Request{
 		Subject: subject,
@@ -53,9 +54,11 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 	d = pdp.Decide(ctx, req)
 	switch {
 	case d.Err != nil:
-		return log, deny("error", d.Err)
+		e := deny("error", d.Err)
+		return log, e
 	case !d.Allowed:
-		return log, deny("deny", nil)
+		e := deny("deny", nil)
+		return log, e
 	}
 	return log.With("external_policy", name, "external_decision", "allow", "external_cached", d.Cached,
 		"external_request_id", d.RequestID), nil
