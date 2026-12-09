@@ -31,11 +31,13 @@ func TestReadPseudonymKey(t *testing.T) {
 		mode    os.FileMode
 		want    string
 	}{
-		"world-readable": {good, 0o644, "accessible to others"},
-		"group-writable": {good, 0o660, "writable by its group"},
+		"world-readable": {good, 0o644, "accessible to"},
+		"group-writable": {good, 0o660, "accessible to"},
 		"short":          {good[:31], 0o600, "at least 32"},
 		"spaces":         {strings.Repeat(" ", 40), 0o600, "at least 32"},
 		"repeated":       {strings.Repeat("ab", 20), 0o600, "at least 32"},
+		"placeholder":    {"changeme-changeme-changeme-changeme", 0o600, "at least 32"},
+		"too large":      {strings.Repeat(good, 2000), 0o600, "larger than 64 KiB"},
 	} {
 		if _, err := readPseudonymKey(write(name, c.content, c.mode)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v; want %q", name, err, c.want)

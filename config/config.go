@@ -13,9 +13,7 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -556,8 +554,9 @@ func readPseudonymKey(path string) ([]byte, error) {
 	if path == "" {
 		return nil, nil
 	}
-	// Non-blocking, so a FIFO can't stall startup; it is refused below.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // administrator-supplied path
+	// Non-blocking where possible, so a FIFO can't stall startup; it is
+	// refused below.
+	f, err := os.OpenFile(path, keyOpenFlags, 0) //nolint:gosec // administrator-supplied path
 	if err != nil {
 		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
 	}
@@ -569,12 +568,16 @@ func readPseudonymKey(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("config: pseudonym_key_file %s is not a regular file", path)
 	}
-	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o027 != 0 {
-		return nil, fmt.Errorf("config: pseudonym_key_file %s is accessible to others or writable by its group (mode %04o); chmod 600 (or 440 for a group-owned secret mount)", path, fi.Mode().Perm())
+	if err := checkKeyAccess(f, fi); err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s %w", path, err)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	const maxKey = 64 << 10
+	b, err := io.ReadAll(io.LimitReader(f, maxKey+1))
 	if err != nil {
 		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
+	}
+	if len(b) > maxKey {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s is larger than 64 KiB", path)
 	}
 	// One trailing newline (from echo or an editor), not every trailing CR
 	// or LF byte: a raw binary key may end in one.
@@ -587,8 +590,8 @@ func readPseudonymKey(path string) ([]byte, error) {
 	for _, c := range b {
 		distinct[c] = true
 	}
-	if len(b) < people.MinPseudonymKey || len(bytes.TrimSpace(b)) == 0 || len(distinct) < 8 {
-		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d random bytes, e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
+	if len(b) < people.MinPseudonymKey || len(bytes.TrimSpace(b)) == 0 || len(distinct) < 12 {
+		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d random bytes (one trailing newline is ignored), e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
 	}
 	return b, nil
 }
