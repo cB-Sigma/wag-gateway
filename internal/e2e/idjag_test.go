@@ -378,6 +378,7 @@ func TestIDJAGConfigErrors(t *testing.T) {
 		"ID-JAG lifetime cap":                        {idjagYAML("") + "id_jag:\n  max_assertion_lifetime: 8760h\n", "max_assertion_lifetime must be between"},
 		"provider lifetime cap":                      {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    max_assertion_lifetime: 720h", 1), "max_assertion_lifetime must be between"},
 		"cimd without allowed_hosts":                 {idjagYAML("") + "cimd:\n  enabled: true\n", "allowed_hosts is required"},
+		"cimd bad denied client":                     {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [agents.example.com]\n  denied_clients: [\"agents.example.com/x\"]\n", "denied_clients"},
 		"cimd wildcard TLD":                          {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [\"*.com\"]\n", "two labels"},
 		"cimd settings while disabled":               {idjagYAML("") + "cimd:\n  allowed_hosts: [agents.example.com]\n", "cimd.enabled is false"},
 		"registered client inside cimd hosts":        {strings.ReplaceAll(idjagYAML(""), keyClient, keyClient+"/app.json") + "cimd:\n  enabled: true\n  allowed_hosts: [client.example.com]\n", "may not be a client_id URL"},

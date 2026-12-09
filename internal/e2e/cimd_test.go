@@ -162,6 +162,24 @@ cimd:
 	if fetches.Load() != before {
 		t.Fatalf("forged assertions for a cached client fetched %d times", fetches.Load()-before)
 	}
+	// A flood of random client_ids with properly signed client assertions but
+	// ID-JAGs the identity provider did not sign fetches nothing: the grant
+	// is verified before any document is.
+	fakeIDP, _ := mockissuer.New(idpIss, nil)
+	before = fetches.Load()
+	for i := range 30 {
+		id := fmt.Sprintf("%s/flood-%d.json", srv.URL, i)
+		c, _ := mockissuer.New(id, nil)
+		a, _ := c.MintClientAssertion(id, gwIssuer, nil)
+		g, _ := fakeIDP.MintIDJAG("00u-alice", gwIssuer, id, nil)
+		f := form(g, "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", a)
+		if status, _, _ := e.postAs("", "", f); status != 400 {
+			t.Fatalf("forged ID-JAG: %d", status)
+		}
+	}
+	if fetches.Load() != before {
+		t.Fatalf("forged ID-JAGs caused %d fetches", fetches.Load()-before)
+	}
 	// New fetches are rate-limited per host (1/s, burst 12): new client_ids
 	// soon get 503 without a fetch ...
 	limited := false

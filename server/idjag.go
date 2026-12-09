@@ -34,21 +34,6 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 			Description: "this authorization server does not accept identity assertion grants (ID-JAG)"}, false)
 		return
 	}
-	auth, werr := s.cfg.Clients.Authenticate(r.Context(), r, form)
-	if werr != nil {
-		refuse(werr, auth.basic)
-		return
-	}
-	req := idjag.Request{
-		ClientID:   auth.clientID,
-		Resource:   form.Get("resource"),
-		ActorToken: form.Has("actor_token") || form.Has("actor_token_type"),
-		DPoP:       r.Header.Get("DPoP") != "",
-	}
-	if len(wag.SplitScope(form.Get("scope"))) > 0 {
-		sc := form.Get("scope")
-		req.Scope = &sc
-	}
 	// One description for every "this person may not" refusal, so a client
 	// cannot learn whether a person is linked or which policies exist; the
 	// reason stays in the log.
@@ -64,6 +49,35 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		}
 		return e
 	}
+	baseReq := func(clientID *string) idjag.Request {
+		rq := idjag.Request{
+			ClientID:   clientID,
+			Resource:   form.Get("resource"),
+			ActorToken: form.Has("actor_token") || form.Has("actor_token_type"),
+			DPoP:       r.Header.Get("DPoP") != "",
+		}
+		if len(wag.SplitScope(form.Get("scope"))) > 0 {
+			sc := form.Get("scope")
+			rq.Scope = &sc
+		}
+		return rq
+	}
+	// A client named by a metadata document is fetched only after its
+	// ID-JAG verifies for that client_id, so no one can make the gateway
+	// fetch documents (or spend the fetch limit) without a grant an identity
+	// provider issued to that client. Check does not spend the grant.
+	precheck := func(ctx context.Context, clientID string) *wag.Error {
+		if _, err := s.cfg.IDJAG.Check(ctx, form.Get("assertion"), baseReq(&clientID)); err != nil {
+			return denied(wag.AsError(wag.FromIDJAG(err)))
+		}
+		return nil
+	}
+	auth, werr := s.cfg.Clients.AuthenticateWith(r.Context(), r, form, precheck)
+	if werr != nil {
+		refuse(werr, auth.basic)
+		return
+	}
+	req := baseReq(auth.clientID)
 	res, err := s.cfg.IDJAG.Check(r.Context(), form.Get("assertion"), req)
 	err = wag.FromIDJAG(err)
 	if err != nil {

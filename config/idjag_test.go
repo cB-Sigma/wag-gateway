@@ -74,6 +74,9 @@ func TestCIMDSettings(t *testing.T) {
 		"https://agents.example.com//MCP":                        false, // empty segment
 		"https://AGENTS.example.com/revoked.json/":               false, // denied, loosely
 		"https://agents.example.com:8443/agent.json":             true,  // another port is another client
+		"https://agents.example.com:0443/revoked.json":           false, // zero-padded port
+		"https://agents.example.com:08443/agent.json":            false,
+		"https://agents.example.com/MCP?":                        false, // empty query
 	} {
 		if id.knownClient(c) != want {
 			t.Errorf("knownClient(%s) = %v", c, !want)

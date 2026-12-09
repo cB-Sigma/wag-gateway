@@ -97,12 +97,13 @@ func (x *CIMD) IsClient(id string) bool {
 	if x == nil || len(id) > 255 || x.Denied[NormURL(id)] || x.Trusted[NormURL(id)] {
 		return false
 	}
-	// One spelling per client: no default or empty port, percent-encoding or
-	// empty path segment, so that the trusted and denied checks above cannot
+	// One spelling per client: no default, empty or zero-padded port, empty
+	// query, percent-encoding or empty path segment, so that the trusted and denied checks above cannot
 	// be sidestepped with an equivalent URL.
 	u, err := url.Parse(id)
-	if err != nil || strings.HasSuffix(u.Host, ":") || (u.Scheme == "https" && u.Port() == "443") ||
-		(u.Scheme == "http" && u.Port() == "80") || strings.Contains(id, "%") || strings.Contains(u.Path, "//") {
+	if err != nil || strings.HasSuffix(u.Host, ":") || strings.HasPrefix(u.Port(), "0") ||
+		(u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") ||
+		u.ForceQuery || strings.Contains(id, "%") || strings.Contains(u.Path, "//") {
 		return false
 	}
 	return cimd.CheckClientID(id, x.Settings) == nil
@@ -199,6 +200,15 @@ var dummyHash = sha256.Sum256([]byte("wag-gateway: no such client"))
 // parameter, if also sent, must name the same client. A request with no
 // client authentication returns a nil clientID and no error.
 func (c *Clients) Authenticate(ctx context.Context, r *http.Request, form url.Values) (AuthResult, *wag.Error) {
+	return c.AuthenticateWith(ctx, r, form, nil)
+}
+
+// AuthenticateWith is Authenticate with a precheck for metadata-document
+// clients: it runs with the claimed client_id before the document is
+// fetched, and its refusal is returned as is. Without one, document clients
+// are refused.
+func (c *Clients) AuthenticateWith(ctx context.Context, r *http.Request, form url.Values,
+	precheck func(ctx context.Context, clientID string) *wag.Error) (AuthResult, *wag.Error) {
 	var res AuthResult
 	fail := func(desc string, err error) (AuthResult, *wag.Error) {
 		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
@@ -265,7 +275,7 @@ func (c *Clients) Authenticate(ctx context.Context, r *http.Request, form url.Va
 		}
 		cl := c.byID[uid]
 		if cl == nil && c.cimd.IsClient(uid) {
-			return c.authenticateCIMD(ctx, form, uid)
+			return c.authenticateCIMD(ctx, form, uid, precheck)
 		}
 		if cl == nil || cl.Method != AuthPrivateKeyJWT {
 			return fail("client authentication failed", nil)
@@ -321,7 +331,8 @@ var CIMDAlgorithms = []string{"ES256", "ES384", "EdDSA", "RS256", "PS256"}
 
 // authenticateCIMD resolves the client's metadata document and verifies its
 // private_key_jwt assertion with the document's keys.
-func (c *Clients) authenticateCIMD(ctx context.Context, form url.Values, uid string) (AuthResult, *wag.Error) {
+func (c *Clients) authenticateCIMD(ctx context.Context, form url.Values, uid string,
+	precheck func(ctx context.Context, clientID string) *wag.Error) (AuthResult, *wag.Error) {
 	var res AuthResult
 	// A cheap sanity check (not authentication: the claims are unverified):
 	// the assertion must claim to be this client, with a bounded jti.
@@ -330,6 +341,13 @@ func (c *Clients) authenticateCIMD(ctx context.Context, form url.Values, uid str
 		len(unverifiedClaim(ca, "jti")) > wag.MaxClientAssertionJTI {
 		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
 			Description: "client authentication failed"}
+	}
+	if precheck == nil {
+		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
+			Description: "client authentication failed"}
+	}
+	if e := precheck(ctx, uid); e != nil {
+		return res, e
 	}
 	md, err := c.cimd.Resolver.Resolve(ctx, uid)
 	if err != nil {
