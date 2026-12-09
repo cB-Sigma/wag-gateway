@@ -27,7 +27,7 @@ backends:
   - name: gcp-direct
     type: gcp
     config:
-      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/agents/providers/wag-gateway
+      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/agents-direct/providers/wag-gateway   # its own pool
       return_federated_token: true
 
 policies:

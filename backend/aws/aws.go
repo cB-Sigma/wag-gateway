@@ -112,8 +112,11 @@ var (
 	policyARN   = regexp.MustCompile(`^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/[\w+=,.@/-]{1,512}$`)
 	region      = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
 	sessionChar = regexp.MustCompile(`[^\w+=,.@-]`)
-	tagValue    = regexp.MustCompile(`[^\p{L}\p{Z}\p{N}_.:/=+\-@]`)
-	tagSources  = map[string]string{"workspace": "wag_workspace", "agent_id": "wag_agent_id", "registration": "wag_registration",
+	// stsHost admits AWS STS endpoints only (global, regional, FIPS,
+	// dual-stack, China), not other *.amazonaws.com hosts customers control.
+	stsHost    = regexp.MustCompile(`^sts(-fips)?(\.[a-z0-9-]+)?\.(amazonaws\.com(\.cn)?|api\.aws)$`)
+	tagValue   = regexp.MustCompile(`[^\p{L}\p{Z}\p{N}_.:/=+\-@]`)
+	tagSources = map[string]string{"workspace": "wag_workspace", "agent_id": "wag_agent_id", "registration": "wag_registration",
 		"tenant": "wag_tenant", "policy": "wag_policy"}
 )
 
@@ -143,8 +146,7 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 		(u.Scheme != "https" && (u.Scheme != "http" || !cfg.AllowHTTP)) {
 		return nil, errors.New("aws: sts_endpoint must be an https URL without query or credentials")
 	}
-	if h := strings.ToLower(u.Hostname()); !cfg.AllowHTTP && !strings.HasSuffix(h, ".amazonaws.com") &&
-		!strings.HasSuffix(h, ".amazonaws.com.cn") && !strings.HasSuffix(h, ".api.aws") {
+	if h := strings.ToLower(u.Hostname()); !cfg.AllowHTTP && !stsHost.MatchString(h) {
 		// Every web identity token sent there is exchangeable at real STS.
 		return nil, fmt.Errorf("aws: sts_endpoint host %q is not an AWS STS endpoint (other hosts need insecure_dev)", h)
 	}

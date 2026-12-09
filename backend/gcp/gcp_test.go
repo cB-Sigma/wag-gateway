@@ -215,11 +215,11 @@ func TestFederatedScopes(t *testing.T) {
 	b := setup(t, Config{ReturnFederatedToken: true}, g)
 	r := req()
 	r.Params = map[string]string{"gcp_scopes": "https://www.googleapis.com/auth/bigquery.readonly"}
-	if _, err := b.Issue(context.Background(), r); err != nil {
-		t.Fatal(err)
+	if _, err := b.Issue(context.Background(), r); err == nil {
+		t.Fatal("gcp_scopes on a federated-token backend: nothing confirms Google narrows the token")
 	}
-	if g.stsBodies[0]["scope"] != "https://www.googleapis.com/auth/bigquery.readonly" {
-		t.Fatalf("a federated token carries the requested scope: %v", g.stsBodies[0])
+	if _, err := b.Issue(context.Background(), req()); err != nil || g.stsBodies[0]["scope"] != cloudPlatform {
+		t.Fatalf("federated token: %v %v", err, g.stsBodies)
 	}
 }
 
@@ -295,6 +295,7 @@ func TestConfigAndPolicyValidation(t *testing.T) {
 		{WorkloadIdentityProvider: provider, Scopes: []string{"email"}},
 		{WorkloadIdentityProvider: provider, STSEndpoint: "http://sts.local/v1/token"},
 		{WorkloadIdentityProvider: provider, STSEndpoint: "https://sts.attacker.example/v1/token"},
+		{WorkloadIdentityProvider: provider, STSEndpoint: "https://my-bucket.storage.googleapis.com/v1/token"},
 		{WorkloadIdentityProvider: provider, GoogleSubjectClaim: "email"},
 	} {
 		if _, err := New("gcp", c, "https://wag.example.com", ks); err == nil {

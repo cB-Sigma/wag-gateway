@@ -268,7 +268,9 @@ func TestNewValidation(t *testing.T) {
 		{RoleARN: "role"},
 		{Output: "both"},
 		{SessionTags: []string{"email"}},
-		{STSEndpoint: "https://sts.attacker.example"}, // not AWS: tokens sent there would be exchangeable
+		{STSEndpoint: "https://sts.attacker.example"},       // not AWS: tokens sent there would be exchangeable
+		{STSEndpoint: "https://my-bucket.s3.amazonaws.com"}, // AWS, but not STS: customer-controlled
+		{STSEndpoint: "https://abc.execute-api.us-east-1.amazonaws.com"},
 	} {
 		if _, err := New("aws", c, "https://wag.example.com", ks); err == nil {
 			t.Errorf("accepted %+v", c)
@@ -280,6 +282,12 @@ func TestNewValidation(t *testing.T) {
 	}
 	if _, err := New("aws", Config{STSEndpoint: "http://moto:5000", AllowHTTP: true}, "http://localhost:8080", ks); err != nil {
 		t.Fatal(err)
+	}
+	for _, ok := range []string{"https://sts.amazonaws.com", "https://sts.us-gov-west-1.amazonaws.com", "https://sts-fips.us-east-1.amazonaws.com",
+		"https://sts.eu-west-1.api.aws", "https://sts.cn-north-1.amazonaws.com.cn"} {
+		if _, err := New("aws", Config{STSEndpoint: ok}, "https://wag.example.com", ks); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
 	}
 }
 

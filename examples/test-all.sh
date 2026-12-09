@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ./common/setup.sh
+./check-configs.sh
 examples=("$@"); [ ${#examples[@]} -gt 0 ] || examples=(vault openbao ssh-certs keycloak hydra mcp-server aws kubernetes)
 for ex in "${examples[@]}"; do
   echo "######## $ex"

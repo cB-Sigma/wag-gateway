@@ -40,7 +40,9 @@ Each per-agent JWT has the same shape:
 - `aud`: one per downstream system;
 - plus claims naming the agent's workspace, agent ID, tenant, registration and the policy that admitted it.
 
-Every downstream trust rule should condition on **audience and subject (or claims)**, never on the issuer alone. The
+Every downstream trust rule should condition on **audience and subject (or claims)**, never on the issuer alone.
+Workspace and agent IDs come from each issuer and are not unique across registrations: if you register more than one
+issuer, condition on `wag_registration` (or the `<registration>:` prefix of `sub`) as well. The
 gateway refuses configurations where two kinds of backend share an audience, and refuses gateway access tokens for any
 backend's audience.
 

@@ -22,9 +22,17 @@ gcloud iam service-accounts add-iam-policy-binding bucket-reader@my-project.iam.
   --role=roles/iam.workloadIdentityUser \
   --member="principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/agents/attribute.policy/bucket-readers"
 
+# The federated-token backend has its own pool (the gateway refuses one pool for both kinds):
+gcloud iam workload-identity-pools create agents-direct --location=global
+gcloud iam workload-identity-pools providers create-oidc wag-gateway \
+  --location=global --workload-identity-pool=agents-direct \
+  --issuer-uri=https://wag.example.com \
+  --attribute-mapping="google.subject=assertion.sub,attribute.policy=assertion.wag_policy" \
+  --attribute-condition="assertion.wag_registration == 'acme'"
+
 # The bigquery-direct policy's federated principals get BigQuery access directly:
 gcloud projects add-iam-policy-binding my-project --role=roles/bigquery.dataViewer \
-  --member="principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/agents/attribute.policy/bigquery-direct"
+  --member="principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/agents-direct/attribute.policy/bigquery-direct"
 ```
 
 See [docs/backends/gcp.md](../../docs/backends/gcp.md), including why `return_federated_token` is a separate backend.

@@ -29,7 +29,7 @@ backends:
   - name: gcp-direct
     type: gcp
     config:
-      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/agents/providers/wag-gateway
+      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/agents-direct/providers/wag-gateway   # its own pool
       return_federated_token: true        # no impersonation: see below
 
 policies:
@@ -49,8 +49,9 @@ Google OAuth scopes requested). The `scope` member stays reserved for the policy
 know about.
 
 When impersonating, the gateway exchanges its JWT for a `cloud-platform` federated token, which
-`generateAccessToken` requires. The scopes in `gcp_scopes` go to the service account's token. With
-`return_federated_token`, they go to the federated token itself.
+`generateAccessToken` requires. The scopes in `gcp_scopes` go to the service account's token. A federated token
+(`return_federated_token`) is always `cloud-platform`; IAM bindings, not scopes, limit it, and `gcp_scopes` is refused
+on such a backend.
 
 ## The JWT
 
@@ -79,9 +80,12 @@ gcloud iam workload-identity-pools providers create-oidc wag-gateway \
   --attribute-condition="assertion.wag_registration == 'acme'"
 ```
 
+- **Separate pools:** the federated-token backend (`gcp-direct` above) uses its own pool, `agents-direct`. The gateway
+  refuses one pool shared by both kinds of backend.
 - **Attribute condition:** accept only the registrations you mean. Every per-agent JWT shares the gateway's issuer;
   the audience keeps them apart (the gateway refuses configurations where two backend types share an audience).
-- **Endpoints:** overrides of `sts_endpoint` and `iam_credentials_endpoint` must be `*.googleapis.com` hosts unless
+- **Endpoints:** overrides of `sts_endpoint` and `iam_credentials_endpoint` must be `sts.googleapis.com`,
+  `iamcredentials.googleapis.com` or a Private Service Connect `*.p.googleapis.com` host unless
   `insecure_dev` is on: a JWT sent elsewhere could be exchanged at Google's STS.
 - **Keys:** Google fetches the JWKS from the issuer's discovery document. An issuer Google can't reach, or one with a
   self-signed certificate, can upload its JWKS instead (`--jwk-json-path`, up to 8 keys; update it on rotation).

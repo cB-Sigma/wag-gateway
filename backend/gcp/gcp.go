@@ -163,7 +163,8 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 			(u.Scheme != "https" && (u.Scheme != "http" || !cfg.AllowHTTP)) {
 			return nil, fmt.Errorf("gcp: endpoint %q must be an https URL without query or credentials", e)
 		}
-		if h := strings.ToLower(u.Hostname()); !cfg.AllowHTTP && !strings.HasSuffix(h, ".googleapis.com") {
+		if h := strings.ToLower(u.Hostname()); !cfg.AllowHTTP && h != "sts.googleapis.com" && h != "iamcredentials.googleapis.com" &&
+			!strings.HasSuffix(h, ".p.googleapis.com") {
 			// Every JWT sent there is exchangeable at Google's STS.
 			return nil, fmt.Errorf("gcp: endpoint host %q is not a Google API (other hosts need insecure_dev)", h)
 		}
@@ -199,6 +200,9 @@ func (b *Backend) CheckPolicy(_ string, ttl time.Duration, params map[string]str
 	switch {
 	case set && b.cfg.ReturnFederatedToken:
 		return errors.New("gcp: gcp_service_account on a backend with return_federated_token; use a separate backend")
+	case b.cfg.ReturnFederatedToken && params["gcp_scopes"] != "":
+		// Nothing confirms Google narrows a federated token to them; don't pretend.
+		return errors.New("gcp: gcp_scopes cannot narrow a federated token; impersonate a service account for narrower scopes")
 	case set && !serviceAccount.MatchString(sa):
 		return fmt.Errorf("gcp: invalid gcp_service_account %q", sa)
 	case !set && b.cfg.ServiceAccount == "" && !b.cfg.ReturnFederatedToken:

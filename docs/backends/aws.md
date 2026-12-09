@@ -143,8 +143,9 @@ than 256 characters) refuses the request instead of mapping two different worksp
 
 The agent gets the web identity token itself and calls STS (for example with the AWS SDK's
 `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`). The token lives at most 5 minutes. The role, duration and
-session-name claims still bind it to the policy's role, its `token_ttl` and the agent's session name. Within those 5 minutes the agent may create more than one session:
-STS doesn't enforce `jti`. Session policies and policy ARNs can't be enforced this way (the agent would simply omit
+session-name claims still bind it to the policy's role, its `token_ttl` and the agent's session name. Within those 5 minutes the agent, or anyone it hands the token to, may create more than
+one session (STS doesn't enforce `jti`), so credentials can exist until up to `token_ttl` plus 5 minutes after
+issuance. If that matters, use `output: credentials`. Session policies and policy ARNs can't be enforced this way (the agent would simply omit
 them), so the gateway refuses `aws_session_policy` and `aws_policy_arns` on such a backend.
 
 ## Errors
@@ -153,9 +154,10 @@ them), so the gateway refuses `aws_session_policy` and `aws_policy_arns` on such
 | --- | --- |
 | `AccessDenied`, `IDPRejectedClaim` (the trust policy refused this agent) | `invalid_grant`, administrator must act |
 | `IDPCommunicationError`, throttling, 5xx | `temporarily_unavailable` |
-| `InvalidIdentityToken`, `ValidationError`, `MalformedPolicyDocument`, `PackedPolicyTooLarge` (the OIDC provider, audience, keys or policy) | `server_error` |
+| `InvalidIdentityToken`, `ExpiredTokenException`, `ValidationError`, `MalformedPolicyDocument`, `PackedPolicyTooLarge`, `RegionDisabledException` (the OIDC provider, audience, keys, clock, policy or region) | `server_error` |
 
-`sts_endpoint` must be an AWS host (`*.amazonaws.com`, `*.amazonaws.com.cn`, `*.api.aws`); any other host needs
+`sts_endpoint` must be an AWS STS host (`sts.amazonaws.com`, `sts.<region>.amazonaws.com`, `sts-fips.…`,
+`sts.<region>.api.aws`, China's `….amazonaws.com.cn`); any other host, even another AWS service, needs
 `insecure_dev`, because every token sent there could be exchanged at the real STS.
 
 ## Testing it
