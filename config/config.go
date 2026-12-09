@@ -1,0 +1,247 @@
+// Package config loads the gateway's YAML configuration and builds the
+// validator, policy engine, backends and HTTP server from it.
+//
+// ${VAR} references in the file are replaced from the environment before
+// parsing. Secrets should be passed as files (*_file fields) rather than
+// inline values. Unknown fields are errors.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// File is the top-level configuration.
+type File struct {
+	// Issuer is this gateway's issuer identifier; WAGs must name it in aud.
+	Issuer string `yaml:"issuer"`
+	// Listen address. Default ":8080".
+	Listen string `yaml:"listen"`
+	// TokenPath default "/token".
+	TokenPath string `yaml:"token_path"`
+	// AcceptTokenEndpointAudience also accepts the token endpoint URL as aud.
+	AcceptTokenEndpointAudience bool `yaml:"accept_token_endpoint_audience"`
+	// ClockSkew default 10s, at most 30s.
+	ClockSkew time.Duration `yaml:"clock_skew"`
+	// MaxTokenTTL caps every policy's token_ttl. Default 10m.
+	MaxTokenTTL time.Duration `yaml:"max_token_ttl"`
+	RateLimit   RateLimit     `yaml:"rate_limit"`
+	// InsecureDev allows http:// URLs and an ephemeral signing key. Never in
+	// production.
+	InsecureDev bool `yaml:"insecure_dev"`
+	// LogLevel: debug, info (default), warn, error.
+	LogLevel string `yaml:"log_level"`
+
+	Signing  Signing    `yaml:"signing"`
+	Replay   Replay     `yaml:"replay"`
+	Issuers  []Issuer   `yaml:"issuers"`
+	Backends []Backend  `yaml:"backends"`
+	Policies []Policy   `yaml:"policies"`
+	TLS      *TLSConfig `yaml:"tls"`
+}
+
+// TLSConfig serves HTTPS directly. Usually TLS terminates at a proxy.
+type TLSConfig struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
+// RateLimit is per issuer registration.
+type RateLimit struct {
+	PerSecond float64 `yaml:"per_second"`
+	Burst     int     `yaml:"burst"`
+}
+
+// Signing configures the gateway's own keys.
+type Signing struct {
+	// KeyFile is the active PEM private key (P-256 or Ed25519).
+	KeyFile string `yaml:"key_file"`
+	// PublishedKeyFiles are older keys still published during rotation.
+	PublishedKeyFiles []string `yaml:"published_key_files"`
+	// Generate an ephemeral key (insecure_dev only).
+	Generate bool `yaml:"generate"`
+	// Algorithm for a generated key: ES256 (default) or EdDSA.
+	Algorithm string `yaml:"algorithm"`
+}
+
+// Replay configures the jti cache.
+type Replay struct {
+	// Type: memory (default; single instance only) or redis.
+	Type           string `yaml:"type"`
+	MemoryCapacity int    `yaml:"memory_capacity"`
+	Redis          Redis  `yaml:"redis"`
+}
+
+// Redis connection settings.
+type Redis struct {
+	Addr         string `yaml:"addr"`
+	Username     string `yaml:"username"`
+	PasswordFile string `yaml:"password_file"`
+	DB           int    `yaml:"db"`
+	TLS          bool   `yaml:"tls"`
+	Prefix       string `yaml:"prefix"`
+}
+
+// Issuer is a Workload Identity Provider registration.
+type Issuer struct {
+	Name                 string        `yaml:"name"`
+	Issuer               string        `yaml:"issuer"`
+	Profile              string        `yaml:"profile"`
+	Keys                 Keys          `yaml:"keys"`
+	Algorithms           []string      `yaml:"algorithms"`
+	MaxAssertionLifetime time.Duration `yaml:"max_assertion_lifetime"`
+	Tenant               *Tenant       `yaml:"tenant"`
+	AudTenants           []string      `yaml:"aud_tenants"`
+	DefaultResource      string        `yaml:"default_resource"`
+}
+
+// Tenant pins a claim value.
+type Tenant struct {
+	Claim string `yaml:"claim"`
+	Value string `yaml:"value"`
+}
+
+// Keys selects exactly one key source.
+type Keys struct {
+	Discovery          bool          `yaml:"discovery"`
+	JWKSURI            string        `yaml:"jwks_uri"`
+	JWKSFile           string        `yaml:"jwks_file"`
+	JWKS               yaml.Node     `yaml:"jwks"`
+	RefreshInterval    time.Duration `yaml:"refresh_interval"`
+	MinRefetchInterval time.Duration `yaml:"min_refetch_interval"`
+	MaxStale           time.Duration `yaml:"max_stale"`
+}
+
+// Backend is a named backend; Config is type-specific.
+type Backend struct {
+	Name   string    `yaml:"name"`
+	Type   string    `yaml:"type"`
+	Config yaml.Node `yaml:"config"`
+}
+
+// Policy is a rule.
+type Policy struct {
+	Name      string            `yaml:"name"`
+	Issuer    string            `yaml:"issuer"` // registration name
+	Match     Match             `yaml:"match"`
+	Resources []string          `yaml:"resources"`
+	Scopes    Scopes            `yaml:"scopes"`
+	TokenTTL  time.Duration     `yaml:"token_ttl"`
+	Backend   string            `yaml:"backend"`
+	Params    map[string]string `yaml:"params"`
+}
+
+// Match narrows a policy.
+type Match struct {
+	Workspace []string            `yaml:"workspace"`
+	AgentID   []string            `yaml:"agent_id"`
+	Sub       []string            `yaml:"sub"`
+	SubPrefix []string            `yaml:"sub_prefix"`
+	AudTenant []string            `yaml:"aud_tenant"`
+	Claims    map[string][]string `yaml:"claims"`
+	AllAgents bool                `yaml:"all_agents"`
+}
+
+// Scopes configures scopes.
+type Scopes struct {
+	Allowed []string `yaml:"allowed"`
+	Default []string `yaml:"default"`
+	Mode    string   `yaml:"mode"`
+}
+
+var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// Parse expands ${VAR} references and decodes YAML strictly.
+func Parse(b []byte) (*File, error) {
+	var missing []string
+	lines := bytes.Split(b, []byte("\n"))
+	for i, line := range lines {
+		if bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			continue // comments are not expanded
+		}
+		lines[i] = envRef.ReplaceAllFunc(line, func(m []byte) []byte {
+			name := string(envRef.FindSubmatch(m)[1])
+			v, ok := os.LookupEnv(name)
+			if !ok {
+				missing = append(missing, name)
+			}
+			return []byte(v)
+		})
+	}
+	b = bytes.Join(lines, []byte("\n"))
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("config: environment variables not set: %v", missing)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	var f File
+	if err := dec.Decode(&f); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	f.applyEnv()
+	f.defaults()
+	return &f, nil
+}
+
+// Load reads and parses a file.
+func Load(path string) (*File, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // administrator-supplied path
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	return Parse(b)
+}
+
+func (f *File) applyEnv() {
+	if v := os.Getenv("WAG_LISTEN"); v != "" {
+		f.Listen = v
+	}
+	if v := os.Getenv("WAG_ISSUER"); v != "" {
+		f.Issuer = v
+	}
+	if v := os.Getenv("WAG_LOG_LEVEL"); v != "" {
+		f.LogLevel = v
+	}
+}
+
+func (f *File) defaults() {
+	if f.Listen == "" {
+		f.Listen = ":8080"
+	}
+	if f.TokenPath == "" {
+		f.TokenPath = "/token"
+	}
+	if f.MaxTokenTTL == 0 {
+		f.MaxTokenTTL = 10 * time.Minute
+	}
+	if f.Replay.Type == "" {
+		f.Replay.Type = "memory"
+	}
+	if len(f.Backends) == 0 {
+		f.Backends = []Backend{{Name: "default", Type: "jwt"}}
+	}
+	for i := range f.Policies {
+		if f.Policies[i].Backend == "" {
+			f.Policies[i].Backend = "default"
+		}
+	}
+}
+
+func readSecretFile(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // administrator-supplied path
+	if err != nil {
+		return "", err
+	}
+	return string(bytes.TrimRight(b, "\r\n")), nil
+}
+
+var errNoIssuer = errors.New("config: issuer (this gateway's issuer identifier) is required")
