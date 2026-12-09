@@ -3,6 +3,7 @@ package wag
 import (
 	"errors"
 	"maps"
+	"net/url"
 	"slices"
 )
 
@@ -25,9 +26,19 @@ const GrantTypeJWTBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 // "none" to token_endpoint_auth_methods_supported; ID-JAG clients
 // authenticate with the methods base lists. cimd adds
 // client_id_metadata_document_supported. Trusted issuers are never listed.
+//
+// Pass every grant type and authentication method the server supports in
+// base: members it lacks are written as if jwt-bearer (and, for WAG, "none")
+// were the only ones, replacing RFC 8414's implicit defaults.
 func GrantMetadata(base map[string]any, issuer, tokenEndpoint string, profiles []string, cimd bool) (map[string]any, error) {
 	if len(profiles) == 0 {
 		return nil, errors.New("invalid_argument: no grant profile")
+	}
+	for _, u := range []string{issuer, tokenEndpoint} {
+		p, err := url.Parse(u)
+		if err != nil || (p.Scheme != "https" && p.Scheme != "http") || p.Host == "" || p.Fragment != "" {
+			return nil, errors.New("invalid_argument: issuer and token_endpoint must be absolute URLs")
+		}
 	}
 	m := maps.Clone(base)
 	if m == nil {

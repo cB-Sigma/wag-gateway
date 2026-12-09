@@ -142,6 +142,23 @@ func TestIDJAGConfigErrors(t *testing.T) {
 			regs: []wag.IDJAGRegistration{{Name: "a", Issuer: idpURL, Keys: ks}},
 			opt:  wag.IDJAGOptions{Issuer: asIssuer, MultiUse: true}, want: "verifier_invalid",
 		},
+		"issuer before name": {
+			regs: []wag.IDJAGRegistration{{Issuer: "http://idp.example.com", Keys: ks}},
+			opt:  wag.IDJAGOptions{Issuer: asIssuer, Resources: []string{resource}, MultiUse: true}, want: "issuer_invalid",
+		},
+		"invalid before ambiguous": {
+			regs: []wag.IDJAGRegistration{{Name: "a", Issuer: idpURL, Keys: ks}, {Name: "b", Issuer: idpURL, Keys: ks},
+				{Name: "c", Issuer: "http://x.example.com", Keys: ks}},
+			opt: wag.IDJAGOptions{Issuer: asIssuer, Resources: []string{resource}, MultiUse: true}, want: "issuer_invalid",
+		},
+		"verifier issuer": {
+			regs: []wag.IDJAGRegistration{{Name: "a", Issuer: idpURL, Keys: ks}},
+			opt:  wag.IDJAGOptions{Issuer: "http://as.example.com", Resources: []string{resource}, MultiUse: true}, want: "issuer_invalid",
+		},
+		"negative verifier lifetime": {
+			regs: []wag.IDJAGRegistration{{Name: "a", Issuer: idpURL, Keys: ks}},
+			opt:  wag.IDJAGOptions{Issuer: asIssuer, Resources: []string{resource}, MultiUse: true, MaxAssertionLifetime: -1}, want: "verifier_invalid",
+		},
 		"bad default scope": {
 			regs: []wag.IDJAGRegistration{{Name: "a", Issuer: idpURL, Keys: ks, Policy: wag.IDJAGPolicy{DefaultScope: ptr("a\tb")}}},
 			opt:  wag.IDJAGOptions{Issuer: asIssuer, Resources: []string{resource}, MultiUse: true}, want: "policy_invalid",
@@ -151,6 +168,24 @@ func TestIDJAGConfigErrors(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), tc.want+":") {
 			t.Errorf("%s: %v; want %s", name, err, tc.want)
 		}
+	}
+}
+
+func TestIDJAGReplayKeyFixedAtCheck(t *testing.T) {
+	f := newIDJAGFixture(t, nil, nil)
+	r, err := f.check(f.grant(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.v.Consume(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	r.User.Tenant, r.User.Issuer = "x", "https://other.example.com" // a caller normalising the user
+	if err := f.v.Consume(context.Background(), r); wag.AsError(err).Reason != wag.ReasonReplay {
+		t.Fatalf("second consume after changing User: %v", err)
+	}
+	if err := f.v.Consume(context.Background(), &wag.IDJAGResult{}); err == nil {
+		t.Fatal("a result not from Check was consumed")
 	}
 }
 

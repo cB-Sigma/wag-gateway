@@ -77,6 +77,9 @@ type IDJAGPolicy struct {
 	// Clients are the allowed client_id values; nil allows any authenticated client.
 	Clients []string
 	// Subjects, SubjectPrefix and Claims restrict which people, as in WAG.
+	// Claims match string (or string array) claims; email and aud_sub only
+	// when the registration trusts them. email_verified, a boolean, cannot
+	// be matched: use IDJAGResult.EmailVerified.
 	Subjects      []string
 	SubjectPrefix *string
 	Claims        map[string][]string
@@ -162,7 +165,7 @@ type IDJAGResult struct {
 
 	jti       string
 	expiresAt time.Time
-	multi     bool
+	replayKey string // fixed at Check time; later changes to User cannot alter it
 }
 
 // IDJAGValidator checks ID-JAGs. It is safe for concurrent use.
@@ -216,13 +219,9 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 			c := *d
 			r.Policy.DefaultScope = &c
 		}
-		switch {
-		case r.MultiTenant && r.Tenant == "":
+		if r.MultiTenant && r.Tenant == "" {
 			return nil, fmt.Errorf("tenant_required: registration %q is multi-tenant but pins no tenant", r.Name)
-		case r.Name == "" || names[r.Name]:
-			return nil, fmt.Errorf("policy_invalid: registration names must be unique and non-empty (%q)", r.Name)
 		}
-		names[r.Name] = true
 		if err := CheckURL(r.Issuer, opt.InsecureAllowHTTPIssuers, false); err != nil {
 			return nil, fmt.Errorf("issuer_invalid: registration %q: %w", r.Name, err)
 		}
@@ -237,11 +236,15 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 				return nil, fmt.Errorf("alg_forbidden: registration %q: algorithm %q", r.Name, a)
 			}
 		}
+		if r.Name == "" || names[r.Name] {
+			return nil, fmt.Errorf("policy_invalid: registration names must be unique and non-empty (%q)", r.Name)
+		}
+		names[r.Name] = true
 		if r.Tenant != "" && !r.MultiTenant {
 			return nil, fmt.Errorf("policy_invalid: registration %q pins a tenant without multi_tenant", r.Name)
 		}
-		if r.MaxAssertionLifetime == 0 {
-			r.MaxAssertionLifetime = opt.MaxAssertionLifetime
+		if r.MaxAssertionLifetime == 0 && opt.MaxAssertionLifetime > 0 {
+			r.MaxAssertionLifetime = opt.MaxAssertionLifetime // an invalid verifier value is reported below
 		}
 		if r.MaxAssertionLifetime < 0 {
 			return nil, fmt.Errorf("policy_invalid: registration %q: max lifetime must be positive", r.Name)
@@ -274,13 +277,16 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 			return nil, fmt.Errorf("issuer_invalid: registration %q: key source discovers issuer %q", r.Name, ki.Issuer())
 		}
 		ir := &idjagReg{IDJAGRegistration: r, core: &Registration{Name: r.Name, Issuer: r.Issuer, Keys: r.Keys, Algorithms: r.Algorithms}}
-		for _, o := range v.byIssuer[r.Issuer] {
-			if !o.MultiTenant || !r.MultiTenant || o.Tenant == r.Tenant {
-				return nil, fmt.Errorf("issuer_ambiguous: registrations %q and %q could both match one grant", o.Name, r.Name)
+		v.regs = append(v.regs, ir)
+	}
+	// Ambiguity is decided once every registration is valid, as for WAG.
+	for _, ir := range v.regs {
+		for _, o := range v.byIssuer[ir.Issuer] {
+			if !o.MultiTenant || !ir.MultiTenant || o.Tenant == ir.Tenant {
+				return nil, fmt.Errorf("issuer_ambiguous: registrations %q and %q could both match one grant", o.Name, ir.Name)
 			}
 		}
-		v.regs = append(v.regs, ir)
-		v.byIssuer[r.Issuer] = append(v.byIssuer[r.Issuer], ir)
+		v.byIssuer[ir.Issuer] = append(v.byIssuer[ir.Issuer], ir)
 	}
 	if verr != nil {
 		return nil, verr
@@ -300,7 +306,7 @@ func checkIDJAGOptions(opt *IDJAGOptions) error {
 		opt.Now = time.Now
 	}
 	if err := CheckURL(opt.Issuer, opt.InsecureAllowHTTPIssuers, false); err != nil {
-		return fmt.Errorf("verifier_invalid: issuer: %w", err)
+		return fmt.Errorf("issuer_invalid: verifier issuer: %w", err)
 	}
 	if len(opt.Resources) == 0 {
 		return errors.New("verifier_invalid: resources must list the resources this server governs")
@@ -632,8 +638,13 @@ func (v *IDJAGValidator) checkClaims(reg *idjagReg, c claimSet, req IDJAGRequest
 	res := &IDJAGResult{
 		User:     IDJAGUser{Issuer: reg.Issuer, Subject: sub},
 		ClientID: clientID, Scope: strings.Join(scope, " "), Resources: granted, Registration: reg.Name,
-		Claims: c.raw, jti: jti, expiresAt: floatTime(exp), multi: reg.MultiTenant,
+		Claims: c.raw, jti: jti, expiresAt: floatTime(exp),
 	}
+	tenantClaim, tenant := "", ""
+	if reg.MultiTenant {
+		tenantClaim, tenant = "tenant", reg.Tenant
+	}
+	res.replayKey = ReplayKey(reg.Issuer, tenantClaim, tenant, jti)
 	if res.Resources == nil {
 		res.Resources = []string{}
 	}
@@ -641,8 +652,9 @@ func (v *IDJAGValidator) checkClaims(reg *idjagReg, c claimSet, req IDJAGRequest
 		res.User.Tenant = reg.Tenant
 	}
 	if reg.TrustEmail {
+		res.EmailVerified = emailVerified
 		if e, present, _ := str("email"); present {
-			res.Email, res.EmailVerified = &e, emailVerified
+			res.Email = &e
 		}
 	}
 	if reg.TrustAudSub {
@@ -659,8 +671,8 @@ func (v *IDJAGValidator) Consume(ctx context.Context, r *IDJAGResult) error {
 }
 
 func (v *IDJAGValidator) consume(ctx context.Context, r *IDJAGResult) error {
-	if r == nil {
-		return errors.New("wag: Consume called with a nil result")
+	if r == nil || r.replayKey == "" {
+		return errors.New("wag: Consume needs a result returned by Check")
 	}
 	if !v.now().Before(r.expiresAt.Add(v.skew)) {
 		return platformErr(ReasonExpired, "assertion has expired", nil)
@@ -693,13 +705,7 @@ func (v *IDJAGValidator) Verify(ctx context.Context, assertion string, req IDJAG
 // IDJAGReplayKey is the shared replay key of an accepted ID-JAG: the WAG
 // function over (iss, "tenant" for a multi-tenant registration else absent,
 // the tenant, jti), so one store serves WAG and ID-JAG in every language.
-func IDJAGReplayKey(r *IDJAGResult) string {
-	claim := ""
-	if r.multi {
-		claim = "tenant"
-	}
-	return ReplayKey(r.User.Issuer, claim, r.User.Tenant, r.jti)
-}
+func IDJAGReplayKey(r *IDJAGResult) string { return r.replayKey }
 
 // JTI returns the grant's jti (for logs, hashed by callers).
 func (r *IDJAGResult) JTI() string { return r.jti }
