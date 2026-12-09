@@ -40,10 +40,10 @@
 <div class="region self" style="left:32px;top:296px;width:1536px;height:534px"></div>
 <div class="region managed" style="left:32px;top:878px;width:1536px;height:104px"></div>
 
-<div class="box dash" style="left:48px;top:40px;width:712px;height:72px"><div class="t">Agent platforms</div><div class="d">Claude Managed Agents, Claude Tag, Defakto or your own: sign a grant (WAG) naming one agent</div></div>
-<div class="box dash key" style="left:840px;top:40px;width:712px;height:72px"><div class="t">Company sign-in</div><div class="d">Okta, Entra ID or your own. Alice signs in once; it signs a grant (ID-JAG) naming her and the app</div></div>
-<div class="box " style="left:48px;top:168px;width:712px;height:72px"><div class="t">AI agent (triage-bot)</div><div class="d">works on its own; holds no stored keys</div></div>
-<div class="box solid" style="left:840px;top:168px;width:712px;height:72px"><div class="t">App or agent (desk-agent)</div><div class="d">acts for Alice; authenticates as itself; holds none of her passwords or keys</div></div>
+<div class="box dash" style="left:48px;top:40px;width:672px;height:72px"><div class="t">Agent platforms</div><div class="d">Claude Managed Agents, Claude Tag, Defakto or your own: sign a grant (WAG) naming one agent</div></div>
+<div class="box dash key" style="left:880px;top:40px;width:672px;height:72px"><div class="t">Company sign-in</div><div class="d">Okta, Entra ID or your own. Alice signs in once; it signs a grant (ID-JAG) naming her and the app</div></div>
+<div class="box " style="left:48px;top:168px;width:672px;height:72px"><div class="t">AI agent (triage-bot)</div><div class="d">works on its own; holds no stored keys</div></div>
+<div class="box solid" style="left:880px;top:168px;width:672px;height:72px"><div class="t">App or agent (desk-agent)</div><div class="d">acts for Alice; authenticates as itself; holds none of her passwords or keys</div></div>
 
 <div class="box " style="left:48px;top:336px;width:300px;height:76px"><div class="t">Your policy engine:</div><div class="d">OPA, Cedar… via AuthZEN</div></div>
 <div class="box key" style="left:48px;top:434.5px;width:300px;height:76px"><div class="t">HashiCorp Vault</div><div class="d">secrets and SSH CA</div></div>
@@ -80,11 +80,12 @@
   <line x1="640" y1="240" x2="640" y2="335" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
   <line x1="540" y1="336" x2="540" y2="241" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
   <line x1="960" y1="240" x2="960" y2="335" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="1060" y1="336" x2="1060" y2="241" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <line x1="1120" y1="336" x2="1120" y2="241" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
   <line x1="1434" y1="240" x2="1434" y2="375" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <path d="M800,336 V76" stroke="#64748b" stroke-width="1.25" fill="none" stroke-dasharray="5 4"/>
-  <line x1="800" y1="76" x2="761" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
-  <line x1="800" y1="76" x2="839" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
+  <path d="M760,336 V75.4" stroke="#64748b" stroke-width="1.25" fill="none" stroke-dasharray="5 4"/>
+  <line x1="760.6" y1="76" x2="721" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
+  <path d="M840,336 V75.4" stroke="#64748b" stroke-width="1.25" fill="none" stroke-dasharray="5 4"/>
+  <line x1="839.4" y1="76" x2="879" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
   <line x1="504" y1="362" x2="349" y2="362" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
   <line x1="348" y1="386" x2="503" y2="386" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
   <line x1="504" y1="460.5" x2="349" y2="460.5" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
@@ -112,12 +113,13 @@
 
 <div class="lbl  al" style="left:412px;top:137px"><span class="num g">1</span><span class="tx">signed ID</span></div>
 <div class="lbl r al" style="left:1204px;top:137px"><span class="num">1</span><span class="tx">signed ID naming Alice</span></div>
-<div class="lbl  al" style="left:808px;top:131px"><span class="tx">the gateway fetches the<br>issuers' public keys</span></div>
+<div class="lbl  ar" style="right:848px;top:131px"><span class="tx">the gateway fetches<br>their public keys</span></div>
+<div class="lbl  al" style="left:848px;top:131px"><span class="tx">the gateway fetches<br>its public keys</span></div>
 
 <div class="lbl  ar" style="right:1068px;top:254px"><span class="tx">credential<br>back</span><span class="num g">4</span></div>
 <div class="lbl  al" style="left:648px;top:254px"><span class="num g">2</span><span class="tx">presents it</span></div>
-<div class="lbl r ar" style="right:648px;top:254px"><span class="tx">presents it, then<br>an SSH public key</span><span class="num">2</span></div>
-<div class="lbl r al" style="left:1068px;top:254px"><span class="num">4</span><span class="tx">credential back</span></div>
+<div class="lbl r al" style="left:968px;top:254px"><span class="num">2</span><span class="tx">presents it, then<br>an SSH public key</span></div>
+<div class="lbl r al" style="left:1128px;top:254px"><span class="num">4</span><span class="tx">credential back</span></div>
 <div class="lbl r ar" style="right:174px;top:254px"><span class="tx">uses it</span><span class="num">5</span></div>
 
 <div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:343px"><span class="tx">allowed?</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:390px"><span class="tx">yes / no</span></div>

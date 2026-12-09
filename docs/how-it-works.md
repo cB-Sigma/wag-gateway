@@ -26,7 +26,7 @@ The gateway tells the two lanes apart only by the grant's `typ` header:
 
     **The gateway checks the ID, then your rules.**
 
-    - *Keys:* the dashed arrow. The gateway fetches the issuer's public keys (JWKS) from its discovery document, or
+    - *Keys:* the dashed arrows at the top. The gateway fetches the issuer's public keys (JWKS) from its discovery document, or
       uses keys you configured. An issuer is either an agent platform or an identity provider, never both.
     - *Checks:* the signature, `typ`, audience, expiry and lifetime must be valid, and the `jti` must not have been
       used before (replay cache, memory or Redis). For a person, the grant must also name the client that

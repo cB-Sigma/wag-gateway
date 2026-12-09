@@ -36,7 +36,8 @@ const SELF = { y0: 296, y1: HUB.y1 + 24 };              // self-hosted region
 const BOT = { y0: SELF.y1 + 48, y1: SELF.y1 + 152 };              // managed region, bottom
 const CLOUD = { y0: BOT.y0 + 16, y1: BOT.y1 - 16 };
 const H = BOT.y1 + 24;
-const LEFTHALF = { x0: 48, x1: MID - 40 }, RIGHTHALF = { x0: MID + 40, x1: 1552 };
+const LEFTHALF = { x0: 48, x1: MID - 80 }, RIGHTHALF = { x0: MID + 80, x1: 1552 };
+const KEYX = [MID - 40, MID + 40];             // one issuer-keys line per issuer
 
 // Left column: five systems, evenly spaced over the hub's height; the policy engine first, as it is asked first.
 const leftBoxes = [
@@ -74,7 +75,7 @@ const clouds = [
 
 const xs = {
   grey1: 404, rust1: 1196,                       // issuer -> caller
-  grey4: 540, grey2: 640, rust2: 960, rust4: 1060, // caller <-> hub
+  grey4: 540, grey2: 640, rust2: 960, rust4: 1120, // caller <-> hub
   rust5: 1434,                                   // caller -> SSH servers
 };
 
@@ -117,9 +118,11 @@ line(xs.rust4, HUB.y0, xs.rust4, CALL.y1 + 1, "r");
 line(xs.rust5, CALL.y1, xs.rust5, rightBoxes[0].y0 - 1, "r");
 // issuer public keys: one dashed line up from the hub, branching to both issuers
 const keyY = (ISS.y0 + ISS.y1) / 2;
-A.push({ path: `M${MID},${HUB.y0} V${keyY}`, kind: "d" });
-line(MID, keyY, LEFTHALF.x1 + 1, keyY, "d");
-line(MID, keyY, RIGHTHALF.x0 - 1, keyY, "d");
+// (drawn as two segments each, so the label check sees the real lines)
+A.push({ path: `M${KEYX[0]},${HUB.y0} V${keyY - 0.6}`, kind: "d" });
+line(KEYX[0] + 0.6, keyY, LEFTHALF.x1 + 1, keyY, "d");
+A.push({ path: `M${KEYX[1]},${HUB.y0} V${keyY - 0.6}`, kind: "d" });
+line(KEYX[1] - 0.6, keyY, RIGHTHALF.x0 - 1, keyY, "d");
 // left column: out (hub -> system) and back (system -> hub)
 leftBoxes.forEach((b) => {
   const k = b.key ? "r" : "g";
@@ -220,11 +223,12 @@ ${svg}
 
 ${lab(xs.grey1 + 8, 137, `${num(1, 1)}<span class="tx">signed ID</span>`)}
 ${lab(xs.rust1 + 8, 137, `${num(1)}<span class="tx">signed ID naming Alice</span>`, "l", "r")}
-${lab(MID + 8, 131, `<span class="tx">the gateway fetches the<br>issuers' public keys</span>`)}
+${lab(KEYX[0] - 8, 131, `<span class="tx">the gateway fetches<br>their public keys</span>`, "r")}
+${lab(KEYX[1] + 8, 131, `<span class="tx">the gateway fetches<br>its public keys</span>`)}
 
 ${lab(xs.grey4 - 8, 254, `<span class="tx">credential<br>back</span>${num(4, 1)}`, "r")}
 ${lab(xs.grey2 + 8, 254, `${num(2, 1)}<span class="tx">presents it</span>`)}
-${lab(xs.rust2 - 8, 254, `<span class="tx">presents it, then<br>an SSH public key</span>${num(2)}`, "r", "r")}
+${lab(xs.rust2 + 8, 254, `${num(2)}<span class="tx">presents it, then<br>an SSH public key</span>`, "l", "r")}
 ${lab(xs.rust4 + 8, 254, `${num(4)}<span class="tx">credential back</span>`, "l", "r")}
 ${lab(xs.rust5 - 8, 254, `<span class="tx">uses it</span>${num(5)}`, "r", "r")}
 
