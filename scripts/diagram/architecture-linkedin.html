@@ -28,39 +28,39 @@
   .legend b { font-weight: 700; }
   .foot { position: absolute; font-size: 16px; color: #6b7280; white-space: nowrap; }</style></head><body>
 
-<div class="lane" style="left:40px;top:24px;width:280px;white-space:normal"><b style="color:#0f9488">Workload Authorization Grant (WAG)</b><span>the agent acts as itself</span></div>
-<div class="box " style="left:340px;top:24px;width:700px;height:76px"><div class="t">MCP servers, APIs, Kubernetes, SSH, your apps</div><div class="d">and your cloud, with cloud credentials</div></div>
-<div class="box " style="left:40px;top:136px;width:180px;height:110px"><div class="t">Agent platform</div><div class="d">Claude, Defakto or your own</div></div>
-<div class="box " style="left:340px;top:136px;width:220px;height:110px"><div class="t">triage-bot</div><div class="d">an agent on its own</div></div>
-<div class="gw" id="gw" style="left:320px;top:316px;width:300px;height:530px">
+<div class="lane" style="left:40px;top:24px;"><b style="color:#0f9488">Workload Authorization Grant (WAG)</b><span>the agent acts as itself</span></div>
+<div class="box " style="left:750px;top:104px;width:290px;height:120px"><div class="t">MCP servers, APIs, Kubernetes, SSH, your apps</div><div class="d">and your cloud</div></div>
+<div class="box " style="left:40px;top:104px;width:180px;height:120px"><div class="t">Agent platform</div><div class="d">Claude, Defakto or your own</div></div>
+<div class="box " style="left:340px;top:104px;width:220px;height:120px"><div class="t">Your agent</div><div class="d">acts as itself</div></div>
+<div class="gw" id="gw" style="left:320px;top:304px;width:300px;height:550px">
   <h1>wag-gateway</h1>
   <div class="p">Trades an agent's signed ID for a short-lived credential from the systems you already run</div>
   <div class="cell">Checks the ID</div>
   <div class="cell">Applies your rules <span>(and your policy engine: OPA, Cedar… via AuthZEN)</span></div>
   <div class="cell">Logs who got what</div>
 </div>
-<div class="box " style="left:40px;top:517px;width:180px;height:128px"><div class="t">Your policy engine</div><div class="d">can only narrow your rules</div></div>
-<div class="box " style="left:750px;top:316px;width:290px;height:118px"><div class="t">HashiCorp Vault or OpenBao</div><div class="d">a token or an SSH certificate</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span><span class="tag" style="background:#e8710a">ID-JAG</span></div></div>
-<div class="box " style="left:750px;top:442px;width:290px;height:90px"><div class="t">AWS or Google Cloud</div><div class="d">temporary cloud credentials</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
-<div class="box " style="left:750px;top:540px;width:290px;height:112px"><div class="t">Keycloak or Ory Hydra</div><div class="d">a token your apps already trust</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
-<div class="box " style="left:750px;top:660px;width:290px;height:86px"><div class="t">Microsoft Entra ID</div><div class="d">an Entra ID token</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
-<div class="box own" style="left:750px;top:754px;width:290px;height:92px"><div class="t">or the gateway signs its own token</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span><span class="tag" style="background:#e8710a">ID-JAG</span></div></div>
-<div class="box " style="left:40px;top:916px;width:180px;height:130px"><div class="t">Your identity provider</div><div class="d">Okta, Entra ID or your own · Alice signs in once</div></div>
-<div class="box " style="left:340px;top:916px;width:220px;height:130px"><div class="t">desk-agent</div><div class="d">an app acting for Alice</div></div>
-<div class="box " style="left:340px;top:1082px;width:700px;height:80px"><div class="t">SSH servers, your apps</div><div class="d">SSH servers trust the Vault / OpenBao CA; apps check the token</div></div>
-<div class="lane" style="left:40px;top:1060px;width:290px;white-space:normal"><b style="color:#e8710a">Identity Assertion JWT Authorization Grant <span style="white-space:nowrap;display:inline;color:inherit">(ID-JAG)</span></b><span>the agent acts for a signed-in person</span></div>
-<div class="lbl s1" style="left:280px;transform:translateX(-50%);text-align:center;top:161px;color:#0f9488"><span class="n" style="background:#0f9488">1</span>signed ID</div>
-<div class="lbl s2" style="right:654px;text-align:right;top:270px;color:#0f9488"><span class="n" style="background:#0f9488">2</span>shows it</div>
-<div class="lbl s4" style="left:474px;top:259px;color:#0f9488"><span class="n" style="background:#0f9488">4</span>short-lived<br>credential</div>
-<div class="lbl s5" style="right:570px;text-align:right;top:107px;color:#0f9488"><span class="n" style="background:#0f9488">5</span>uses it</div>
-<div class="lbl s1" style="left:280px;transform:translateX(-50%);text-align:center;top:923px;color:#e8710a"><span class="n" style="background:#e8710a">1</span>signed ID<br>naming Alice</div>
-<div class="lbl s2" style="right:654px;text-align:right;top:859px;color:#e8710a"><span class="n" style="background:#e8710a">2</span>shows it and proves<br>which app it is</div>
-<div class="lbl s4" style="left:474px;top:859px;color:#e8710a"><span class="n" style="background:#e8710a">4</span>short-lived<br>credential</div>
-<div class="lbl s5" style="right:570px;text-align:right;top:1053px;color:#e8710a"><span class="n" style="background:#e8710a">5</span>uses it</div>
-<div class="lbl s3" style="left:685px;transform:translateX(-50%);text-align:center;top:309px;color:#6b7280"><span class="n" style="background:#6b7280">3</span>asks your<br>system</div>
-<div class="lbl " style="left:270px;transform:translateX(-50%);text-align:center;top:539px;color:#6b7280">allowed?</div>
-<div class="lbl " style="left:270px;transform:translateX(-50%);text-align:center;top:601px;color:#6b7280">yes / no</div>
-<div class="legend" style="left:40px;top:1200px;width:1000px;flex-direction:column;gap:6px">
+<div class="box " style="left:40px;top:515px;width:180px;height:128px"><div class="t">Your policy engine</div><div class="d">can only narrow your rules</div></div>
+<div class="box " style="left:750px;top:304px;width:290px;height:118px"><div class="t">HashiCorp Vault or OpenBao</div><div class="d">a token or an SSH certificate</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span><span class="tag" style="background:#e8710a">ID-JAG</span></div></div>
+<div class="box " style="left:750px;top:430px;width:290px;height:96px"><div class="t">AWS or Google Cloud</div><div class="d">temporary cloud credentials</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
+<div class="box " style="left:750px;top:534px;width:290px;height:112px"><div class="t">Keycloak or Ory Hydra</div><div class="d">a token your apps already trust</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
+<div class="box " style="left:750px;top:654px;width:290px;height:96px"><div class="t">Microsoft Entra ID</div><div class="d">an Entra ID token</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
+<div class="box own" style="left:750px;top:758px;width:290px;height:96px"><div class="t">or the gateway signs its own token</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span><span class="tag" style="background:#e8710a">ID-JAG</span></div></div>
+<div class="box " style="left:40px;top:934px;width:180px;height:150px"><div class="t">Your identity provider</div><div class="d">Okta, Entra ID or your own · the person signs in once</div></div>
+<div class="box " style="left:340px;top:934px;width:220px;height:150px"><div class="t">Your agent or app</div><div class="d">acts for a signed-in person</div></div>
+<div class="box " style="left:750px;top:934px;width:290px;height:150px"><div class="t">SSH servers, your apps</div><div class="d">SSH servers trust the Vault / OpenBao CA; apps check the token</div></div>
+<div class="lane" style="left:40px;top:1106px;"><b style="color:#e8710a">Identity Assertion JWT Authorization Grant <span style="white-space:nowrap;display:inline;color:inherit">(ID-JAG)</span></b><span>the agent acts for a signed-in person</span></div>
+<div class="lbl s1" style="left:280px;transform:translateX(-50%);text-align:center;top:134px;color:#0f9488"><span class="n" style="background:#0f9488">1</span>signed ID</div>
+<div class="lbl s2" style="right:654px;text-align:right;top:253px;color:#0f9488"><span class="n" style="background:#0f9488">2</span>shows it</div>
+<div class="lbl s4" style="left:474px;top:242px;color:#0f9488"><span class="n" style="background:#0f9488">4</span>short-lived<br>credential</div>
+<div class="lbl s5" style="left:655px;transform:translateX(-50%);text-align:center;top:132px;color:#0f9488"><span class="n" style="background:#0f9488">5</span>uses it</div>
+<div class="lbl s1" style="left:280px;transform:translateX(-50%);text-align:center;top:929px;color:#e8710a"><span class="n" style="background:#e8710a">1</span>signed ID<br>naming<br>the person</div>
+<div class="lbl s2" style="right:654px;text-align:right;top:872px;color:#e8710a"><span class="n" style="background:#e8710a">2</span>shows it and proves<br>which app it is</div>
+<div class="lbl s4" style="left:474px;top:872px;color:#e8710a"><span class="n" style="background:#e8710a">4</span>short-lived<br>credential</div>
+<div class="lbl s5" style="left:655px;transform:translateX(-50%);text-align:center;top:977px;color:#e8710a"><span class="n" style="background:#e8710a">5</span>uses it</div>
+<div class="lbl s3" style="left:685px;transform:translateX(-50%);text-align:center;top:297px;color:#6b7280"><span class="n" style="background:#6b7280">3</span>asks your<br>system</div>
+<div class="lbl " style="left:270px;transform:translateX(-50%);text-align:center;top:537px;color:#6b7280">allowed?</div>
+<div class="lbl " style="left:270px;transform:translateX(-50%);text-align:center;top:599px;color:#6b7280">yes / no</div>
+<div class="legend" style="left:40px;top:1176px;width:1000px;flex-direction:column;gap:6px">
   <div><i style="background:#0f9488"></i><span><b>WAG</b> (MCP: Workload Identity Federation): an agent acting as itself</span></div>
   <div><i style="background:#e8710a"></i><span><b>ID-JAG</b> (MCP: Enterprise-Managed Authorization): an app acting for a signed-in person</span></div>
   <div><i style="background:#6b7280"></i><span><b>Grey:</b> the gateway asks your system; tags show which grant each supports</span></div>
@@ -68,23 +68,23 @@
 <div class="foot" style="right:40px;top:1310px">github.com/cB-Sigma/wag-gateway</div>
 <svg width="1080" height="1350" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
   <defs><marker id="m0f9488" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#0f9488"/></marker><marker id="me8710a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#e8710a"/></marker><marker id="m6b7280" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#6b7280"/></marker><marker id="ma3a9b5" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#a3a9b5"/></marker></defs>
-  <path class="flow" data-pts='[[220,191],[340,191]]' d="M220,191 L340,191" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[436,246],[436,316]]' d="M436,246 L436,316" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[464,316],[464,246]]' d="M464,316 L464,246" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[520,136],[520,100]]' d="M520,136 L520,100" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[220,981],[340,981]]' d="M220,981 L340,981" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[436,916],[436,846]]' d="M436,916 L436,846" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[464,846],[464,916]]' d="M464,846 L464,916" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[520,1046],[520,1082]]' d="M520,1046 L520,1082" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[620,361],[750,361]]' d="M620,361 L750,361" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[750,389],[620,389]]' d="M750,389 L620,389" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[620,473],[750,473]]' d="M620,473 L750,473" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[750,501],[620,501]]' d="M750,501 L620,501" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[620,582],[750,582]]' d="M620,582 L750,582" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[750,610],[620,610]]' d="M750,610 L620,610" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[620,689],[750,689]]' d="M620,689 L750,689" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[750,717],[620,717]]' d="M750,717 L620,717" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
-  <path class="flow" data-pts='[[320,567],[220,567]]' d="M320,567 L220,567" stroke="#a3a9b5" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ma3a9b5)"/>
-  <path class="flow" data-pts='[[220,595],[320,595]]' d="M220,595 L320,595" stroke="#a3a9b5" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ma3a9b5)"/>
+  <path class="flow" data-arc="0" data-pts='[[220,164],[340,164]]' d="M220,164 L340,164" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-arc="0" data-pts='[[436,224],[436,304]]' d="M436,224 L436,304" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-arc="0" data-pts='[[464,304],[464,224]]' d="M464,304 L464,224" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-arc="1" data-pts='[[560,164],[750,164]]' d="M560,164 L750,164" stroke="#0f9488" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-arc="0" data-pts='[[220,1009],[340,1009]]' d="M220,1009 L340,1009" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-arc="0" data-pts='[[436,934],[436,854]]' d="M436,934 L436,854" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-arc="0" data-pts='[[464,854],[464,934]]' d="M464,854 L464,934" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-arc="1" data-pts='[[560,1009],[750,1009]]' d="M560,1009 L750,1009" stroke="#e8710a" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-arc="0" data-pts='[[620,349],[750,349]]' d="M620,349 L750,349" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[750,377],[620,377]]' d="M750,377 L620,377" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[620,464],[750,464]]' d="M620,464 L750,464" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[750,492],[620,492]]' d="M750,492 L620,492" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[620,576],[750,576]]' d="M620,576 L750,576" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[750,604],[620,604]]' d="M750,604 L620,604" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[620,688],[750,688]]' d="M620,688 L750,688" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[750,716],[620,716]]' d="M750,716 L620,716" stroke="#6b7280" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-arc="0" data-pts='[[320,565],[220,565]]' d="M320,565 L220,565" stroke="#a3a9b5" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ma3a9b5)"/>
+  <path class="flow" data-arc="0" data-pts='[[220,593],[320,593]]' d="M220,593 L320,593" stroke="#a3a9b5" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ma3a9b5)"/>
 </svg>
 </body></html>

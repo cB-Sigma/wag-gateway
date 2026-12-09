@@ -45,7 +45,7 @@ const T = {
   wagName: "Workload Authorization Grant (WAG)", wagGloss: "the agent acts as itself",
   jagName: 'Identity Assertion JWT Authorization Grant <span style="white-space:nowrap;display:inline;color:inherit">(ID-JAG)</span>', jagGloss: "the agent acts for a signed-in person",
   purpose: "Trades an agent's signed ID for a short-lived credential from the systems you already run",
-  wagUse: ["MCP servers, APIs, Kubernetes, SSH, your apps", "and your cloud, with cloud credentials"],
+  wagUse: ["MCP servers, APIs, Kubernetes, SSH, your apps", "and your cloud"],
   jagUse: ["SSH servers, your apps", "SSH servers trust the Vault / OpenBao CA; apps check the token"],
 };
 
@@ -65,7 +65,7 @@ function roundedPath(pts, r) {
 // Shared page parts for a canvas W x H with font scale F (CSS px).
 function kit(W, H, F) {
   const paths = [];
-  const P = (c, pts) => paths.push({ c, pts });
+  const P = (c, pts, arc = false) => paths.push({ c, pts, arc });
   const tags = (g) => `<div class="tags">${g.map((x) => `<span class="tag" style="background:${GRANT_COLOR[x]}">${x}</span>`).join("")}</div>`;
   const box = (x0, y0, x1, y1, t, d, extra = "", cls = "") =>
     `<div class="box ${cls}" style="left:${x0}px;top:${y0}px;width:${x1 - x0}px;height:${y1 - y0}px"><div class="t">${t}</div>${d ? `<div class="d">${d}</div>` : ""}${extra}</div>`;
@@ -124,7 +124,7 @@ function kit(W, H, F) {
     const mk = (c) => "m" + c.slice(1);
     return `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
   <defs>${colors.map((c) => `<marker id="${mk(c)}" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="${F.arrow}" markerHeight="${F.arrow}" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="${c}"/></marker>`).join("")}</defs>
-  ${paths.map((p) => `<path class="flow" data-pts='${JSON.stringify(p.pts)}' d="${roundedPath(p.pts, 16)}" stroke="${p.c}" stroke-width="${p.c === C.grey ? 1.75 : F.stroke}" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#${mk(p.c)})"/>`).join("\n  ")}
+  ${paths.map((p) => `<path class="flow" data-arc="${p.arc ? 1 : 0}" data-pts='${JSON.stringify(p.pts)}' d="${roundedPath(p.pts, 16)}" stroke="${p.c}" stroke-width="${p.c === C.grey ? 1.75 : F.stroke}" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#${mk(p.c)})"/>`).join("\n  ")}
 </svg>`;
   };
   const page = (body) => `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>\n${body}\n${svg()}\n</body></html>`;
@@ -136,11 +136,13 @@ function kit(W, H, F) {
 function landscape() {
   const W = 1280;
   const A = { x0: 28, x1: 232 }, B = { x0: 326, x1: 506 }, G = { x0: 628, x1: 888 }, D = { x0: 990, x1: 1252 };
-  const L1 = { title: 36, y0: 140, y1: 236 }, L3 = { title: 420, y0: 482, y1: 578 };
+  const L1 = { title: 36, y0: 150, y1: 246 }, L3 = { title: 404, y0: 462, y1: 572 };
   const GW = { y0: L1.y0, y1: L3.y1 + 14 };
-  const POL = { x0: (G.x0 + G.x1) / 2 - 110, x1: (G.x0 + G.x1) / 2 + 110, y0: GW.y1 + 36, y1: GW.y1 + 96 };
-  const USE1 = { x0: 400, x1: 880, y0: 48, y1: 106 }, USE3 = { x0: 300, x1: 610, y0: POL.y0, y1: POL.y0 + 80 };
-  const LEG = USE3.y1 + 26, H = LEG + 66;
+  // The policy engine sits between the lanes, left of the gateway; where each
+  // credential is used sits at the right end of its lane, so step 5 ends the story.
+  const POL = { x0: B.x0, x1: B.x1, y0: 286, y1: 382 };
+  const USE1 = { x0: D.x0, x1: D.x1, y0: 30, y1: 118 }, USE3 = { x0: D.x0, x1: D.x1, y0: GW.y1 + 30, y1: GW.y1 + 112 };
+  const H = 800, LEG = H - 86;
   const k = kit(W, H, { pad: 16, t: 17, d: 14, tag: 11.5, head: 13, lane: 16, gwPad: 20, h1: 24, p: 15, cell: 14, lbl: 14, leg: 14.5, foot: 13, arrow: 11, stroke: 3 });
   const { P, box, source, lab, step, head, lane } = k;
   const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 12, useX = 460;
@@ -154,31 +156,31 @@ function landscape() {
   P(C.agent, [[A.x1, m1], [B.x0, m1]]);
   P(C.agent, [[B.x1, m1 - PAIR], [G.x0, m1 - PAIR]]);
   P(C.agent, [[G.x0, m1 + PAIR], [B.x1, m1 + PAIR]]);
-  P(C.agent, [[useX, L1.y0], [useX, USE1.y1]]);
+  P(C.agent, [[useX, L1.y0], [useX, mid(USE1)], [D.x0, mid(USE1)]], true);
   P(C.person, [[A.x1, m3], [B.x0, m3]]);
   P(C.person, [[B.x1, m3 - PAIR], [G.x0, m3 - PAIR]]);
   P(C.person, [[G.x0, m3 + PAIR], [B.x1, m3 + PAIR]]);
-  P(C.person, [[useX, L3.y1], [useX, USE3.y0]]);
+  P(C.person, [[useX, L3.y1], [useX, mid(USE3)], [D.x0, mid(USE3)]], true);
   for (const s of src) if (!s.own) {
     P(C.src, [[G.x1, mid(s) - PAIR], [D.x0, mid(s) - PAIR]]);
     P(C.src, [[D.x0, mid(s) + PAIR], [G.x1, mid(s) + PAIR]]);
   }
-  const cxG = (G.x0 + G.x1) / 2;
-  P(C.grey, [[cxG - 24, GW.y1], [cxG - 24, POL.y0]]);
-  P(C.grey, [[cxG + 24, POL.y0], [cxG + 24, GW.y1]]);
+  P(C.grey, [[G.x0, mid(POL) - PAIR], [POL.x1, mid(POL) - PAIR]]);
+  P(C.grey, [[POL.x1, mid(POL) + PAIR], [G.x0, mid(POL) + PAIR]]);
 
   const gA = (A.x1 + B.x0) / 2, gB = (B.x1 + G.x0) / 2, gD = (G.x1 + D.x0) / 2;
   const body = `
 ${head(A.x0, 12, "Who vouches")}
 ${head(B.x0, 12, "Callers (no stored keys)")}
-${head(D.x0, 12, "Where credentials come from")}
+${head(D.x0, 12, "Where it's used")}
+${head(D.x0, USE1.y1 + 10, "Where credentials come from")}
 ${lane(A.x0, L1.title, C.agent, T.wagName, T.wagGloss)}
 ${lane(A.x0, L3.title, C.person, T.jagName, T.jagGloss)}
 ${box(USE1.x0, USE1.y0, USE1.x1, USE1.y1, T.wagUse[0], T.wagUse[1])}
 ${box(A.x0, L1.y0, A.x1, L1.y1, "Agent platform", "Claude, Defakto or your own")}
-${box(B.x0, L1.y0, B.x1, L1.y1, "triage-bot", "an agent on its own")}
-${box(A.x0, L3.y0, A.x1, L3.y1, "Your identity provider", "Okta, Entra ID or your own · Alice signs in once")}
-${box(B.x0, L3.y0, B.x1, L3.y1, "desk-agent", "an app acting for Alice")}
+${box(B.x0, L1.y0, B.x1, L1.y1, "Your agent", "acts as itself")}
+${box(A.x0, L3.y0, A.x1, L3.y1, "Your identity provider", "Okta, Entra ID or your own · the person signs in once")}
+${box(B.x0, L3.y0, B.x1, L3.y1, "Your agent or app", "acts for a signed-in person")}
 ${box(USE3.x0, USE3.y0, USE3.x1, USE3.y1, T.jagUse[0], T.jagUse[1])}
 ${k.gateway(G.x0, GW.y0, G.x1, GW.y1)}
 ${box(POL.x0, POL.y0, POL.x1, POL.y1, "Your policy engine", "can only narrow your rules")}
@@ -186,14 +188,14 @@ ${src.map((s) => source(s, D.x0, s.y0, D.x1, s.y1)).join("\n")}
 ${lab(gA, m1 - 24, step(1, "signed ID", C.agent), "c", C.agent, "s1")}
 ${lab(gB, m1 - PAIR - 24, step(2, "shows it", C.agent), "c", C.agent, "s2")}
 ${lab(gB, m1 + PAIR + 6, step(4, "short-lived<br>credential", C.agent), "c", C.agent, "s4")}
-${lab(useX - 8, (L1.y0 + USE1.y1) / 2 - 9, step(5, "uses it", C.agent), "r", C.agent, "s5")}
-${lab(gA, m3 - 46, step(1, "signed ID<br>naming Alice", C.person), "c", C.person, "s1")}
+${lab((useX + D.x0) / 2, mid(USE1) - 24, step(5, "uses it", C.agent), "c", C.agent, "s5")}
+${lab(gA, m3 - 68, step(1, "signed ID<br>naming<br>the person", C.person), "c", C.person, "s1")}
 ${lab(gB, m3 - PAIR - 60, step(2, "shows it and<br>proves which<br>app it is", C.person), "c", C.person, "s2")}
 ${lab(gB, m3 + PAIR + 6, step(4, "short-lived<br>credential", C.person), "c", C.person, "s4")}
-${lab(useX - 8, (L3.y1 + USE3.y0) / 2 - 9, step(5, "uses it", C.person), "r", C.person, "s5")}
+${lab((useX + D.x0) / 2, mid(USE3) + 6, step(5, "uses it", C.person), "c", C.person, "s5")}
 ${lab(gD, mid(src[0]) - PAIR - 42, step(3, "asks your<br>system", C.src), "c", C.src, "s3")}
-${lab(cxG - 32, GW.y1 + 9, "allowed?", "r", C.head)}
-${lab(cxG + 32, GW.y1 + 9, "yes / no", "l", C.head)}
+${lab(gB, mid(POL) - PAIR - 24, "allowed?", "c", C.head)}
+${lab(gB, mid(POL) + PAIR + 6, "yes / no", "c", C.head)}
 ${k.legend(A.x0, LEG, W - 2 * A.x0, "row", 36)}`;
   return { name: "architecture.png", W, H, html: k.page(body), maxStraight: 210 };
 }
@@ -206,11 +208,12 @@ function portrait() {
   const k = kit(W, H, { pad: 14, t: 21, d: 18, tag: 15, head: 16, lane: 20, gwPad: 22, h1: 30, p: 20, cell: 18, lbl: 18, leg: 18, foot: 16, arrow: 14, stroke: 3.5 });
   const { P, box, source, lab, step, lane } = k;
   const L = { x0: 40, x1: 220 }, M = { x0: 340, x1: 560 }, G = { x0: 320, x1: 620 }, D = { x0: 750, x1: 1040 };
-  const R1 = { y0: 136, y1: 246 }, GW = { y0: 316, y1: 846 }, R3 = { y0: 916, y1: 1046 };
-  const USE1 = { x0: 340, x1: 1040, y0: 24, y1: 100 }, USE3 = { x0: 340, x1: 1040, y0: 1082, y1: 1162 };
-  const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 14, cxM = (M.x0 + M.x1) / 2, useX = 520;
+  const R1 = { y0: 104, y1: 224 }, GW = { y0: 304, y1: 854 }, R3 = { y0: 934, y1: 1084 };
+  // Where each credential is used: the right end of its lane, so step 5 ends the story.
+  const USE1 = { x0: D.x0, x1: D.x1, ...R1 }, USE3 = { x0: D.x0, x1: D.x1, ...R3 };
+  const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 14, cxM = (M.x0 + M.x1) / 2;
   const POL = { x0: L.x0, x1: L.x1, y0: mid(GW) - 64, y1: mid(GW) + 64 };
-  const hs = { vault: 118, cloud: 90, kc: 112, entra: 86, own: 92 };
+  const hs = { vault: 118, cloud: 96, kc: 112, entra: 96, own: 96 };
   const total = SOURCES.reduce((a, s) => a + hs[s.id], 0), gap = (GW.y1 - GW.y0 - total) / (SOURCES.length - 1);
   let y = GW.y0;
   const src = SOURCES.map((s) => { const r = { ...s, y0: y, y1: y + hs[s.id] }; y += hs[s.id] + gap; return r; });
@@ -219,11 +222,11 @@ function portrait() {
   P(C.agent, [[L.x1, m1], [M.x0, m1]]);
   P(C.agent, [[cxM - PAIR, R1.y1], [cxM - PAIR, GW.y0]]);
   P(C.agent, [[cxM + PAIR, GW.y0], [cxM + PAIR, R1.y1]]);
-  P(C.agent, [[useX, R1.y0], [useX, USE1.y1]]);
+  P(C.agent, [[M.x1, m1], [D.x0, m1]], true);
   P(C.person, [[L.x1, m3], [M.x0, m3]]);
   P(C.person, [[cxM - PAIR, R3.y0], [cxM - PAIR, GW.y1]]);
   P(C.person, [[cxM + PAIR, GW.y1], [cxM + PAIR, R3.y0]]);
-  P(C.person, [[useX, R3.y1], [useX, USE3.y0]]);
+  P(C.person, [[M.x1, m3], [D.x0, m3]], true);
   for (const s of src) if (!s.own) {
     P(C.src, [[G.x1, mid(s) - PAIR], [D.x0, mid(s) - PAIR]]);
     P(C.src, [[D.x0, mid(s) + PAIR], [G.x1, mid(s) + PAIR]]);
@@ -233,29 +236,29 @@ function portrait() {
 
   const gL = (L.x1 + M.x0) / 2, gD = (G.x1 + D.x0) / 2, gP = (POL.x1 + G.x0) / 2;
   const body = `
-${lane(L.x0, 24, C.agent, T.wagName, T.wagGloss, 280)}
+${lane(L.x0, 24, C.agent, T.wagName, T.wagGloss)}
 ${box(USE1.x0, USE1.y0, USE1.x1, USE1.y1, T.wagUse[0], T.wagUse[1])}
 ${box(L.x0, R1.y0, L.x1, R1.y1, "Agent platform", "Claude, Defakto or your own")}
-${box(M.x0, R1.y0, M.x1, R1.y1, "triage-bot", "an agent on its own")}
+${box(M.x0, R1.y0, M.x1, R1.y1, "Your agent", "acts as itself")}
 ${k.gateway(G.x0, GW.y0, G.x1, GW.y1)}
 ${box(POL.x0, POL.y0, POL.x1, POL.y1, "Your policy engine", "can only narrow your rules")}
 ${src.map((s) => source(s, D.x0, s.y0, D.x1, s.y1)).join("\n")}
-${box(L.x0, R3.y0, L.x1, R3.y1, "Your identity provider", "Okta, Entra ID or your own · Alice signs in once")}
-${box(M.x0, R3.y0, M.x1, R3.y1, "desk-agent", "an app acting for Alice")}
+${box(L.x0, R3.y0, L.x1, R3.y1, "Your identity provider", "Okta, Entra ID or your own · the person signs in once")}
+${box(M.x0, R3.y0, M.x1, R3.y1, "Your agent or app", "acts for a signed-in person")}
 ${box(USE3.x0, USE3.y0, USE3.x1, USE3.y1, T.jagUse[0], T.jagUse[1])}
-${lane(L.x0, R3.y1 + 14, C.person, T.jagName, T.jagGloss, 290)}
+${lane(L.x0, R3.y1 + 22, C.person, T.jagName, T.jagGloss)}
 ${lab(gL, m1 - 30, step(1, "signed ID", C.agent), "c", C.agent, "s1")}
 ${lab(cxM - PAIR - 10, (R1.y1 + GW.y0) / 2 - 11, step(2, "shows it", C.agent), "r", C.agent, "s2")}
 ${lab(cxM + PAIR + 10, (R1.y1 + GW.y0) / 2 - 22, step(4, "short-lived<br>credential", C.agent), "l", C.agent, "s4")}
-${lab(useX - 10, (R1.y0 + USE1.y1) / 2 - 11, step(5, "uses it", C.agent), "r", C.agent, "s5")}
-${lab(gL, m3 - 58, step(1, "signed ID<br>naming Alice", C.person), "c", C.person, "s1")}
+${lab((M.x1 + D.x0) / 2, m1 - 32, step(5, "uses it", C.agent), "c", C.agent, "s5")}
+${lab(gL, m3 - 80, step(1, "signed ID<br>naming<br>the person", C.person), "c", C.person, "s1")}
 ${lab(cxM - PAIR - 10, (GW.y1 + R3.y0) / 2 - 22, step(2, "shows it and proves<br>which app it is", C.person), "r", C.person, "s2")}
 ${lab(cxM + PAIR + 10, (GW.y1 + R3.y0) / 2 - 22, step(4, "short-lived<br>credential", C.person), "l", C.person, "s4")}
-${lab(useX - 10, (R3.y1 + USE3.y0) / 2 - 11, step(5, "uses it", C.person), "r", C.person, "s5")}
+${lab((M.x1 + D.x0) / 2, m3 - 32, step(5, "uses it", C.person), "c", C.person, "s5")}
 ${lab(gD, mid(src[0]) - PAIR - 52, step(3, "asks your<br>system", C.src), "c", C.src, "s3")}
 ${lab(gP, mid(GW) - PAIR - 28, "allowed?", "c", C.head)}
 ${lab(gP, mid(GW) + PAIR + 6, "yes / no", "c", C.head)}
-${k.legend(L.x0, 1200, W - 2 * L.x0, "column", 6)}
+${k.legend(L.x0, 1176, W - 2 * L.x0, "column", 6)}
 <div class="foot" style="right:${L.x0}px;top:${H - 40}px">github.com/cB-Sigma/wag-gateway</div>`;
   return { name: "architecture-linkedin.png", W, H, html: k.page(body), maxStraight: 210 };
 }
@@ -278,7 +281,8 @@ function check({ W, H, maxStraight }) {
     for (const b of solids) if (hit(r(a), r(b))) p.push("label on box: " + a.textContent + " / " + b.textContent.slice(0, 30));
   });
   solids.forEach((a, i) => { for (const b of solids.slice(i + 1)) if (hit(r(a), r(b))) p.push("boxes overlap: " + a.textContent.slice(0, 20) + " / " + b.textContent.slice(0, 20)); });
-  const flows = [...document.querySelectorAll("path.flow")].map((el) => JSON.parse(el.dataset.pts));
+  const flowEls = [...document.querySelectorAll("path.flow")];
+  const flows = flowEls.map((el) => JSON.parse(el.dataset.pts));
   const segs = [];
   flows.forEach((pts, k) => { for (let i = 1; i < pts.length; i++) segs.push({ k, a: pts[i - 1], b: pts[i] }); });
   const sb = (s, e = 3) => ({ left: Math.min(s.a[0], s.b[0]) - e, right: Math.max(s.a[0], s.b[0]) + e, top: Math.min(s.a[1], s.b[1]) - e, bottom: Math.max(s.a[1], s.b[1]) + e });
@@ -298,12 +302,13 @@ function check({ W, H, maxStraight }) {
     const inX = x >= b.left - 1 && x <= b.right + 1, inY = y >= b.top - 1 && y <= b.bottom + 1;
     return (inY && (Math.abs(x - b.left) < 1.5 || Math.abs(x - b.right) < 1.5)) || (inX && (Math.abs(y - b.top) < 1.5 || Math.abs(y - b.bottom) < 1.5));
   };
-  flows.forEach((pts) => {
+  flows.forEach((pts, fi) => {
     for (const end of [pts[0], pts[pts.length - 1]]) {
       if (!boxes.some((b) => onBorder(end, b))) p.push("loose line end: " + JSON.stringify(end));
       if (cells.some((c) => end[0] >= c.left - 2 && end[0] <= c.right + 2 && end[1] >= c.top - 2 && end[1] <= c.bottom + 2)) p.push("line ends on an inner box: " + JSON.stringify(end));
     }
-    for (let i = 1; i < pts.length; i++) if (Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) > maxStraight) p.push("long straight line: " + JSON.stringify(pts));
+    // The step-5 arcs may be long; the checks above keep them off boxes, text and other lines.
+    if (flowEls[fi].dataset.arc !== "1") for (let i = 1; i < pts.length; i++) if (Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) > maxStraight) p.push("long straight line: " + JSON.stringify(pts));
   });
   // Steps 1, 2, 4 and 5 once per grant colour; step 3 once, in grey.
   const col = (e) => getComputedStyle(e).color;
