@@ -48,7 +48,8 @@ policies:
 ```
 
 - **The PDP URL** is taken exactly as configured. Redirects are not followed, and query strings, fragments,
-  userinfo, encoded characters and `.`/`..` segments in the path are refused. The standard `HTTPS_PROXY` / `NO_PROXY` variables apply, as for the gateway's other outbound
+  userinfo, encoded characters and `.`/`..` segments in the path are refused. The standard `HTTPS_PROXY` /
+  `NO_PROXY` variables apply, as for the gateway's other outbound
   calls; TLS still runs end to end with the PDP through a proxy. (With an `http://` URL under `insecure_dev`, a
   proxy would see the request and the bearer token.)
 - **Requests carry an `X-Request-ID`.** The gateway logs it with the decision, as `external_policy`,

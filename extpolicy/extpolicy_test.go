@@ -186,7 +186,7 @@ func TestDuplicateMembers(t *testing.T) {
 		KindAuthZEN: {`{"decision":false,"decision":true}`, `{"decision":true,"context":{"a":1,"a":2}}`,
 			`{"decision":false,"\u0064ecision":true}`, `{"x":{},"decision":false,"y":[{}],"decision":true}`,
 			`{"x":[{"a":1,"a":1}],"decision":true}`, `{"decision":true}{"decision":true}`},
-		KindOPA:     {`{"result":false,"result":{"allow":true}}`, `{"result":{"allow":false,"allow":true}}`},
+		KindOPA: {`{"result":false,"result":{"allow":true}}`, `{"result":{"allow":false,"allow":true}}`},
 	} {
 		for _, b := range bodies {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(b)) }))
@@ -229,7 +229,7 @@ func TestUnavailable(t *testing.T) {
 		want bool
 	}{
 		"503":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, true},
-		"slow":      {func(w http.ResponseWriter, _ *http.Request) { time.Sleep(time.Second) }, true},
+		"slow":      {func(_ http.ResponseWriter, _ *http.Request) { time.Sleep(time.Second) }, true},
 		"403":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }, false},
 		"undefined": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, false},
 		"oversized": {func(w http.ResponseWriter, _ *http.Request) {
