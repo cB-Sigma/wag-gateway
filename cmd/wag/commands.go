@@ -304,6 +304,8 @@ func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	assertion := fs.String("assertion", "-", "the grant, or - for stdin")
 	resource := fs.String("resource", "", "RFC 8707 resource")
 	scope := fs.String("scope", "", "scope")
+	credProcess := fs.Bool("aws-credential-process", false,
+		"print only the aws_credentials member (AWS credential_process output) and fail otherwise")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -345,6 +347,16 @@ func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var parsed map[string]any
 	_ = json.Unmarshal(body, &parsed)
+	if *credProcess {
+		creds, ok := parsed["aws_credentials"].(map[string]any)
+		if resp.StatusCode != http.StatusOK || !ok {
+			// Never echo the response: it may hold credentials. The error members are enough.
+			fmt.Fprintf(stderr, "wag redeem: HTTP %d %v: %v\n", resp.StatusCode, parsed["error"], parsed["error_description"])
+			return 1
+		}
+		printJSON(stdout, creds)
+		return 0
+	}
 	if *asJSON {
 		printJSON(stdout, map[string]any{"status": resp.StatusCode, "body": parsed, "retry_after": resp.Header.Get("Retry-After")})
 	} else {
@@ -352,6 +364,9 @@ func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if parsed != nil {
 			if at, ok := parsed["access_token"].(string); ok && len(at) > 24 {
 				parsed["access_token"] = at[:24] + "... (" + strconv.Itoa(len(at)) + " bytes)"
+			}
+			if c, ok := parsed["aws_credentials"].(map[string]any); ok {
+				c["SecretAccessKey"], c["SessionToken"] = "(hidden; use -json or -aws-credential-process)", "(hidden)"
 			}
 			printJSON(stdout, parsed)
 		} else {

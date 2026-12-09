@@ -1,0 +1,40 @@
+# wag-gateway + a real Kubernetes API server (kube-apiserver 1.34 and etcd)
+# whose structured authentication configuration trusts the gateway as a JWT
+# issuer. Run ./setup.sh first: it creates the TLS files, the API server's
+# authentication config and an admin token. No kubelet or nodes: authentication
+# and RBAC are the API server's job, so this is all the example needs.
+name: wag-example-kubernetes
+
+services:
+  gateway:
+    image: ${WAG_IMAGE:-ghcr.io/cb-sigma/wag-gateway:latest}
+    command: ["serve", "-config", "/example/gateway.yaml"]
+    volumes: ["./:/example:ro", "../common:/common:ro"]
+    ports: ["8443:8443"]
+    networks:
+      default:
+        aliases: [wag-gateway]          # the issuer's host name, as the API server sees it
+
+  etcd:
+    image: registry.k8s.io/etcd:3.6.4-0
+    command: ["etcd", "--data-dir=/tmp/etcd", "--listen-client-urls=http://0.0.0.0:2379",
+              "--advertise-client-urls=http://etcd:2379"]
+
+  apiserver:
+    image: registry.k8s.io/kube-apiserver:v1.34.2
+    command:
+      - kube-apiserver
+      - --etcd-servers=http://etcd:2379
+      - --secure-port=6443
+      - --tls-cert-file=/example/tls/apiserver.crt
+      - --tls-private-key-file=/example/tls/apiserver.key
+      - --authentication-config=/example/auth/authentication-config.yaml   # trusts wag-gateway
+      - --token-auth-file=/example/auth/admin-token.csv                   # the example's admin, for RBAC setup
+      - --authorization-mode=RBAC
+      - --service-account-issuer=https://kubernetes.default.svc
+      - --service-account-key-file=/example/tls/sa.pub
+      - --service-account-signing-key-file=/example/tls/sa.key
+      - --service-cluster-ip-range=10.96.0.0/16
+    volumes: ["./:/example:ro"]
+    ports: ["6443:6443"]
+    depends_on: [etcd, gateway]

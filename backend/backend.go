@@ -50,7 +50,35 @@ type Token struct {
 	// and the gateway cannot shorten. The server then accepts an ExpiresIn
 	// beyond the policy TTL and logs it.
 	LifetimeSetDownstream bool
+	// Extra holds additional members for the token response (for example
+	// aws_credentials). Keys must not collide with the standard members
+	// (access_token, token_type, expires_in, scope, issued_token_type); the
+	// server drops any that do.
+	Extra map[string]any
 }
+
+// AgentClaims returns the claims a backend's per-agent JWT carries to
+// describe the agent: the prefixed subject is set by the caller, these
+// record where it came from and which policy admitted it.
+func AgentClaims(req *Request) map[string]any {
+	g := req.Grant
+	c := map[string]any{
+		"wag_iss": req.Agent.Issuer, "wag_sub": req.Agent.Subject,
+		"wag_registration": req.Registration, "wag_policy": req.Policy, "wag_resource": req.Resource,
+	}
+	for k, v := range map[string]string{"wag_tenant": req.Agent.Tenant, "wag_workspace": g.Workspace,
+		"wag_agent_id": g.AgentID, "wag_aud_tenant": g.AudTenant} {
+		if v != "" {
+			c[k] = v
+		}
+	}
+	return c
+}
+
+// AgentSubject is the subject of every per-agent JWT the gateway signs for a
+// downstream system: "<registration>:<agent sub>". The registration prefix
+// keeps agents of different registrations apart even if their subjects match.
+func AgentSubject(req *Request) string { return req.Registration + ":" + req.Agent.Subject }
 
 // Backend issues tokens.
 type Backend interface {
@@ -65,6 +93,12 @@ type Backend interface {
 // credential.
 type AudienceReserver interface {
 	ReservedAudiences() []string
+}
+
+// PolicyChecker is implemented by backends that validate, at configuration
+// time, the policies that use them (their params and token_ttl).
+type PolicyChecker interface {
+	CheckPolicy(policy string, ttl time.Duration, params map[string]string) error
 }
 
 // MaxDownstreamExpiresIn bounds expires_in values read from downstream

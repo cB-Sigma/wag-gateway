@@ -11,14 +11,18 @@ a `gateway.yaml` with only what that integration needs, and a `run.sh` that play
 | [keycloak](keycloak/) | Grant → Keycloak token for the user linked to the agent (JWT authorization grant) | yes |
 | [hydra](hydra/) | Grant → Ory Hydra token whose subject is the agent (jwt-bearer grant) | yes |
 | [mcp-server](mcp-server/) | Grant → gateway-signed access token → calls a protected MCP-style server | yes |
+| [aws](aws/) | Grant → STS AssumeRoleWithWebIdentity → temporary credentials (`credential_process` format) | yes, **STS emulated by moto** (no trust evaluation) |
+| [kubernetes](kubernetes/) | Grant → gateway token → real kube-apiserver authenticates the agent, RBAC decides | yes |
+| [gcp](gcp/) | Google Cloud Workload Identity Federation, impersonation and direct | no: needs a real project |
 | [entra](entra/) | Microsoft Entra ID, app mode and Agent ID mode | no: needs a real tenant |
 
 [`config.yaml`](config.yaml) is a fuller single-file configuration with every backend.
 
 ## What is real and what is not
 
-The services (Vault 1.21, OpenBao 2.5, OpenSSH, Keycloak 26.6, Hydra v26.2, the gateway) are the real software,
-in dev mode. The **grants are not from Anthropic**: they come from `wag mint`, wag-gateway's mock issuer, which signs
+The services (Vault 1.21, OpenBao 2.5, OpenSSH, Keycloak 26.6, Hydra v26.2, kube-apiserver 1.34, the gateway) are
+the real software, in dev mode. The exception is AWS: STS and IAM are emulated by moto, which doesn't check the web
+identity token or the trust policy. The **grants are not from Anthropic**: they come from `wag mint`, wag-gateway's mock issuer, which signs
 grants in the format Anthropic documents for Claude Managed Agents, with a key derived from the seed `demo`. Pointing
 a registration at a real issuer is a config change (see the [Claude Managed Agents guide](../docs/guides/claude-managed-agents.md)).
 
