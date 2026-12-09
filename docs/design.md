@@ -230,7 +230,10 @@ Off by default; enabled per registration with `profile: claude-tag`:
 
 - issuer is the shared `https://identity.anthropic.com/agents`, so a tenant pin
   is mandatory (`tenant` claim, organization id);
-- `max_assertion_lifetime` defaults to 10 min (Tag tokens live 600 s);
+- the pin must be the `tenant` claim (other claims such as `platform` are not
+  organization-specific), and `sub` must start with
+  `wimse://<issuer host>/org/<tenant>/agent/`;
+- `max_assertion_lifetime` defaults to 11 min (600 s plus a minute of margin);
 - `typ` is undocumented (draft issue #32), so `oauth-wag+jwt`, `JWT` and an
   absent `typ` are accepted;
 - Tag sends `resource` only if configured, so `default_resource` is allowed.
@@ -251,10 +254,15 @@ Off by default; enabled per registration with `profile: claude-tag`:
 
 Interface `replay.Cache { Claim(ctx, key, until) (fresh bool, err error) }`.
 
-- `memory`: sharded map with expiry sweep and a hard entry cap; full cache
-  refuses (fail closed).
-- `redis`: `SET key 1 NX PXAT until`; any error refuses. Keys are
-  `wag:jti:` + SHA-256 of `registration \x00 jti`.
+- `memory`: map with a periodic expiry sweep and a hard entry cap; a full
+  cache refuses (fail closed).
+- `redis`: `SET key 1 NX PX <ttl>` with the TTL computed on the gateway's
+  clock and client retries disabled; any error refuses. Keys are `wag:jti:`
+  + SHA-256 of the length-prefixed (issuer, pinned tenant, jti).
+- The validator refuses to start without a replay cache unless a library
+  caller explicitly sets `DisableReplay` (decoders, test harnesses).
+- The jti is consumed only after policy has approved the request, so a
+  refused request does not burn it (`Check` → policy → `Consume`).
 
 A single gateway instance may use memory; more than one instance must share
 Redis (the server warns when it cannot tell).
@@ -291,7 +299,29 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
 - Bounded inputs: form body 64 KiB, assertion 16 KiB, claim strings 1 KiB,
   JWKS 1 MiB.
 
-## 12. Open questions tracked against the draft
+## 12. Decisions log
+
+- Check order and reason codes are shared with cB-Sigma/oauth-wag's
+  language-neutral test vectors: malformed → typ → alg → crit → iss →
+  registration (issuer_unknown, tenant_unknown, issuer_ambiguous) →
+  per-issuer alg → key → signature → claim presence/types → cnf → aud → time
+  → aud_tenant → policy (agent, resource, scope) → replay.
+- Header parameters `jku`, `jwk`, `x5u`, `x5c` and `b64` are refused
+  outright, not just ignored. Assertions must be strict base64url.
+- `error_description` never echoes untrusted values and uses only RFC 6749
+  §5.2 characters.
+- Key-fetch and replay-cache failures return `temporarily_unavailable`
+  (HTTP 503 with Retry-After) rather than `invalid_grant`: they are not the
+  platform's fault and a retry may succeed.
+- Gateway instances sharing Redis must keep NTP-synced clocks: replay
+  TTLs are computed from each instance's clock.
+- `http://` issuers are accepted only with the explicit `insecure_dev`
+  switch (`InsecureAllowHTTPIssuers` in the library), for local runs.
+- Error reasons do reveal to an unauthenticated caller whether an issuer or
+  tenant is registered. The draft (§7, §10) accepts this so that the right
+  party can act; the gateway rate-limits per registration.
+
+## 13. Open questions tracked against the draft
 
 - `aud` as one-element array (Anthropic) vs single value (draft): we accept
   both, reject longer arrays.
