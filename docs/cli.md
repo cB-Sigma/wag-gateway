@@ -4,7 +4,11 @@
 grants or an authorization server that accepts them. Every command takes `-json`; the exit status is 0 for OK, 1 when
 the grant, server or check fails, 2 for usage errors.
 
+`wag` comes with every release and with the [install script](install.md):
+
 ```sh
+curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/install.sh | sh
+# or, with Go:
 go install github.com/cB-Sigma/wag-gateway/cmd/wag@latest
 ```
 

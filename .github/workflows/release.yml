@@ -97,3 +97,33 @@ jobs:
           subject-name: ghcr.io/cb-sigma/wag-gateway
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
+
+  verify:
+    # The published release, as a user gets it: the install script (checksums), build provenance, and the quick
+    # start with those binaries and with the published image.
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: install script and the quick start with the release binaries
+        env:
+          VERSION: ${{ inputs.version }}
+        run: QUICKSTART_INSTALL=1 scripts/quickstart-test.sh
+      - name: build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "wag-gateway_${VERSION}_linux_amd64" --dir dist
+          gh attestation verify "dist/wag-gateway_${VERSION}_linux_amd64" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "oci://ghcr.io/cb-sigma/wag-gateway:${VERSION}" --repo "$GITHUB_REPOSITORY"
+      - name: quick start with the published image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p bin && BINDIR="$PWD/bin" scripts/install.sh
+          QUICKSTART_IMAGE="ghcr.io/cb-sigma/wag-gateway:${VERSION}" scripts/quickstart-test.sh

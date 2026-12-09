@@ -83,6 +83,7 @@ nav:
   - Get started:
       - What is a WAG?: wag.md
       - How it works: how-it-works.md
+      - Install: install.md
       - Quick start: quickstart.md
       - Which grant do I need?: choosing-a-grant.md
       - Federation: federation.md

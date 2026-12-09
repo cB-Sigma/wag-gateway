@@ -1,0 +1,133 @@
+# Install
+
+wag-gateway ships three commands:
+- `wag-gateway`: the gateway itself.
+- `wag`: a command-line tool that mints test grants, decodes and verifies grants, and redeems them.
+- `wag-conformance`: the conformance suite.
+
+Each [release](https://github.com/cB-Sigma/wag-gateway/releases/latest) publishes all three as binaries for Linux, macOS
+and Windows (amd64 and arm64), along with a container image. Every file has build provenance, so you can check that
+GitHub Actions built it from this repository.
+
+The commands below always fetch the latest release. To pin a version, replace `latest` with a tag from the
+[releases page](https://github.com/cB-Sigma/wag-gateway/releases).
+
+## Install script (Linux and macOS)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/install.sh | sh
+```
+
+It downloads the three commands for your system from the latest release and checks each one against the release's
+`SHA256SUMS`. It then puts them in `~/.local/bin`. `VERSION=v0.3.0` installs a given release, and `BINDIR=/usr/local/bin`
+installs somewhere else. The [script](https://github.com/cB-Sigma/wag-gateway/blob/main/scripts/install.sh) is short;
+read it first if you prefer.
+
+## Release binaries by hand
+
+=== "Linux and macOS"
+
+    ```sh
+    V=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cB-Sigma/wag-gateway/releases/latest); V=${V##*/}
+    OS=linux ARCH=amd64          # or OS=darwin, ARCH=arm64
+    base=https://github.com/cB-Sigma/wag-gateway/releases/download/$V
+    curl -fsSLO "$base/SHA256SUMS"
+    for c in wag-gateway wag wag-conformance; do curl -fsSLO "$base/${c}_${V}_${OS}_${ARCH}"; done
+    sha256sum --ignore-missing -c SHA256SUMS     # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+    for c in wag-gateway wag wag-conformance; do install -m 0755 "${c}_${V}_${OS}_${ARCH}" ~/.local/bin/$c; done
+    ```
+
+=== "Windows (PowerShell)"
+
+    ```powershell
+    $V = (Invoke-RestMethod https://api.github.com/repos/cB-Sigma/wag-gateway/releases/latest).tag_name
+    $Arch = 'amd64'              # or arm64
+    $base = "https://github.com/cB-Sigma/wag-gateway/releases/download/$V"
+    Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile SHA256SUMS
+    foreach ($c in 'wag-gateway','wag','wag-conformance') {
+      $f = "${c}_${V}_windows_${Arch}.exe"
+      Invoke-WebRequest -UseBasicParsing "$base/$f" -OutFile $f
+      $want = (Select-String -Path SHA256SUMS -Pattern " \*?$([regex]::Escape($f))$").Line.Split(' ')[0]
+      if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $want) { throw "checksum mismatch for $f" }
+      Move-Item -Force $f "$c.exe"
+    }
+    ```
+
+    This leaves `wag-gateway.exe`, `wag.exe` and `wag-conformance.exe` in the current folder. Move them to a folder on
+    your `PATH`.
+
+The checksums catch a damaged download. To check that a binary is really this project's, use its build provenance
+(signed by GitHub, which needs the [GitHub CLI](https://cli.github.com/)):
+
+```sh
+gh attestation verify wag-gateway_${V}_${OS}_${ARCH} --repo cB-Sigma/wag-gateway
+```
+
+## Container
+
+The image is `ghcr.io/cb-sigma/wag-gateway`, tagged with each version and `latest`, for linux/amd64 and linux/arm64. It
+is distroless, runs as a non-root user (uid 65532), and by default runs
+`wag-gateway serve -config /etc/wag-gateway/config.yaml`.
+
+```sh
+docker run --rm -p 8080:8080 -e WAG_LISTEN=:8080 \
+  -v "$PWD/gateway.yaml:/etc/wag-gateway/config.yaml:ro" \
+  -v "$PWD/signing.pem:/etc/wag-gateway/signing.pem:ro" \
+  ghcr.io/cb-sigma/wag-gateway:latest
+```
+
+With Docker Compose:
+
+```yaml
+# fragment: a Docker Compose file, not a gateway configuration
+services:
+  wag-gateway:
+    image: ghcr.io/cb-sigma/wag-gateway:latest    # pin a version, or a digest, in production
+    ports: ["8080:8080"]
+    environment:
+      WAG_LISTEN: ":8080"
+    volumes:
+      - ./gateway.yaml:/etc/wag-gateway/config.yaml:ro
+      - ./signing.pem:/etc/wag-gateway/signing.pem:ro
+    read_only: true
+    restart: unless-stopped
+```
+
+In the configuration, give file paths as the container sees them, for example
+`key_file: /etc/wag-gateway/signing.pem`. The files must be readable by uid 65532. Inside a container the gateway must
+listen on all interfaces: `listen: ":8080"`, or `WAG_LISTEN=:8080`, which overrides `listen`.
+
+The other two commands are in the image too:
+
+```sh
+docker run --rm --entrypoint wag ghcr.io/cb-sigma/wag-gateway:latest version
+```
+
+Check the image's provenance with
+`gh attestation verify oci://ghcr.io/cb-sigma/wag-gateway:latest --repo cB-Sigma/wag-gateway`.
+[Running in production](guides/production.md) covers TLS, several instances and key rotation.
+
+## Go
+
+With Go 1.26 or later:
+
+```sh
+go install github.com/cB-Sigma/wag-gateway/cmd/...@latest
+```
+
+This installs `wag-gateway`, `wag` and `wag-conformance` into `$(go env GOPATH)/bin`. For a single command, use for example
+`go install github.com/cB-Sigma/wag-gateway/cmd/wag@latest`. The [Go validator](library.md) is the module
+`github.com/cB-Sigma/wag-gateway`.
+
+## Build from source
+
+See [CONTRIBUTING.md](https://github.com/cB-Sigma/wag-gateway/blob/main/CONTRIBUTING.md).
+
+## Check the install
+
+```sh
+wag-gateway version
+wag version
+```
+
+Then follow the [quick start](quickstart.md).
