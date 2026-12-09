@@ -73,11 +73,9 @@ type CIMD struct {
 	// (case of scheme and host, a trailing slash): this server's issuer and
 	// token endpoint, resources and issuers. Compare with NormURL.
 	Trusted map[string]bool
-	// Denied client_ids are refused (revocation of one document client).
+	// Denied client_ids are refused (revocation of one document client),
+	// keyed by NormURL.
 	Denied map[string]bool
-	// Limit, if set, is asked before a document is resolved, with the
-	// client_id's host; false refuses the request (503).
-	Limit func(host string) bool
 }
 
 // NormURL compares URL-like identifiers loosely: scheme and host in lower
@@ -96,7 +94,18 @@ func NormURL(s string) string {
 
 // IsClient reports whether id is to be treated as a document client.
 func (x *CIMD) IsClient(id string) bool {
-	return x != nil && len(id) <= 255 && !x.Denied[id] && !x.Trusted[NormURL(id)] && cimd.CheckClientID(id, x.Settings) == nil
+	if x == nil || len(id) > 255 || x.Denied[NormURL(id)] || x.Trusted[NormURL(id)] {
+		return false
+	}
+	// One spelling per client: no default or empty port, percent-encoding or
+	// empty path segment, so that the trusted and denied checks above cannot
+	// be sidestepped with an equivalent URL.
+	u, err := url.Parse(id)
+	if err != nil || strings.HasSuffix(u.Host, ":") || (u.Scheme == "https" && u.Port() == "443") ||
+		(u.Scheme == "http" && u.Port() == "80") || strings.Contains(id, "%") || strings.Contains(u.Path, "//") {
+		return false
+	}
+	return cimd.CheckClientID(id, x.Settings) == nil
 }
 
 // SetCIMD enables metadata-document clients. Registered clients keep
@@ -314,20 +323,13 @@ var CIMDAlgorithms = []string{"ES256", "ES384", "EdDSA", "RS256", "PS256"}
 // private_key_jwt assertion with the document's keys.
 func (c *Clients) authenticateCIMD(ctx context.Context, form url.Values, uid string) (AuthResult, *wag.Error) {
 	var res AuthResult
-	// Before fetching anything: the assertion must at least claim to be this
-	// client, with a bounded jti.
+	// A cheap sanity check (not authentication: the claims are unverified):
+	// the assertion must claim to be this client, with a bounded jti.
 	ca := form.Get("client_assertion")
 	if unverifiedClaim(ca, "iss") != uid || unverifiedClaim(ca, "sub") != uid ||
 		len(unverifiedClaim(ca, "jti")) > wag.MaxClientAssertionJTI {
 		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
 			Description: "client authentication failed"}
-	}
-	if c.cimd.Limit != nil {
-		u, _ := url.Parse(uid)
-		if u == nil || !c.cimd.Limit(strings.ToLower(u.Hostname())) {
-			return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonRateLimited, Actor: wag.ActorClient,
-				Description: "too many requests for this client; retry later", HTTPStatus: 503}
-		}
 	}
 	md, err := c.cimd.Resolver.Resolve(ctx, uid)
 	if err != nil {

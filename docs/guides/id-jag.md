@@ -144,9 +144,12 @@ cimd:
   `cimd` would accept, so removing a registration never turns it into a document client. A `client_id` may not
   equal (ignoring case of scheme and host and a trailing slash) a resource, an issuer, or this server's issuer or
   token endpoint.
-- **Abuse limits.** Before anything is fetched, the client assertion must name the client as `iss` and `sub`, and
-  requests are rate-limited per `client_id` host and in total. Assertion `jti`s of all document clients share one
-  replay store, which these limits keep from filling.
+- **Abuse limits.** Fetches of documents and key sets are rate-limited per host and in total (`rate_limit`); a
+  fetch over the limit is a 503 to retry, and clients whose documents are cached are unaffected. Assertion `jti`s
+  of all document clients share one replay store, stored only after the signature verifies.
+- **One spelling.** A `client_id` with a default or empty port, percent-encoding or an empty path segment is not
+  accepted, so a trusted or denied id can't be reached by an equivalent URL. `denied_clients` entries are compared
+  ignoring the case of scheme and host and a trailing slash.
 - **Revocation.** Add a client to `denied_clients`. SSH certificate re-checks accept a document client while `cimd`
   is enabled, its host allowed and the client not denied; they do not fetch the document again.
 - **The identity provider still decides.** The client must be the ID-JAG's `client_id`; people, policies and

@@ -34,8 +34,6 @@ const (
 	MaxClientAssertionJTI = 256
 	// MaxSubjectBytes bounds an ID-JAG's sub, as for WAGs.
 	MaxSubjectBytes = 1024
-	// ReasonRateLimited: too many requests; retry later.
-	ReasonRateLimited Reason = "rate_limited"
 )
 
 // Additional OAuth error codes and reasons used by ID-JAG.

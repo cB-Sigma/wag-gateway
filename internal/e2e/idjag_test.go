@@ -393,3 +393,20 @@ func TestIDJAGConfigErrors(t *testing.T) {
 		})
 	}
 }
+
+// TestIDJAGGatewayBounds: limits the gateway keeps on top of go/idjag.
+func TestIDJAGGatewayBounds(t *testing.T) {
+	e := setupIDJAG(t, "")
+	for name, ov := range map[string]map[string]any{
+		"long sub":     {"sub": strings.Repeat("a", 1025)},
+		"scope syntax": {"scope": `docs:read do"cs`},
+	} {
+		status, body, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, ov)))
+		// An invalid scope never reaches a token: refused, or (here, since
+		// the provider's scopes list applies first) filtered out.
+		filtered := name == "scope syntax" && status == 200 && body["scope"] == "docs:read"
+		if !filtered && (status != 400 || body["error"] != "invalid_grant") {
+			t.Errorf("%s: %d %v", name, status, body)
+		}
+	}
+}

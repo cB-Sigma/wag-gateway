@@ -62,13 +62,18 @@ func TestCIMDSettings(t *testing.T) {
 	}
 	id := &idjagParts{clientIDs: map[string]bool{"app": true}, cimd: s, cimdX: &server.CIMD{Settings: s,
 		Trusted: map[string]bool{server.NormURL("https://agents.example.com/MCP/"): true},
-		Denied:  map[string]bool{"https://agents.example.com/revoked.json": true}}}
+		Denied:  map[string]bool{server.NormURL("https://agents.example.com/revoked.json"): true}}}
 	for c, want := range map[string]bool{
 		"app": true, "https://agents.example.com/agent.json": true, "https://evil.example.com/agent.json": false,
 		"https://docs.example.com/mcp": false, "http://agents.example.com/agent.json": false,
 		"https://AGENTS.example.com/MCP":                         false, // a trusted identifier, compared loosely
 		"https://agents.example.com/revoked.json":                false,
 		"https://agents.example.com/" + strings.Repeat("a", 300): false,
+		"https://agents.example.com:443/MCP":                     false, // default port
+		"https://agents.example.com/%4DCP":                       false, // percent-encoding
+		"https://agents.example.com//MCP":                        false, // empty segment
+		"https://AGENTS.example.com/revoked.json/":               false, // denied, loosely
+		"https://agents.example.com:8443/agent.json":             true,  // another port is another client
 	} {
 		if id.knownClient(c) != want {
 			t.Errorf("knownClient(%s) = %v", c, !want)

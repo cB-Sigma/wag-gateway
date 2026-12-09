@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -146,19 +148,38 @@ cimd:
 	if status, body, _ := cimdPost(srv.URL + "/public.json"); status != 401 || body["error"] != "invalid_client" {
 		t.Fatalf("public client: %d %v", status, body)
 	}
-	// Per-host rate limit before any fetch (burst 12 is spent by now).
+	// Forged claims (unsigned) naming a cached client fetch nothing and spend
+	// no rate limit.
+	forged := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"`+clientID+`","sub":"`+clientID+`","jti":"x"}`)) + ".x"
+	before = fetches.Load()
+	for range 30 {
+		f := form(e.idjag("00u-alice", clientID, nil), "client_assertion_type",
+			"urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", forged)
+		if status, _, _ := e.postAs("", "", f); status != 401 {
+			t.Fatalf("forged assertion: %d", status)
+		}
+	}
+	if fetches.Load() != before {
+		t.Fatalf("forged assertions for a cached client fetched %d times", fetches.Load()-before)
+	}
+	// New fetches are rate-limited per host (1/s, burst 12): new client_ids
+	// soon get 503 without a fetch ...
 	limited := false
-	for range 5 {
-		if status, body, _ := cimdPost(srv.URL + "/missing.json"); status == 503 && body["error"] == "invalid_client" &&
-			strings.Contains(body["error_description"].(string), "too many") {
+	for i := range 20 {
+		status, body, _ := cimdPost(fmt.Sprintf("%s/new-%d.json", srv.URL, i))
+		if status == 503 && body["error"] == "invalid_client" {
 			limited = true
 			break
 		}
 	}
 	if !limited {
-		t.Fatal("no rate limit")
+		t.Fatal("no rate limit on fetches")
 	}
-
+	// ... while the cached client still works.
+	ca, _ = cl.MintClientAssertion(clientID, gwIssuer, nil)
+	if status, body := post("00u-alice", ca); status != 200 {
+		t.Fatalf("cached client while the fetch limit is spent: %d %v", status, body)
+	}
 	// A client_id outside allowed_hosts is not resolved.
 	elsewhere := "https://elsewhere.example.net/agent.json"
 	cl2, _ := mockissuer.New(elsewhere, nil)

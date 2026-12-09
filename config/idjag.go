@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -217,11 +219,19 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		if f.Replay.Type == "memory" {
 			cimdCache = replay.NewMemory(f.Replay.MemoryCapacity)
 		}
-		resolver, err := cimd.NewResolver(cs, cimd.ResolverOptions{})
+		// The rate limit is charged only when a document or key set is
+		// actually fetched, so requests for cached clients (and forged
+		// requests naming them) never spend it.
+		limit := newHostLimiter(f.CIMD.RateLimit)
+		docClient := limitedClient(cimd.NewSafeHTTPClient(cimd.FetchOptions{MaxBytes: cs.MaxDocumentBytes,
+			Timeout: cs.FetchTimeout, AllowLoopback: cs.AllowLoopback}), limit)
+		keyClient := limitedClient(cimd.NewSafeHTTPClient(cimd.FetchOptions{MaxBytes: cs.MaxJWKSBytes,
+			Timeout: cs.FetchTimeout, AllowLoopback: cs.AllowLoopback}), limit)
+		resolver, err := cimd.NewResolver(cs, cimd.ResolverOptions{HTTPClient: docClient})
 		if err != nil {
 			return fail("cimd: %v", err)
 		}
-		auth, err := cimd.NewAuthenticator(cs, cimdCache, cimd.AuthOptions{})
+		auth, err := cimd.NewAuthenticator(cs, cimdCache, cimd.AuthOptions{HTTPClient: keyClient})
 		if err != nil {
 			return fail("cimd: %v", err)
 		}
@@ -231,10 +241,12 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		denied := map[string]bool{}
 		for _, d := range f.CIMD.DeniedClients {
-			denied[d] = true
+			if cimd.CheckClientID(d, cs) != nil {
+				return fail("cimd.denied_clients: %q is not a client_id that cimd would accept", d)
+			}
+			denied[server.NormURL(d)] = true
 		}
-		id.clients.SetCIMD(&server.CIMD{Settings: cs, Resolver: resolver, Auth: auth, Trusted: trustedNorm, Denied: denied,
-			Limit: newHostLimiter(f.CIMD.RateLimit)})
+		id.clients.SetCIMD(&server.CIMD{Settings: cs, Resolver: resolver, Auth: auth, Trusted: trustedNorm, Denied: denied})
 		id.cimdX = &server.CIMD{Settings: cs, Trusted: trustedNorm, Denied: denied}
 		id.cimd = cs
 		for c := range id.clientIDs {
@@ -422,13 +434,14 @@ func cimdSettings(f *File, trusted []string) (*cimd.Settings, error) {
 	}
 	issuerHost := ""
 	if u, err := url.Parse(f.Issuer); err == nil {
-		issuerHost = strings.ToLower(u.Hostname())
+		issuerHost = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	}
 	for _, h := range c.AllowedHosts {
 		if rest, ok := strings.CutPrefix(h, "*."); ok && !strings.Contains(rest, ".") {
 			return nil, fmt.Errorf("allowed_hosts %q: a wildcard needs a domain of at least two labels (*.example.com)", h)
 		}
-		if issuerHost != "" && (strings.EqualFold(h, issuerHost) ||
+		hn := strings.Trim(strings.TrimSuffix(strings.ToLower(h), "."), "[]")
+		if issuerHost != "" && (hn == issuerHost ||
 			strings.HasPrefix(h, "*.") && strings.HasSuffix(issuerHost, strings.ToLower(h[1:]))) {
 			return nil, fmt.Errorf("allowed_hosts %q covers this server's own host", h)
 		}
@@ -468,9 +481,8 @@ func cimdSettings(f *File, trusted []string) (*cimd.Settings, error) {
 	return &s, nil
 }
 
-// newHostLimiter limits document-client requests per client_id host (default
-// 5/s, burst 20) and in total (10x that), before any document is fetched or
-// assertion jti stored.
+// newHostLimiter limits fetches of client documents and key sets per host
+// (default 5/s, burst 20) and in total (10x that).
 func newHostLimiter(rl RateLimit) func(string) bool {
 	per, burst := rate.Limit(rl.PerSecond), rl.Burst
 	if per == 0 {
@@ -493,6 +505,36 @@ func newHostLimiter(rl RateLimit) func(string) bool {
 			hosts[host] = l
 		}
 		mu.Unlock()
-		return l.Allow() && global.Allow()
+		return global.Allow() && l.Allow()
 	}
+}
+
+// fetchLimited is returned for a fetch over the rate limit. It is a timeout
+// net.Error, so go/cimd treats it as transient (client_metadata_unavailable,
+// 503, retry later) rather than as a bad document.
+type fetchLimited struct{}
+
+func (fetchLimited) Error() string   { return "cimd: too many fetches for this host; retry later" }
+func (fetchLimited) Timeout() bool   { return true }
+func (fetchLimited) Temporary() bool { return true }
+
+var errFetchLimited net.Error = fetchLimited{}
+
+type limitedTransport struct {
+	next  http.RoundTripper
+	limit func(host string) bool
+}
+
+func (t limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !t.limit(strings.ToLower(r.URL.Hostname())) {
+		return nil, errFetchLimited
+	}
+	return t.next.RoundTrip(r)
+}
+
+// limitedClient wraps an SSRF-safe client's transport with the fetch limit.
+func limitedClient(c *http.Client, limit func(string) bool) *http.Client {
+	cc := *c
+	cc.Transport = limitedTransport{next: c.Transport, limit: limit}
+	return &cc
 }
