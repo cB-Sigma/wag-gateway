@@ -249,6 +249,10 @@ func policyARNs(s string) ([]string, error) {
 
 // Issue implements backend.Backend.
 func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Token, error) {
+	sessionName, err := SessionName(req) // refuses requests that are not for an agent
+	if err != nil {
+		return nil, err
+	}
 	if err := b.CheckPolicy(req.Policy, req.TTL, req.Params); err != nil {
 		return nil, err
 	}
@@ -278,7 +282,7 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		"Action":           {"AssumeRoleWithWebIdentity"},
 		"Version":          {"2011-06-15"},
 		"RoleArn":          {role},
-		"RoleSessionName":  {SessionName(req)},
+		"RoleSessionName":  {sessionName},
 		"WebIdentityToken": {tok},
 		"DurationSeconds":  {strconv.FormatInt(int64(duration/time.Second), 10)},
 	}
@@ -317,8 +321,12 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 // and the full subject, so two agents never share a session name however the
 // parts are shortened. The agent_id part (dropped if it has characters STS
 // does not allow) only makes CloudTrail easier to read.
-func SessionName(req *backend.Request) string {
-	h := sha256.Sum256([]byte(backend.AgentSubject(req)))
+func SessionName(req *backend.Request) (string, error) {
+	sub, err := backend.AgentSubject(req)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256([]byte(sub))
 	sum := hex.EncodeToString(h[:8])
 	reg := sessionChar.ReplaceAllString(req.Registration, "-")
 	if len(reg) > 20 {
@@ -334,17 +342,22 @@ func SessionName(req *backend.Request) string {
 	if id != "" {
 		id += "."
 	}
-	return reg + "@" + id + sum // at most 20+1+25+16 = 62 characters
+	return reg + "@" + id + sum, nil // at most 20+1+25+16 = 62 characters
 }
 
 func (b *Backend) webIdentityToken(req *backend.Request, role string, life time.Duration) (string, error) {
 	now := b.now()
-	c := backend.AgentClaims(req)
-	c["iss"], c["sub"], c["aud"] = b.issuer, backend.AgentSubject(req), b.cfg.Audience
+	c, err := backend.AgentClaims(req)
+	if err != nil {
+		return "", err
+	}
+	sub, _ := backend.AgentSubject(req) // an agent request: AgentClaims checked
+	name, _ := SessionName(req)
+	c["iss"], c["sub"], c["aud"] = b.issuer, sub, b.cfg.Audience
 	c["iat"], c["nbf"], c["exp"], c["jti"] = now.Unix(), now.Unix(), now.Add(life).Unix(), randomID()
 	c[rolesClaim] = []string{role}
 	c[durationClaim] = int64(min(max(req.TTL, minDuration), maxDuration) / time.Second)
-	c[sessionNameClaim] = SessionName(req)
+	c[sessionNameClaim] = name
 	if len(b.cfg.SessionTags) > 0 {
 		tags := map[string][]string{}
 		keys := []string{}

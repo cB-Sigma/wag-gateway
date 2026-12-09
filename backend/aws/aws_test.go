@@ -98,7 +98,7 @@ func TestCredentials(t *testing.T) {
 	}
 	f := (*got)[0]
 	if f.Get("Action") != "AssumeRoleWithWebIdentity" || f.Get("RoleArn") != role || f.Get("DurationSeconds") != "900" ||
-		f.Get("RoleSessionName") != SessionName(r) || f.Get("Policy") == "" ||
+		f.Get("RoleSessionName") != mustSessionName(t, r) || f.Get("Policy") == "" ||
 		f.Get("PolicyArns.member.1.arn") != "arn:aws:iam::aws:policy/ReadOnlyAccess" {
 		t.Fatalf("STS request: %v", f)
 	}
@@ -296,7 +296,7 @@ func TestNewValidation(t *testing.T) {
 
 func TestSessionName(t *testing.T) {
 	r := req()
-	n := SessionName(r)
+	n := mustSessionName(t, r)
 	if !strings.HasPrefix(n, "acme@agent_011.") || len(n) != len("acme@agent_011.")+16 {
 		t.Fatal(n)
 	}
@@ -307,7 +307,7 @@ func TestSessionName(t *testing.T) {
 			for _, id := range []string{"", "agent_1", "agent with spaces", strings.Repeat("x", 80)} {
 				r := req()
 				r.Registration, r.Agent.Subject, r.Grant.AgentID = reg, sub, id
-				n := SessionName(r)
+				n := mustSessionName(t, r)
 				key := reg + "|" + sub
 				if len(n) > 64 || len(n) < 2 || sessionChar.MatchString(n) {
 					t.Fatalf("invalid session name %q", n)
@@ -321,7 +321,7 @@ func TestSessionName(t *testing.T) {
 	}
 	a, b := req(), req()
 	b.Agent.Subject = "other"
-	if SessionName(a) == SessionName(b) {
+	if mustSessionName(t, a) == mustSessionName(t, b) {
 		t.Fatal("two agents with the same agent_id share a session name")
 	}
 }
@@ -358,5 +358,26 @@ func TestChinaRegionEndpoint(t *testing.T) {
 	b, err := New("aws", Config{Region: "cn-north-1"}, "https://wag.example.com", ks)
 	if err != nil || b.cfg.STSEndpoint != "https://sts.cn-north-1.amazonaws.com.cn" {
 		t.Fatal(b.cfg.STSEndpoint, err)
+	}
+}
+
+func mustSessionName(t *testing.T, r *backend.Request) string {
+	t.Helper()
+	n, err := SessionName(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestNotAnAgentRefused(t *testing.T) {
+	b, _ := newBackend(t, Config{RoleARN: role}, nil)
+	r := req()
+	r.Grant, r.Person = nil, &backend.Person{User: "alice", ClientID: "app", IdentityProvider: "corp"}
+	if _, err := b.Issue(context.Background(), r); !errors.Is(err, backend.ErrNotAgent) {
+		t.Fatalf("a person's request: %v", err)
+	}
+	if _, err := SessionName(r); !errors.Is(err, backend.ErrNotAgent) {
+		t.Fatal(err)
 	}
 }

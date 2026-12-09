@@ -189,6 +189,10 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		refuse(werr, false)
 		return
 	}
+	if tok.Principal != "" {
+		// The downstream identity the token acts as (e.g. a service account).
+		log = log.With("principal", tok.Principal)
+	}
 	log.Info("token issued", "audit", fmt.Sprintf("person %s via client %s", user.Name, res.ClientID),
 		"scope", resp.Scope, "expires_in", resp.ExpiresIn, "duration", time.Since(start))
 	writeJSON(w, http.StatusOK, resp, "no-store")
