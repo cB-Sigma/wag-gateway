@@ -218,3 +218,16 @@ func TestParseJWKSMemberSpelling(t *testing.T) {
 		t.Fatal("a null kid hidden by a duplicate accepted")
 	}
 }
+
+func TestAllowLoopbackHTTP(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"http://localhost:8080/jwks": true, "http://127.0.0.1/jwks": true, "http://[::1]:9/jwks": true,
+		"https://idp.example.com/jwks": true, "http://idp.example.com/jwks": false, "http://127.0.0.2/jwks": false,
+		"http://localhost.example.com/jwks": false,
+	} {
+		_, err := NewRemote(RemoteOptions{JWKSURI: raw, AllowLoopbackHTTP: true})
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}

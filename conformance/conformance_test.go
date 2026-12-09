@@ -30,9 +30,8 @@ func TestGatewayConforms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// go/idjag accepts only https identity provider issuers, so the mock
-	// IdP gets an https name and its keys are configured inline.
-	idp, err = mockissuer.New("https://idp.conformance.test", nil)
+	// A mock IdP on loopback http: accepted only with insecure_dev.
+	idp, err = mockissuer.New(issSrv.URL+"/issuers/conf-idp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +67,8 @@ identity_providers:
     issuer: ` + idp.IssuerURL() + `
     algorithms: [ES256, EdDSA, RS256]
     keys:
-      jwks: ` + string(idp.JWKS()) + `
+      discovery: true
+      min_refetch_interval: 1s
 clients:
   - client_id: conformance-client
     auth_method: client_secret_basic

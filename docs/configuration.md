@@ -23,7 +23,7 @@ Validate a file without serving: `wag-gateway check -config config.yaml`.
 | `rate_limit.per_second`, `rate_limit.burst` | off | Token requests per second per issuer registration. |
 | `log_level` | `info` | `debug`, `info`, `warn`, `error`. Logs are JSON on stderr. |
 | `tls.cert_file`, `tls.key_file` | off | Serve HTTPS directly. Usually TLS terminates at a proxy. |
-| `insecure_dev` | `false` | Allows `http://` agent issuers and key URLs and a generated signing key. Development only. Identity provider issuers must be `https://` even so, and the gateway's own `issuer` may be `http://` only on localhost or a loopback address when identity providers are configured. |
+| `insecure_dev` | `false` | Allows `http://` agent issuers and key URLs and a generated signing key. Development only. Identity provider issuers and their key URLs must be `https://` even so, except on `localhost`, `127.0.0.1` or `[::1]` (mock identity providers), and the gateway's own `issuer` may be `http://` only on localhost or a loopback address when identity providers are configured. |
 
 ## `signing`
 
