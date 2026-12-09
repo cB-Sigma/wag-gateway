@@ -58,6 +58,19 @@ type Backend interface {
 	Issue(ctx context.Context, req *Request) (*Token, error)
 }
 
+// AudienceReserver is implemented by backends whose own credentials are
+// JWTs with a fixed audience (Entra's api://AzureADTokenExchange, an
+// upstream's assertion audience). No policy may issue gateway JWTs for such
+// an audience, or an agent's access token could double as the gateway's
+// credential.
+type AudienceReserver interface {
+	ReservedAudiences() []string
+}
+
+// MaxDownstreamExpiresIn bounds expires_in values read from downstream
+// systems before they are converted to durations (avoids overflow).
+const MaxDownstreamExpiresIn = 7 * 24 * 3600
+
 // Error is a backend failure. Detail is logged, never returned to callers.
 type Error struct {
 	// Temporary failures map to temporarily_unavailable (503), others to

@@ -256,6 +256,27 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	var reserved []string
+	for _, b := range backends {
+		if ar, ok := b.(backend.AudienceReserver); ok {
+			reserved = append(reserved, ar.ReservedAudiences()...)
+		}
+	}
+	for _, r := range engine.Rules() {
+		if err := sshcert.CheckPolicy(r, deps.SSHSigners); err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
+		if _, isJWT := backends[r.Backend].(*jwtbackend.Backend); !isJWT {
+			continue
+		}
+		for _, res := range r.Resources {
+			for _, a := range reserved {
+				if strings.EqualFold(strings.TrimSuffix(res, "/"), strings.TrimSuffix(a, "/")) {
+					return nil, fmt.Errorf("config: policy %q: resource %q is the audience of a backend's own credential; gateway access tokens for it could impersonate the gateway", r.Name, res)
+				}
+			}
+		}
+	}
 	for _, name := range engine.AllAgentsRules() {
 		logger.Warn("policy allows every agent of its issuer registration; narrow it by workspace or agent_id if you can", "policy", name)
 	}
@@ -264,6 +285,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		Issuer: f.Issuer, TokenPath: f.TokenPath, Validator: v, Policy: engine, Backends: backends,
 		DefaultResource: defaultResource, JWKS: ks.JWKS, RateLimit: f.RateLimit.PerSecond, RateBurst: f.RateLimit.Burst,
 		Ready: ready, Logger: logger, Extra: extra, InsecureHTTPIssuer: f.InsecureDev,
+		MaxDownstreamTTL: f.MaxDownstreamTokenTTL,
 	})
 	if err != nil {
 		closeAll()

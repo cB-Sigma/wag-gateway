@@ -62,6 +62,11 @@ type Config struct {
 	Scope string `yaml:"scope"`
 	// Audience, if set, is sent as Keycloak's "audience" parameter.
 	Audience string `yaml:"audience"`
+	// AcceptDownstreamLifetime passes through tokens that outlive the
+	// policy's token_ttl (bounded by the gateway's max_downstream_token_ttl).
+	// Default false: configure the upstream client's token lifespan to at
+	// most the policy's token_ttl, or such tokens are refused.
+	AcceptDownstreamLifetime bool `yaml:"accept_downstream_lifetime"`
 }
 
 // Assertion configures re-signed assertions.
@@ -217,14 +222,14 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 			return nil, err
 		}
 	}
-	if out.AccessToken == "" || out.ExpiresIn <= 0 {
-		return nil, errors.New("upstream: response without access_token or expires_in")
+	if out.AccessToken == "" || out.ExpiresIn <= 0 || out.ExpiresIn > backend.MaxDownstreamExpiresIn {
+		return nil, errors.New("upstream: response without access_token or with an invalid expires_in")
 	}
 	if out.TokenType != "" && !strings.EqualFold(out.TokenType, "bearer") {
 		return nil, fmt.Errorf("upstream: unsupported token_type %q", out.TokenType)
 	}
 	t := &backend.Token{AccessToken: out.AccessToken, TokenType: "Bearer",
-		ExpiresIn: time.Duration(out.ExpiresIn) * time.Second, LifetimeSetDownstream: true}
+		ExpiresIn: time.Duration(out.ExpiresIn) * time.Second, LifetimeSetDownstream: b.cfg.AcceptDownstreamLifetime}
 	if out.Scope != "" {
 		t.Scopes = strings.Fields(out.Scope)
 	}
@@ -262,6 +267,11 @@ func (b *Backend) request(ctx context.Context, form url.Values) (*http.Request, 
 		req.SetBasicAuth(url.QueryEscape(b.cfg.ClientID), url.QueryEscape(b.secret))
 	}
 	return req, nil
+}
+
+// ReservedAudiences implements backend.AudienceReserver.
+func (b *Backend) ReservedAudiences() []string {
+	return []string{b.cfg.Assertion.Audience, b.cfg.TokenEndpoint}
 }
 
 func randomID() string {

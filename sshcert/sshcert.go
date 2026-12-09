@@ -19,16 +19,22 @@
 //	 "principals": ["deploy"], "valid_before": "2026-12-09T10:05:00Z",
 //	 "key_id": "wag:acme:wimse://...", "serial": "..."}
 //
-// The access token must have been issued under a policy whose params set
-// ssh_backend (the name of a backend in ssh mode) and ssh_principals. The
-// policy is re-checked against the agent recorded in the token, so removing
-// an agent from the policy stops new certificates at once.
+// The access token must have been issued for the policy's dedicated SSH
+// resource (params.ssh_resource, which must also be listed in the policy's
+// resources) under a policy whose params set ssh_backend (a backend in ssh
+// mode) and ssh_principals. A token for any other resource is refused, so a
+// resource server that receives an agent's token cannot mint certificates
+// with it. The policy is re-checked against the agent recorded in the token,
+// so removing an agent from the policy stops new certificates at once.
+// Certificates never outlive the access token.
 package sshcert
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -53,6 +59,57 @@ type SignRequest struct {
 type Certificate struct {
 	Certificate string
 	Serial      string
+	parsed      *ssh.Certificate
+}
+
+// checkCert parses what the CA returned and checks it is a user
+// certificate for the submitted key, with exactly the requested principals
+// and no longer than allowed.
+func checkCert(c *Certificate, pub ssh.PublicKey, principals []string, notAfter time.Time) error {
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(c.Certificate))
+	if err != nil {
+		return fmt.Errorf("parse certificate: %w", err)
+	}
+	cert, ok := k.(*ssh.Certificate)
+	if !ok {
+		return errors.New("the CA did not return a certificate")
+	}
+	switch {
+	case cert.CertType != ssh.UserCert:
+		return errors.New("not a user certificate")
+	case !bytes.Equal(cert.Key.Marshal(), pub.Marshal()):
+		return errors.New("certificate is for a different key")
+	case strings.Join(cert.ValidPrincipals, ",") != strings.Join(principals, ","):
+		return fmt.Errorf("certificate principals %v differ from the requested %v", cert.ValidPrincipals, principals)
+	case cert.ValidBefore == ssh.CertTimeInfinity || time.Unix(int64(min(cert.ValidBefore, uint64(1<<62))), 0).After(notAfter):
+		return errors.New("certificate outlives the allowed lifetime")
+	}
+	c.parsed = cert
+	return nil
+}
+
+// CheckPolicy validates SSH params of a rule at startup.
+func CheckPolicy(r *policy.Rule, signers map[string]Signer) error {
+	name := r.Params["ssh_backend"]
+	if name == "" {
+		return nil
+	}
+	if _, ok := signers[name]; !ok {
+		return fmt.Errorf("policy %q: ssh_backend %q is not a backend in ssh mode", r.Name, name)
+	}
+	res := r.Params["ssh_resource"]
+	if res == "" || !containsStr(r.Resources, res) {
+		return fmt.Errorf("policy %q: params.ssh_resource must name one of the policy's resources, dedicated to SSH", r.Name)
+	}
+	if strings.TrimSpace(r.Params["ssh_principals"]) == "" {
+		return fmt.Errorf("policy %q: params.ssh_principals is required", r.Name)
+	}
+	if s := r.Params["ssh_ttl"]; s != "" {
+		if d, err := time.ParseDuration(s); err != nil || d < time.Second {
+			return fmt.Errorf("policy %q: ssh_ttl must be a duration of at least 1s", r.Name)
+		}
+	}
+	return nil
 }
 
 // Signer signs SSH user certificates.
@@ -106,7 +163,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil {
+	err = dec.Decode(&body)
+	if err == nil && dec.More() {
+		err = errors.New("trailing data")
+	}
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_request", "body must be JSON with public_key and optional principals")
 		return
 	}
@@ -132,29 +193,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		principals = dedupe(body.Principals)
 	}
+	now := time.Now
+	if h.Now != nil {
+		now = h.Now
+	}
 	if ttl > signer.MaxTTL() {
 		ttl = signer.MaxTTL()
+	}
+	// A certificate never outlives the access token that obtained it.
+	if left := time.Unix(claims.ExpiresAt, 0).Sub(now()); ttl > left {
+		ttl = left
+	}
+	if ttl < time.Second {
+		writeErr(w, http.StatusUnauthorized, "invalid_token", "the access token is about to expire")
+		return
 	}
 	keyID := "wag:" + claims.WAG.Registration + ":" + claims.WAG.Subject
 	cert, err := signer.Sign(r.Context(), &SignRequest{
 		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), Principals: principals, TTL: ttl, KeyID: keyID,
 	})
+	if err == nil {
+		err = checkCert(cert, pub, principals, now().Add(ttl+time.Minute))
+	}
 	if err != nil {
 		h.log("ssh sign failed", "err", err, "policy", rule.Name)
 		writeErr(w, http.StatusBadGateway, "server_error", "the certificate authority could not sign the key")
 		return
-	}
-	now := time.Now
-	if h.Now != nil {
-		now = h.Now
 	}
 	h.log("ssh certificate issued", "registration", claims.WAG.Registration, "sub", claims.WAG.Subject, "policy", rule.Name,
 		"principals", strings.Join(principals, ","), "ttl", ttl.String(), "serial", cert.Serial)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(response{
-		Certificate: cert.Certificate, Principals: principals, KeyID: keyID, Serial: cert.Serial,
-		ValidBefore: now().Add(ttl).UTC().Format(time.RFC3339),
+		Certificate: cert.Certificate, Principals: cert.parsed.ValidPrincipals, KeyID: cert.parsed.KeyId, Serial: cert.Serial,
+		ValidBefore: time.Unix(int64(min(cert.parsed.ValidBefore, uint64(1<<62))), 0).UTC().Format(time.RFC3339),
 	})
 }
 
@@ -168,8 +240,9 @@ func (h *Handler) authorize(c *jwtbackend.Claims) (*policy.Rule, Signer, []strin
 	if !ok || rule.Registration != c.WAG.Registration {
 		return nil, nil, nil, 0, "the policy that issued this token no longer exists"
 	}
-	if !containsStr(rule.Resources, c.Audience) {
-		return nil, nil, nil, 0, "the token's audience is not a resource of its policy"
+	sshResource := rule.Params["ssh_resource"]
+	if sshResource == "" || c.Audience != sshResource || !containsStr(rule.Resources, sshResource) {
+		return nil, nil, nil, 0, "the access token was not issued for this policy's SSH resource"
 	}
 	g := &wag.Grant{
 		Registration: c.WAG.Registration, Subject: c.WAG.Subject, Workspace: c.WAG.Workspace,

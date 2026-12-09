@@ -32,7 +32,10 @@ type File struct {
 	ClockSkew time.Duration `yaml:"clock_skew"`
 	// MaxTokenTTL caps every policy's token_ttl. Default 10m.
 	MaxTokenTTL time.Duration `yaml:"max_token_ttl"`
-	RateLimit   RateLimit     `yaml:"rate_limit"`
+	// MaxDownstreamTokenTTL caps tokens whose lifetime a downstream system
+	// decides (Entra; upstreams with accept_downstream_lifetime). Default 2h.
+	MaxDownstreamTokenTTL time.Duration `yaml:"max_downstream_token_ttl"`
+	RateLimit             RateLimit     `yaml:"rate_limit"`
 	// InsecureDev allows http:// URLs and an ephemeral signing key. Never in
 	// production.
 	InsecureDev bool `yaml:"insecure_dev"`

@@ -28,17 +28,20 @@ const gwIssuer = "https://wag.example.com"
 
 // fakeVault implements the few Vault endpoints the backend uses.
 type fakeVault struct {
-	t        *testing.T
-	keys     *signing.Keyset
-	ca       ssh.Signer
-	mu       sync.Mutex
-	leaseTTL int64 // lease_duration returned by logins and token create
-	revoked  []string
-	logins   []map[string]any // decoded login JWT claims
-	created  []map[string]any
-	signed   []map[string]any
-	selfTok  string
-	failSSH  bool
+	t           *testing.T
+	keys        *signing.Keyset
+	ca          ssh.Signer
+	mu          sync.Mutex
+	leaseTTL    int64 // lease_duration returned by logins and token create
+	renewable   bool
+	explicitMax int64
+	period      int64
+	revoked     []string
+	logins      []map[string]any // decoded login JWT claims
+	created     []map[string]any
+	signed      []map[string]any
+	selfTok     string
+	failSSH     bool
 }
 
 func newFakeVault(t *testing.T, keys *signing.Keyset) (*fakeVault, *httptest.Server) {
@@ -85,7 +88,11 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/v1/auth/jwt/login":
 		c, err := fv.verifyJWT(body["jwt"].(string))
-		if err != nil || c["aud"] != "vault" || c["iss"] != gwIssuer {
+		wantAud := "vault"
+		if c["sub"] == "gateway" {
+			wantAud = "vault-gateway"
+		}
+		if err != nil || c["aud"] != wantAud || c["iss"] != gwIssuer {
 			w.WriteHeader(400)
 			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []string{"invalid jwt"}})
 			return
@@ -110,6 +117,10 @@ func (fv *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		fv.created = append(fv.created, body)
 		auth("hvs.child", fv.leaseTTL)
+	case "/v1/auth/token/lookup-self":
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"ttl": fv.leaseTTL, "renewable": fv.renewable, "explicit_max_ttl": fv.explicitMax, "period": fv.period,
+		}})
 	case "/v1/auth/token/revoke-self":
 		fv.revoked = append(fv.revoked, tok)
 		w.WriteHeader(204)
@@ -203,6 +214,24 @@ func TestLeaseLongerThanPolicyFailsClosed(t *testing.T) {
 	if _, err := b.Issue(context.Background(), request(5*time.Minute, nil)); err == nil {
 		t.Fatal("non-expiring token accepted")
 	}
+	// Renewable past the policy: refused even though the first lease fits.
+	fv.leaseTTL, fv.renewable = 300, true
+	if _, err := b.Issue(context.Background(), request(5*time.Minute, nil)); err == nil {
+		t.Fatal("renewable token without explicit max accepted")
+	}
+	fv.explicitMax = 300
+	if _, err := b.Issue(context.Background(), request(5*time.Minute, nil)); err != nil {
+		t.Fatalf("renewable with explicit max within policy: %v", err)
+	}
+	fv.period = 300
+	if _, err := b.Issue(context.Background(), request(5*time.Minute, nil)); err == nil {
+		t.Fatal("periodic token accepted")
+	}
+	// Policy of 4m: a 5m token is refused (only seconds of slack).
+	fv.period, fv.renewable = 0, false
+	if _, err := b.Issue(context.Background(), request(4*time.Minute, nil)); err == nil {
+		t.Fatal("token one minute longer than policy accepted")
+	}
 }
 
 func TestAppRoleChildToken(t *testing.T) {
@@ -235,7 +264,9 @@ func TestAppRoleChildToken(t *testing.T) {
 	if _, err := b.Issue(context.Background(), request(5*time.Minute, nil)); err != nil {
 		t.Fatal(err)
 	}
-	// Re-login after the self token is rejected.
+	// Re-login after the self token is rejected (at most every 30 s).
+	clock := time.Now().Add(time.Minute)
+	b.now = func() time.Time { return clock }
 	fv.selfTok = "hvs.self2"
 	if _, err := b.Issue(context.Background(), request(5*time.Minute, nil)); err != nil {
 		t.Fatalf("re-login: %v", err)

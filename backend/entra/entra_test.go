@@ -63,7 +63,7 @@ func (f *fakeEntra) handler() http.Handler {
 					if p, err := jws.Verify(k.Key); err == nil {
 						var c map[string]any
 						_ = json.Unmarshal(p, &c)
-						ok = c["aud"] == exchangeAudience && c["sub"] == "wag-gateway" && c["iss"] == "https://wag.example.com"
+						ok = c["aud"] == exchangeAudience && c["sub"] == "urn:wag-gateway:backend:entra" && c["iss"] == "https://wag.example.com"
 					}
 				}
 				if !ok {
@@ -116,7 +116,7 @@ func TestAppModeSelfCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tok.AccessToken != "app-token" || !tok.LifetimeSetDownstream || tok.ExpiresIn < 59*time.Minute {
+	if tok.AccessToken != "app-token" || !tok.LifetimeSetDownstream || tok.ExpiresIn < 59*time.Minute || tok.Scopes[0] != "https://graph.microsoft.com/.default" {
 		t.Fatalf("%+v", tok)
 	}
 	if fe.requests[0].Get("scope") != "https://graph.microsoft.com/.default" || fe.requests[0].Get("client_id") != "app-1" {

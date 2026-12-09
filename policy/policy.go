@@ -177,6 +177,9 @@ func (e *Engine) AllAgentsRules() []string {
 	return out
 }
 
+// Rules returns the rules in evaluation order.
+func (e *Engine) Rules() []*Rule { return e.rules }
+
 // Rule returns the rule with the given name.
 func (e *Engine) Rule(name string) (*Rule, bool) {
 	for _, r := range e.rules {

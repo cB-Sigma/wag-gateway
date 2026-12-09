@@ -81,7 +81,7 @@ func TestJWTBearerWithBasicAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tok.AccessToken != "kc-token" || tok.ExpiresIn != 5*time.Minute || !tok.LifetimeSetDownstream {
+	if tok.AccessToken != "kc-token" || tok.ExpiresIn != 5*time.Minute || tok.LifetimeSetDownstream {
 		t.Fatalf("%+v", tok)
 	}
 	s := (*got)[0]
@@ -155,6 +155,18 @@ func TestConfigValidation(t *testing.T) {
 	for i, c := range bad {
 		if _, err := New("u", c, "https://wag.example.com", ks, false); err == nil {
 			t.Errorf("case %d accepted", i)
+		}
+	}
+}
+
+func TestHugeExpiresInRefused(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	for _, v := range []int64{315360000, 9223372037, -1} {
+		srv, _ := server(t, 200, map[string]any{"access_token": "x", "expires_in": v})
+		b, _ := New("u", Config{TokenEndpoint: srv.URL, ClientID: "gw", ClientAuth: AuthNone, AcceptDownstreamLifetime: true}, "https://wag.example.com", ks, false)
+		b.http.Transport = srv.Client().Transport
+		if _, err := b.Issue(context.Background(), req()); err == nil {
+			t.Errorf("expires_in %d accepted", v)
 		}
 	}
 }

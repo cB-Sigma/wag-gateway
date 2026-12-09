@@ -382,3 +382,45 @@ func TestEmptyParamsAndArrayClaims(t *testing.T) {
 		t.Fatal("issued_token_type in jwt-bearer response")
 	}
 }
+
+func TestReservedAudienceRefused(t *testing.T) {
+	wip, _ := mockissuer.New(wipIss, nil)
+	jf := filepath.Join(t.TempDir(), "jwks")
+	_ = os.WriteFile(jf, wip.JWKS(), 0o600)
+	for _, extra := range []string{`
+backends:
+  - name: default
+    type: jwt
+  - name: entra
+    type: entra
+    config: {tenant_id: t1, client_id: c1, credential: {source: self}}
+`, `
+backends:
+  - name: default
+    type: jwt
+  - name: kc
+    type: keycloak
+    config: {token_endpoint: "https://mcp.example.com/mcp", client_id: gw, client_auth: private_key_jwt}
+`} {
+		f, err := config.Parse([]byte(`
+issuer: https://wag.example.com
+insecure_dev: true
+signing: {generate: true}
+issuers:
+  - name: acme
+    issuer: https://identity.example.com/issuers/x
+    keys: {jwks_file: ` + jf + `}
+policies:
+  - name: p
+    issuer: acme
+    match: {workspace: [w1]}
+    resources: [api://AzureADTokenExchange, https://mcp.example.com/mcp]
+` + extra))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), "impersonate") {
+			t.Errorf("reserved audience accepted: %v", err)
+		}
+	}
+}
