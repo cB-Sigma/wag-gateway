@@ -68,15 +68,22 @@ token says who the person is and which client acts for them ([People (ID-JAG)](h
 
 ## Quick start
 
+A token in a few minutes, with the `wag` tool as a mock agent platform:
+
 ```sh
-make build
-./bin/wag-gateway keygen > signing.pem
-./bin/wag-gateway check -config examples/config.yaml
-./bin/wag-gateway serve -config examples/config.yaml
+make build && export PATH="$PWD/bin:$PATH"
+mkdir quickstart && cd quickstart
+wag-gateway keygen > signing.pem
+wag mint -seed quickstart -print-jwks > issuer-jwks.json
+# write gateway.yaml as in the quick start guide, then:
+wag-gateway serve -config gateway.yaml &
+wag mint -seed quickstart -aud https://wag.example.com -claim workspace=wrkspc_demo |
+  wag redeem -resource https://mcp.example.com/mcp http://127.0.0.1:8080/token
 ```
 
-Or download a [release](https://github.com/cB-Sigma/wag-gateway/releases) binary, or run the container `ghcr.io/cb-sigma/wag-gateway:v0.1.0` (distroless, non-root, with build provenance). The
-[quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) walks through a full local run with the mock issuer.
+The [quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) has the configuration and what to try next.
+Release binaries are on the [releases page](https://github.com/cB-Sigma/wag-gateway/releases), and the container is
+`ghcr.io/cb-sigma/wag-gateway` (distroless, non-root, with build provenance).
 
 ## Integration examples
 
@@ -124,8 +131,10 @@ Alternatives:
 
 ## Documentation
 
-**<https://cb-sigma.github.io/wag-gateway/>**: what a WAG is, the quick start, every configuration setting, Claude
-Managed Agents, Claude Tag and MCP setup, each backend, the security model and the conformance suite. The same pages
+**<https://cb-sigma.github.io/wag-gateway/>**: what a WAG is, the quick start, which grant you need, a guide per
+scenario (Claude Managed Agents, Claude Tag, ID-JAG, Vault, SSH, AWS, Google Cloud, Keycloak, Hydra, Entra, MCP,
+Kubernetes, production), each backend, the configuration reference, troubleshooting, the security model and the
+conformance suite. The same pages
 are in [docs/](docs/); the design and its decision log are in [docs/design.md](docs/design.md).
 
 ## Security

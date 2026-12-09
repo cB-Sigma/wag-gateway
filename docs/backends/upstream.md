@@ -6,6 +6,7 @@ Keycloak's jwt-bearer grant needs a confidential client, and Hydra trusts only s
 validates the WAG, applies policy, then **re-signs** a fresh assertion under its own, stable issuer.
 
 ```yaml
+# fragment: add to a complete configuration
 backends:
   - name: keycloak
     type: keycloak
@@ -93,6 +94,7 @@ scope upstream is the scopes granted to them within it, never the backend's `sco
 identity provider's `scopes`, when that is set.
 
 ```yaml
+# fragment: add to a complete configuration
 policies:
   - name: keycloak-people
     identity_provider: corp

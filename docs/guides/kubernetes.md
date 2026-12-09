@@ -16,6 +16,11 @@ issuer: https://wag.example.com      # https, reachable by the API server (or gi
 signing:
   key_file: /run/secrets/wag-signing-key.pem   # ES256
 
+issuers:
+  - name: acme
+    issuer: https://identity.anthropic.com/issuers/iss_abcdefghijklmnopqrstuv
+    keys: {discovery: true}
+
 policies:
   - name: cluster-readers
     issuer: acme
@@ -84,12 +89,22 @@ roleRef:
 ## The agent
 
 ```sh
+# a stand-in grant on a staging gateway (see Guides: testing with a stand-in issuer):
+#   wag mint -seed staging -aud https://wag.example.com -claim workspace=wrkspc_ops
+
 TOKEN=$(get-grant | wag redeem -json -resource https://kubernetes.example.com https://wag.example.com/token | jq -r .body.access_token)
 kubectl --token "$TOKEN" auth whoami
 ```
 
-`get-grant` stands for however the agent's platform hands it a fresh grant. The token lives `token_ttl` (5 minutes
-here), and the API server checks its signature, issuer, audience and expiry on every request.
+`get-grant` stands for however the agent's platform hands it a fresh grant; to test before a platform is connected,
+use a [stand-in issuer](index.md#stand-in-issuer). The token lives `token_ttl` (5 minutes here), and the API server
+checks its signature, issuer, audience and expiry on every request.
+
+**Success:** `kubectl auth whoami` shows `Username: wag:acme:<agent sub>` and the groups `wag:workspace:acme:wrkspc_ops`
+and `wag:policy:cluster-readers`; RBAC decides from there. **Failure:** `error: You must be logged in to the server
+(Unauthorized)` means the API server rejected the token (issuer, audience, an unreachable JWKS or a failed
+`claimValidationRules`); the API server's log says which. `Forbidden` means it authenticated the agent and RBAC
+refused.
 
 ## Try it
 

@@ -28,7 +28,7 @@ type File struct {
 	TokenPath string `yaml:"token_path"`
 	// AcceptTokenEndpointAudience also accepts the token endpoint URL as aud.
 	AcceptTokenEndpointAudience bool `yaml:"accept_token_endpoint_audience"`
-	// ClockSkew default 10s, at most 30s.
+	// ClockSkew default 10s, at most 60s.
 	ClockSkew time.Duration `yaml:"clock_skew"`
 	// MaxTokenTTL caps every policy's token_ttl. Default 10m.
 	MaxTokenTTL time.Duration `yaml:"max_token_ttl"`

@@ -25,6 +25,15 @@ Two protocols are supported:
 ## Configuration
 
 ```yaml
+issuer: https://wag.example.com
+listen: ":8080"
+signing:
+  key_file: /run/secrets/wag-signing-key.pem
+issuers:
+  - name: acme
+    issuer: https://identity.anthropic.com/issuers/iss_abcdefghijklmnopqrstuv
+    keys: {discovery: true}
+
 external_policies:
   - name: pdp
     type: authzen                     # or opa
@@ -132,14 +141,29 @@ allow if {
 ```
 
 ```yaml
+# fragment: add to a complete configuration
 external_policies:
   - name: opa
     type: opa
     url: https://opa.internal:8181/v1/data/wag/allow
 ```
 
-The [OPA example](examples.md) runs the official OPA image next to the gateway and checks three cases: an allowed
-agent, a refused one, and a refusal while OPA is down.
+### Test it
+
+With a [stand-in issuer](guides/index.md#stand-in-issuer) registered as `acme` on a staging gateway, and the rule
+above loaded in OPA (`opa run --server --addr :8181 wag.rego`):
+
+```sh
+wag mint -seed staging -aud https://wag.example.com -claim workspace=wrkspc_1 |
+  wag redeem -resource https://mcp.example.com/mcp https://wag.example.com/token     # HTTP 200
+```
+
+Change the rule's workspace and try again: a grant the gateway's own policy allows but OPA doesn't gets `invalid_grant`, "the external policy does not allow this
+request", and the log line has `"external_decision":"deny"`. With OPA stopped, the same request gets HTTP 503
+`temporarily_unavailable`, "the external policy could not be reached; retry later", and the grant stays unspent.
+
+The [OPA example](examples.md) runs the official OPA image next to the gateway and checks three cases in CI: an
+allowed agent, a refused one, and a refusal while OPA is down.
 
 ## AuthZEN PDPs (Cedar, Cerbos and others)
 

@@ -10,7 +10,8 @@ your policy, and returns a token from a backend you choose.
 
 ![wag-gateway trades an agent's signed ID for a short-lived credential from the systems you already run, with no stored keys. Two lanes read left to right in five numbered steps and end on the right, where the credential is used. Teal, Workload Authorization Grant (WAG), the agent acts as itself: 1, an agent platform (Claude, Defakto or your own) gives your agent a signed ID; 2, your agent presents the ID to wag-gateway; 3, the gateway asks your system; 4, it hands your agent a short-lived credential; 5, your agent uses it at MCP servers, APIs, Kubernetes, SSH, your apps and your cloud, top right. Orange, Identity Assertion JWT Authorization Grant (ID-JAG), the agent acts for a signed-in person: 1, your identity provider (Okta, Entra ID or your own), where the person signs in once, gives your agent or app a signed ID naming the person; 2, your agent or app presents the ID and proves which app it is; 3, the gateway asks your system; 4, it hands back a short-lived credential; 5, your agent or app uses it at SSH servers, which trust the Vault/OpenBao CA, or at your apps, which check the token, bottom right. Grey, step 3, shared by both lanes: the gateway asks your system. Tags show which grant each credential source supports: HashiCorp Vault or OpenBao (a token or an SSH certificate), WAG and ID-JAG; AWS or Google Cloud, WAG; Keycloak or Ory Hydra, WAG; Microsoft Entra ID, WAG; or the gateway signs its own token, WAG and ID-JAG. Inside the gateway: checks the ID, applies your rules (and your policy engine: OPA, Cedar… via AuthZEN), logs who got what. The gateway asks your policy engine "allowed?" and gets "yes / no"; the policy engine can only narrow your rules.](media/architecture.png)
 
-[How it works, step by step](how-it-works.md).
+[How it works, step by step](how-it-works.md). New here? Start with the [quick start](quickstart.md), then the
+[guide for your scenario](guides/index.md).
 
 ## Why
 
@@ -60,6 +61,10 @@ What exists today:
 | [Integration examples](examples.md) for Vault, OpenBao, SSH, Keycloak, Hydra, MCP (run in CI), Entra (config) | done |
 | [Demo videos](demos.md) | done |
 | [Federation](federation.md): AWS (STS), Google Cloud (Workload Identity Federation), Kubernetes | done |
+| [People (ID-JAG)](guides/id-jag.md): clients acting for signed-in people, on every backend but Entra | done |
+| [CIMD clients](guides/cimd.md) for ID-JAG (opt-in) | done |
+| [External policy](external-policy.md): OpenID AuthZEN and Open Policy Agent | done |
+| Entra on-behalf-of for people | [coming in v0.3.0](guides/entra-obo.md) |
 
 ## Who does it better
 
