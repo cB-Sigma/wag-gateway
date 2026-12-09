@@ -30,7 +30,7 @@ It works standalone with safe defaults. Every integration only narrows access, a
 
 <p align="center">
   <img src="docs/media/architecture.png" width="900"
-       alt="AI agents present a Workload Authorization Grant to wag-gateway, which checks it, applies your policy, gets a token from its own JWT signer, Vault/OpenBao, Microsoft Entra ID or Keycloak/Ory Hydra, and returns it; the agent then calls MCP servers, APIs or SSH servers">
+       alt="1: a grant issuer signs a grant for one AI agent; 2: the agent presents it to wag-gateway; 3: the gateway fetches the issuer's public keys; 4: it checks the grant and your policy; 5: it asks Vault, OpenBao, Keycloak, Ory Hydra, Entra ID, AWS IAM or Google Cloud for a credential, or signs its own token; 6: it returns the credential; 7: the agent calls an MCP server, API, the Kubernetes API or an SSH server">
 </p>
 
 [How it works, arrow by arrow](https://cb-sigma.github.io/wag-gateway/how-it-works/).

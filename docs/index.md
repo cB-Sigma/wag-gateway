@@ -8,7 +8,9 @@ Claude Tag give every agent a short-lived signed JWT, a **Workload Authorization
 The agent presents it at an OAuth token endpoint. wag-gateway is that token endpoint: it checks the grant, applies
 your policy, and returns a token from a backend you choose.
 
-![wag-gateway architecture](media/architecture.png)
+![wag-gateway architecture: an issuer signs a grant, the agent presents it, the gateway checks it and your policy, gets a credential from the system you run (or signs its own token) and returns it; the agent calls the resource](media/architecture.png)
+
+[How it works, step by step](how-it-works.md).
 
 [How it works, arrow by arrow](how-it-works.md)
 
