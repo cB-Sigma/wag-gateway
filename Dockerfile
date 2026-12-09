@@ -6,7 +6,8 @@ RUN go mod download
 COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/wag-gateway ./cmd/wag-gateway \
- && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/wag-conformance ./cmd/wag-conformance
+ && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/wag-conformance ./cmd/wag-conformance \
+ && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/wag ./cmd/wag
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=build /out/ /usr/local/bin/

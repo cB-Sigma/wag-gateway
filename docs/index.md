@@ -49,7 +49,8 @@ wag-gateway follows an **individual, exploratory IETF draft**. Expect it to chan
 | Microsoft Entra ID (app identity; Entra Agent ID experimental) | done |
 | Keycloak / Ory Hydra / any RFC 7523 server | done |
 | Conformance suite runnable against any server | done |
-| `wag` command-line tool, in-browser decoder | planned |
+| `wag` command-line tool | done |
+| In-browser decoder | planned |
 
 ## Who does it better
 
