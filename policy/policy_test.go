@@ -132,8 +132,9 @@ func TestResourceAndScopes(t *testing.T) {
 	if _, err := e.Decide(grant(nil), res, "read admin", true); reason(t, err) != wag.ReasonScopeNotAllowed {
 		t.Fatal("strict mode")
 	}
+	// An empty scope parameter counts as absent: the default applies.
 	d, err = e.Decide(grant(nil), res, "", true)
-	if err != nil || len(d.Scopes) != 0 {
+	if err != nil || len(d.Scopes) != 1 || d.Scopes[0] != "read" {
 		t.Fatalf("explicit empty scope: %v %+v", err, d)
 	}
 	// Grant scope claim is an upper bound and stands in for an absent parameter.
@@ -141,14 +142,14 @@ func TestResourceAndScopes(t *testing.T) {
 	if _, err := e.Decide(g, res, "read", true); reason(t, err) != wag.ReasonScopeNotAllowed {
 		t.Fatal("upper bound")
 	}
-	// Absent parameter: the policy default applies, bounded by the claim.
-	if _, err := e.Decide(g, res, "", false); reason(t, err) != wag.ReasonScopeNotAllowed {
-		t.Fatal("default scope outside the claim should be refused")
+	// Absent parameter: the grant's scopes that the rule allows, in grant order.
+	d, err = e.Decide(g, res, "", false)
+	if err != nil || len(d.Scopes) != 1 || d.Scopes[0] != "write" {
+		t.Fatalf("grant scopes: %v %+v", err, d)
 	}
-	g2 := grant(func(g *wag.Grant) { g.Scope, g.ScopePresent = []string{"read", "write"}, true })
-	d, err = e.Decide(g2, res, "", false)
-	if err != nil || len(d.Scopes) != 1 || d.Scopes[0] != "read" {
-		t.Fatalf("default scope within claim: %v %+v", err, d)
+	g2 := grant(func(g *wag.Grant) { g.Scope, g.ScopePresent = []string{"admin"}, true })
+	if _, err := e.Decide(g2, res, "", false); reason(t, err) != wag.ReasonScopeNotAllowed {
+		t.Fatal("grant scopes outside the rule should be refused")
 	}
 
 	subset := strict

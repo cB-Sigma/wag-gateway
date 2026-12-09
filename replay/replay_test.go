@@ -71,7 +71,7 @@ func TestRedis(t *testing.T) {
 	if fresh, err := r.Claim(ctx, "a", until); fresh || err != nil {
 		t.Fatal(fresh, err)
 	}
-	if ttl := mr.TTL("wag:jti:a"); ttl <= 0 || ttl > time.Minute {
+	if ttl := mr.TTL("a"); ttl <= 0 || ttl > time.Minute {
 		t.Fatalf("ttl %s", ttl)
 	}
 	if _, err := r.Claim(ctx, "b", time.Now().Add(-time.Second)); err == nil {

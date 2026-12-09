@@ -362,6 +362,19 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
   `wag decode` and the in-browser decoder; the browser decoder verifies
   only against a JWK Set the page holds and never sends the token.
 
+- The validator follows revision 2 of the oauth-wag contract and runs all
+  of its language-neutral vectors (internal/vectors): I-JSON parsing;
+  `typ` JWT or absent decided after the issuer match (Claude Tag only);
+  NumericDates compared as doubles; `aud` arrays longer than one are
+  `aud_mismatch`; unusable JWKs skipped; an unknown `kid` whose refetch
+  fails is `keys_unavailable`; key fetches never follow redirects; without
+  a `scope` parameter the grant's scopes allowed by policy are granted;
+  replay keys are the shared netstring form
+  (`oauth-wag:jti:<sha256>`), so Go, Python, TypeScript and Rust
+  processes can share one Redis; clock skew up to 60 s.
+- Policy `params` and upstream scope enforcement are follow-ups from the
+  final pre-release review (low severity).
+
 ## 13. Open questions tracked against the draft
 
 - `aud` as one-element array (Anthropic) vs single value (draft): we accept

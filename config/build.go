@@ -162,6 +162,16 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	regNames := map[string]bool{}
 	defaultResource := map[string]string{}
 	for _, ic := range f.Issuers {
+		// The Claude Tag profile has one documented issuer and JWKS URL.
+		if ic.Profile == string(wag.ProfileClaudeTag) {
+			if ic.Issuer == "" {
+				ic.Issuer = "https://identity.anthropic.com/agents"
+			}
+			k := ic.Keys
+			if !k.Discovery && k.JWKSURI == "" && k.JWKSFile == "" && k.JWKS.Kind == 0 {
+				ic.Keys.JWKSURI = "https://identity.anthropic.com/agents/jwks.json"
+			}
+		}
 		if !validName(ic.Name) || ic.Name == "wag" {
 			return nil, fmt.Errorf("config: issuer name %q: use letters, digits, '.', '_' or '-' (and not wag)", ic.Name)
 		}

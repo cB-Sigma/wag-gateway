@@ -56,8 +56,10 @@ func (s *Static) Keys(context.Context, string) ([]jose.JSONWebKey, error) {
 }
 
 // ParseJWKS parses a JWK Set and returns only public keys usable for
-// signature verification (use "sig" or unset; supported key types). Private or
-// symmetric keys cause an error so that a misconfiguration is noticed.
+// signature verification. Unusable entries are skipped: symmetric or private
+// keys, use other than "sig", key_ops without "verify", unknown key types or
+// curves, invalid points, and RSA keys under 2048 bits or with a weak
+// exponent. It fails only if no usable key remains.
 func ParseJWKS(b []byte) ([]jose.JSONWebKey, error) {
 	var raw struct {
 		Keys []json.RawMessage `json:"keys"`
@@ -74,10 +76,14 @@ func ParseJWKS(b []byte) ([]jose.JSONWebKey, error) {
 			// support alongside ones we do.
 			continue
 		}
-		if !k.IsPublic() {
-			return nil, fmt.Errorf("keys: JWK Set entry %d is not a public key", i)
+		_ = i
+		if !k.IsPublic() || k.Key == nil {
+			continue
 		}
 		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
+		if ops, ok := keyOps(r); ok && !slices.Contains(ops, "verify") {
 			continue
 		}
 		switch k.Key.(type) {
@@ -109,6 +115,17 @@ func (c *cache) snapshot() ([]jose.JSONWebKey, time.Time, time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.keys, c.fetchedAt, c.triedAt
+}
+
+// keyOps returns the key_ops member if present.
+func keyOps(raw json.RawMessage) ([]string, bool) {
+	var m struct {
+		KeyOps *[]string `json:"key_ops"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil || m.KeyOps == nil {
+		return nil, false
+	}
+	return *m.KeyOps, true
 }
 
 func hasKid(ks []jose.JSONWebKey, kid string) bool {

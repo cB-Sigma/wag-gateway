@@ -18,8 +18,8 @@ and where it is stricter than the draft.
 
 | Check | Refusal |
 | --- | --- |
-| strict compact JWS, base64url only, no duplicate JSON names, at most 16 KiB | `malformed` |
-| `typ` is `oauth-wag+jwt` (ASCII case-insensitive, `application/` optional) | `typ_invalid` |
+| strict compact JWS, strict base64url, I-JSON header and claims (UTF-8, no lone surrogates, finite numbers, no duplicate names at any depth, depth ≤ 32), at most 16 KiB | `malformed` |
+| `typ` is `oauth-wag+jwt` (ASCII case-insensitive, `application/` optional); `JWT` or absent only for the Claude Tag profile, decided after the issuer match | `typ_invalid` |
 | `alg` in the registration's allow-list; never `none` or HMAC | `alg_not_allowed` |
 | no `crit`, no `b64` | `crit_unsupported` / `malformed` |
 | issuer and tenant match one registration | `issuer_unknown` / `tenant_unknown` / `issuer_ambiguous` |
@@ -27,13 +27,14 @@ and where it is stricter than the draft.
 | signature | `signature_invalid` |
 | `sub`, `aud`, `exp`, `iat`, `jti` present and well typed | `claim_missing` / `claim_invalid` |
 | no `cnf` (proof of possession is not specified yet) | `cnf_unsupported` |
-| `aud` is this server (string or one-element array) | `aud_mismatch` |
-| `exp`, `nbf`, `iat` within skew (≤ 30 s); `exp - iat` ≤ max lifetime | `expired` / `not_yet_valid` / `lifetime_exceeded` |
+| `aud` is this server (string or one-element array; longer arrays refused) | `aud_mismatch` |
+| `exp`, `nbf`, `iat` within skew (default 10 s, at most 60 s); `exp - iat` ≤ max lifetime | `expired` / `not_yet_valid` / `lifetime_exceeded` |
 | `aud_tenant` rules | `aud_tenant_invalid` |
 | a policy matches the agent, the resource, the scopes | `agent_not_allowed` / `resource_*` / `scope_not_allowed` |
 | `jti` not seen before, recorded until `exp + skew` | `replay` |
 
-The order is fixed and shared with the [oauth-wag](https://github.com/cB-Sigma/oauth-wag) test vectors. The `jti` is
+The order is fixed and shared with the [oauth-wag](https://github.com/cB-Sigma/oauth-wag) test vectors; all 271
+cases run in wag-gateway's CI. The `jti` is
 consumed only after policy approves, so a refused request does not burn it, and two presentations of one grant never
 both succeed.
 

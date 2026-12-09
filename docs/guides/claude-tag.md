@@ -19,10 +19,7 @@ wag-gateway supports Tag through an explicit compatibility profile, off by defau
 ```yaml
 issuers:
   - name: tag-acme
-    issuer: https://identity.anthropic.com/agents
-    profile: claude-tag
-    keys:
-      discovery: true
+    profile: claude-tag      # issuer https://identity.anthropic.com/agents and its documented jwks.json by default
     tenant:
       claim: tenant
       value: org_01Hx7rQkPzT9sN3mVbJw2eYd    # your organization id ("Tenant ID for tokens" in the console)
@@ -41,9 +38,9 @@ What the profile changes, and only for this registration:
 
 - The tenant pin is **mandatory** and must be the `tenant` claim. Every organization's tokens come from the same
   issuer, so a pin on anything else (for example `platform`) would admit other organizations.
-- `sub` must be exactly `wimse://identity.anthropic.com/org/<tenant>/agent/<id>`.
+- `sub` must be exactly `wimse://identity.anthropic.com/org/<tenant>/agent/<id>` (refused as `agent_not_allowed`).
 - `typ` may be `oauth-wag+jwt`, `JWT` or absent.
-- The lifetime bound defaults to 11 minutes (600 s plus a minute of margin).
+- The lifetime bound defaults to 600 s (Tag tokens live exactly 10 minutes); clock skew applies to `exp` as usual.
 
 ## Console values
 

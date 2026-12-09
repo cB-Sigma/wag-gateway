@@ -31,9 +31,9 @@ const (
 // Defaults.
 const (
 	DefaultMaxAssertionLifetime          = 60 * time.Second
-	DefaultClaudeTagMaxAssertionLifetime = 11 * time.Minute // Tag tokens live 600 s; one minute of margin
+	DefaultClaudeTagMaxAssertionLifetime = 10 * time.Minute // Tag tokens live exactly 600 s
 	DefaultClockSkew                     = 10 * time.Second
-	MaxClockSkew                         = 30 * time.Second
+	MaxClockSkew                         = 60 * time.Second
 	maxAssertionLifetimeCap              = time.Hour
 )
 
