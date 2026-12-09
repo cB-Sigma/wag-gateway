@@ -374,7 +374,11 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		users = append(users, u)
 	}
-	id.people, err = people.New(users, dirIDPs)
+	key, err := readPseudonymKey(f.PseudonymKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	id.people, err = people.New(users, dirIDPs, key)
 	if err != nil {
 		return fail("users: %v", err)
 	}

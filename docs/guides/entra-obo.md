@@ -196,7 +196,8 @@ Configuration rules:
   never linked by email, even with `allow_guests`. Microsoft warns that `email` is mutable and must not be used for
   authorization: tenant administrators (and, depending on the tenant, users) can change a user's mail attribute, so an
   email link is only as good as `xms_edov` and your tenant's control over mail; prefer `oid`. You must add the
-  optional claims `email` and `xms_edov` to the gateway application's access tokens for this to work at all.
+  optional claims `email` and `xms_edov` to the gateway application's access tokens for this to work at all, and set
+  `pseudonym_key_file` (see the [configuration reference](../reference/configuration.md)).
 - **Guests** (`allow_guests: true`, off by default): guest users of the tenant (`acct` `1`) are accepted and linked
   by their `oid` in this tenant. A token without `acct` is then treated as a guest. Request the optional claim `acct`
   for the gateway's application: without it, every token is refused while `allow_guests` is off.

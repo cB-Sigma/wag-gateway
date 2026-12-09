@@ -19,7 +19,6 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/config"
 	"github.com/cB-Sigma/wag-gateway/mockissuer"
-	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/protectedresource"
 	"github.com/cB-Sigma/wag-gateway/wag/keys"
 )
@@ -61,6 +60,7 @@ identity_providers:
     trust_email: true
     scopes: [docs:read, docs:write]
     default_resource: ` + docs + `
+pseudonym_key_file: ${WAG_E2E_PSEUDONYM_KEY}
 clients:
   - client_id: ` + secretID + `
     auth_method: client_secret_basic
@@ -301,7 +301,7 @@ func TestIDJAGEmailLink(t *testing.T) {
 		t.Fatalf("%v %+v", err, c)
 	}
 	// The token records which email link was used, as an id, never the address.
-	if c.Person.EmailLink != people.EmailLinkID("corp", "BOB@example.com") || strings.Contains(body["access_token"].(string), "example.com") {
+	if c.Person.EmailLink != emailLinkID("corp", "BOB@example.com") || strings.Contains(body["access_token"].(string), "example.com") {
 		t.Fatalf("email link %q", c.Person.EmailLink)
 	}
 	// A person linked by subject has none.

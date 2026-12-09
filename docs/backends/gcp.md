@@ -165,7 +165,7 @@ policies:
 | `client_id`, `act.sub` | the client acting for the person |
 | `idjag_identity_provider`, `idjag_iss`, `idjag_sub`, `idjag_tenant` | who the person is at their identity provider (`idjag_tenant` only when set) |
 | `idjag_user`, `idjag_policy`, `idjag_resource` | the local user, the policy for people and the resource |
-| `idjag_email_link` | when the person was linked by email: an id of that link, never the address: a pseudonym (an unkeyed hash), so someone who guesses the address can confirm it |
+| `idjag_email_link` | when the person was linked by email: an id of that link, never the address: an HMAC keyed by `pseudonym_key_file` |
 | `wag_subject_hash` | a hash of `sub`, as for agents |
 | `iss`, `aud`, `exp` | as for agents |
 

@@ -77,7 +77,8 @@ failure: each refuses the request. Infrastructure failures return `temporarily_u
   client assertion.
 - **The grant must name the authenticated client** in `client_id`, and only this gateway in `aud`.
 - **People are linked explicitly** by subject at a named identity provider. Email links need `trust_email` on the
-  identity provider and `email_verified: true` in the grant. An unlinked person is refused without saying whether the
+  identity provider and `email_verified: true` in the grant. Tokens and downstream claims record an id of the email
+  link, never the address: an HMAC-SHA256 keyed by `pseudonym_key_file`, a secret only the gateway holds. An unlinked person is refused without saying whether the
   person exists.
 - **Tokens for people cannot be mistaken for agents' tokens.** `sub` is a local user name, which never contains `:`
   (AWS: `person@<identity provider>:<user>`; `@` is never in a registration name).

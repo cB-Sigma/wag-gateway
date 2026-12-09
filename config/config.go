@@ -12,10 +12,13 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/cB-Sigma/wag-gateway/people"
 )
 
 // File is the top-level configuration.
@@ -74,6 +77,12 @@ type File struct {
 	// (or "none").
 	ExternalPolicies []ExternalPolicy `yaml:"external_policies"`
 	ExternalPolicy   string           `yaml:"external_policy"`
+
+	// PseudonymKeyFile holds the secret that keys the ids of email links
+	// recorded in tokens and sent downstream (HMAC-SHA256). Required when a
+	// user is linked by email; readable only by its owner; at least 32
+	// bytes; the same on every instance and across restarts.
+	PseudonymKeyFile string `yaml:"pseudonym_key_file"`
 }
 
 // ExternalPolicy is one policy decision point.
@@ -535,6 +544,29 @@ func (f *File) defaults() {
 			f.Policies[i].Backend = "default"
 		}
 	}
+}
+
+// readPseudonymKey reads pseudonym_key_file: owner-only, at least
+// people.MinPseudonymKey bytes once a trailing newline is removed.
+func readPseudonymKey(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s is readable by group or others (mode %04o); chmod 600 it", path, fi.Mode().Perm())
+	}
+	s, err := readSecretFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
+	}
+	if len(s) < people.MinPseudonymKey {
+		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d bytes, e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
+	}
+	return []byte(s), nil
 }
 
 func readSecretFile(path string) (string, error) {

@@ -5,6 +5,28 @@ release a version without one and puts GitHub's generated list of pull
 requests after it. Use `###` and below inside a section. Changes not yet released go under
 `## Unreleased`; rename it to the version before releasing.
 
+## v0.3.2
+
+### Email link ids are keyed
+
+When a user is linked by `email`, tokens and downstream claims record an id of the link instead of the address: the
+`email_link` claim of the gateway's JWTs (and so of `/ssh/sign`'s checks), and `idjag_email_link` in the AWS,
+Google Cloud and Keycloak/Hydra (`upstream`) backends' claims. Until now that id was an unkeyed SHA-256 of the
+identity provider and the address, so anyone holding a token or downstream log could confirm a guessed address.
+It is now an HMAC-SHA256 keyed by a new secret, `pseudonym_key_file`, that only the gateway holds.
+
+**Upgrading (only if a user is linked by `email`):**
+
+- Create the key once and give every instance the same file, kept across restarts:
+  `head -c 32 /dev/urandom | base64 > pseudonym.key; chmod 600 pseudonym.key`, then set
+  `pseudonym_key_file: /path/to/pseudonym.key`. The gateway refuses to start without it when a user is linked by
+  email, and refuses a key shorter than 32 bytes or readable by group or others. It is never derived from the
+  signing key, so signing key rotation doesn't change it.
+- The ids change once. Access tokens issued by an earlier version to a person linked by email no longer get SSH
+  certificates from `/ssh/sign` (the person gets a new token). Downstream systems that stored `idjag_email_link`
+  values (for example in Vault or AWS session tags, or logs) see new values from this version on.
+- Changing the key later changes the ids again, with the same effects.
+
 ## v0.3.1
 
 ### Security hardening: external policy (AuthZEN / OPA)

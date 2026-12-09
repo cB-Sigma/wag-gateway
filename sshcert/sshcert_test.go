@@ -228,7 +228,7 @@ func TestSignForPeople(t *testing.T) {
 	dir, err := people.New([]people.User{
 		{Name: "alice", Links: []people.Link{{IdentityProvider: "corp", Subject: "00u1"}}, SSHPrincipals: []string{"alice", "alice-admin"}},
 		{Name: "bob", Links: []people.Link{{IdentityProvider: "corp", Subject: "00u2"}}},
-	}, map[string]people.IdentityProvider{"corp": {}})
+	}, map[string]people.IdentityProvider{"corp": {}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

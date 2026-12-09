@@ -248,8 +248,9 @@ Local users and the people linked to them. Nobody is linked by default.
 | `users[].name` | required | 1–64 of `a-z 0-9 . _ -`, starting with a letter or digit; unique; not `gateway`. It is the `sub` of the person's tokens. |
 | `users[].links[].identity_provider` | required | An identity provider name. |
 | `users[].links[].subject` | | The person's `sub` at that identity provider. |
-| `users[].links[].email` | | Link by verified email instead (identity provider needs `trust_email`). Compared case-insensitively. |
+| `users[].links[].email` | | Link by verified email instead (identity provider needs `trust_email`). Compared case-insensitively. Requires `pseudonym_key_file`. |
 | `users[].ssh_principals` | the user name | SSH principals of the person's certificates. No commas or spaces. |
+| `pseudonym_key_file` | none | Secret that keys the id of an email link (HMAC-SHA256), which tokens and downstream claims carry instead of the address. Required when any user is linked by `email`. At least 32 bytes (a trailing newline is ignored), readable only by its owner (mode `600`), and the same on every instance and across restarts: changing it changes the ids, so tokens issued before stop getting SSH certificates. Create one with `head -c 32 /dev/urandom \| base64 > pseudonym.key; chmod 600 pseudonym.key`. |
 
 A link names a subject or an email, not both. A user needs at least one link; the same subject or email may not be
 linked to two users.
