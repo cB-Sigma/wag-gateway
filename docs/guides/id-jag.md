@@ -74,7 +74,7 @@ identity_providers:
     algorithms: [RS256, ES256]    # default
     # multi_tenant: true          # for an issuer shared by many tenants...
     # tenant: acme                # ...trust only grants whose tenant claim is this
-    trust_email: false            # true: users may be linked by verified email
+    trust_email: true             # users may be linked by verified email (bob below); false: by subject only
     clients: [desk-agent]         # clients that may present this provider's grants (default: any)
     scopes: [docs:read, docs:write]   # scopes its grants may carry (default: any)
     default_scope: docs:read      # granted when a grant has no scope
@@ -89,6 +89,8 @@ clients:
     keys:
       jwks_uri: https://agent.example.com/jwks.json
     algorithms: [ES256]
+
+pseudonym_key_file: /run/secrets/pseudonym-key   # needed for email links: head -c 32 /dev/urandom | base64
 
 users:
   - name: alice                   # a-z 0-9 . _ -, at most 64
@@ -190,7 +192,8 @@ cimd:
 - **Identity providers.** An identity provider that serves many tenants in one issuer must set `multi_tenant` and
   `tenant`. Otherwise a grant carrying a `tenant` claim is refused. The claim name `tenant` is fixed by the draft.
 - **Users.** A person is linked by subject first, then by email. Email links need `trust_email` on the identity
-  provider and `email_verified: true` in the grant. Email is compared without regard to case. The same subject or
+  provider, `email_verified: true` in the grant, and a `pseudonym_key_file`: tokens and downstream claims record a
+  keyed id of the link, never the address. Email is compared without regard to case. The same subject or
   email may not be linked to two users.
 - **Policies for people:**
     - They use `users` / `all_users` and `clients`. Agent matchers (`workspace`, `agent_id`, ...) are refused, and

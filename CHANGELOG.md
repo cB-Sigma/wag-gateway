@@ -5,6 +5,35 @@ release a version without one and puts GitHub's generated list of pull
 requests after it. Use `###` and below inside a section. Changes not yet released go under
 `## Unreleased`; rename it to the version before releasing.
 
+## v0.3.2
+
+### Email link ids are keyed
+
+When a user is linked by `email`, tokens and downstream claims record an id of the link instead of the address: the
+`email_link` claim of the gateway's JWTs (and so of `/ssh/sign`'s checks), and `idjag_email_link` in the AWS,
+Google Cloud and Keycloak/Hydra (`upstream`) backends' claims. Until now that id was an unkeyed SHA-256 of the
+identity provider and the address, so anyone holding a token or downstream log could confirm a guessed address.
+It is now an HMAC-SHA256 keyed by a new secret, `pseudonym_key_file`, that only the gateway holds.
+
+**Upgrading (only if a user is linked by `email`):**
+
+- Create the key once and give every instance the same file, kept across restarts:
+  `(umask 077; head -c 32 /dev/urandom | base64 > pseudonym.key)`, then set
+  `pseudonym_key_file: /path/to/pseudonym.key`. The gateway refuses to start without it when a user is linked by
+  email, and refuses a key shorter than 32 bytes, a trivially weak one, or a file others can access or its group
+  can write. Mode `600`, owned by the gateway's user, works. The container image runs as non-root, so for a
+  Kubernetes Secret volume set `securityContext.fsGroup` and `defaultMode: 0440` (group read is accepted only on
+  Linux, for a group the gateway is in, and not on files with a POSIX access ACL); the default `0644` is refused.
+  On Windows the mode isn't checked: restrict the file with its ACL. The key is never derived from the signing key,
+  so signing key rotation doesn't change it.
+- The ids change once. Access tokens issued by an earlier version to a person linked by email no longer get SSH
+  certificates from `/ssh/sign` (the person gets a new token). The AWS, Google Cloud and upstream tokens' claims
+  carry new `idjag_email_link` values from this version on.
+- Ids recorded before the upgrade (in downstream logs or audit records, or in old tokens) are still the unkeyed
+  hashes, which a guessed address can confirm. The new key doesn't protect them: purge or redact them if that
+  matters to you.
+- Changing the key later changes the ids again, with the same effects.
+
 ## v0.3.1
 
 ### Security hardening: external policy (AuthZEN / OPA)

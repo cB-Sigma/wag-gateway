@@ -10,12 +10,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/cB-Sigma/wag-gateway/people"
 )
 
 // File is the top-level configuration.
@@ -74,6 +77,12 @@ type File struct {
 	// (or "none").
 	ExternalPolicies []ExternalPolicy `yaml:"external_policies"`
 	ExternalPolicy   string           `yaml:"external_policy"`
+
+	// PseudonymKeyFile holds the secret that keys the ids of email links
+	// recorded in tokens and sent downstream (HMAC-SHA256). Required when a
+	// user is linked by email; readable only by its owner; at least 32
+	// bytes; the same on every instance and across restarts.
+	PseudonymKeyFile string `yaml:"pseudonym_key_file"`
 }
 
 // ExternalPolicy is one policy decision point.
@@ -535,6 +544,56 @@ func (f *File) defaults() {
 			f.Policies[i].Backend = "default"
 		}
 	}
+}
+
+// readPseudonymKey reads pseudonym_key_file: a regular file no one but its
+// owner (and, for Kubernetes fsGroup mounts, its group, read-only) can
+// access, holding at least people.MinPseudonymKey bytes once a trailing
+// newline is removed, and not trivially weak.
+func readPseudonymKey(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	// Non-blocking where possible, so a FIFO can't stall startup; it is
+	// refused below.
+	f, err := os.OpenFile(path, keyOpenFlags, 0) //nolint:gosec // administrator-supplied path
+	if err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat() // the file read below, not a path that could change
+	if err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s is not a regular file", path)
+	}
+	if err := checkKeyAccess(f, fi); err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s %w", path, err)
+	}
+	const maxKey = 64 << 10
+	b, err := io.ReadAll(io.LimitReader(f, maxKey+1))
+	if err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
+	}
+	if len(b) > maxKey {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s is larger than 64 KiB", path)
+	}
+	// One trailing newline (from echo or an editor), not every trailing CR
+	// or LF byte: a raw binary key may end in one.
+	if bytes.HasSuffix(b, []byte("\r\n")) {
+		b = b[:len(b)-2]
+	} else if bytes.HasSuffix(b, []byte("\n")) {
+		b = b[:len(b)-1]
+	}
+	distinct := map[byte]bool{}
+	for _, c := range b {
+		distinct[c] = true
+	}
+	if len(b) < people.MinPseudonymKey || len(bytes.TrimSpace(b)) == 0 || len(distinct) < 12 {
+		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d random bytes (one trailing newline is ignored; for hex, use 64 digits: openssl rand -hex 32), e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
+	}
+	return b, nil
 }
 
 func readSecretFile(path string) (string, error) {

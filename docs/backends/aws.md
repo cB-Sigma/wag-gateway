@@ -202,7 +202,7 @@ agents. Lifetimes are bounded the same way: `DurationSeconds` and the `session_d
 | `https://aws.amazon.com/source_identity` | the user name: the session's [source identity](#source-identity) |
 | `https://aws.amazon.com/roles`, `…/session_duration`, `…/role_session_name` | as for agents: the policy's role, its `token_ttl`, the session name below |
 | `https://aws.amazon.com/tags` | with `session_tags`: `wag_user`, `wag_client`, `wag_identity_provider`, `wag_policy` |
-| `idjag_*` | the identity provider, the person's issuer, subject and tenant there, the user, the policy and the resource |
+| `idjag_*` | the identity provider, the person's issuer, subject and tenant there, the user, the policy and the resource; when the person was linked by email, `idjag_email_link` (an HMAC keyed by `pseudonym_key_file`, never the address) |
 
 `iss` and `aud` are the agents' (the same OIDC provider). The `person@` prefix keeps people apart from agents: an
 agent's subject is `<registration>:<agent sub>`, and `@` never appears in a registration, identity provider or user

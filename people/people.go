@@ -7,11 +7,13 @@
 package people
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/cB-Sigma/oauth-wag/go/idjag"
@@ -54,12 +56,27 @@ type Directory struct {
 	// byEmailLink indexes email links by EmailLinkID.
 	byEmailLink  map[string]*User
 	emailLinkIDP map[string]string
+	// pseudonymKey keys email link ids (HMAC-SHA256).
+	pseudonymKey []byte
 }
 
+// MinPseudonymKey is the shortest key accepted for email link ids.
+const MinPseudonymKey = 32
+
 // New checks and indexes the link table.
-func New(users []User, idps map[string]IdentityProvider) (*Directory, error) {
+//
+// pseudonymKey keys the ids of email links (see EmailLinkID). It is
+// required, at least MinPseudonymKey bytes, when any user is linked by
+// email, and must stay the same across restarts and on every instance.
+func New(users []User, idps map[string]IdentityProvider, pseudonymKey []byte) (*Directory, error) {
 	d := &Directory{bySubject: map[key]*User{}, byEmail: map[key]*User{}, byName: map[string]*User{},
 		byEmailLink: map[string]*User{}, emailLinkIDP: map[string]string{}}
+	if len(pseudonymKey) > 0 {
+		if len(pseudonymKey) < MinPseudonymKey {
+			return nil, fmt.Errorf("the pseudonym key must be at least %d bytes", MinPseudonymKey)
+		}
+		d.pseudonymKey = slices.Clone(pseudonymKey)
+	}
 	for i := range users {
 		u := users[i]
 		if u.Name == "gateway" {
@@ -95,11 +112,13 @@ func New(users []User, idps map[string]IdentityProvider) (*Directory, error) {
 				return nil, fmt.Errorf("user %q: identity provider %q does not set trust_email; link by subject", u.Name, l.IdentityProvider)
 			case l.Email != "" && normEmail(l.Email) == "":
 				return nil, fmt.Errorf("user %q: %q is not a plain ASCII email address (one @, no spaces or control characters)", u.Name, l.Email)
+			case l.Email != "" && d.pseudonymKey == nil:
+				return nil, fmt.Errorf("user %q is linked by email: pseudonym_key_file is required (a secret of at least %d bytes that keys the email link ids in tokens)", u.Name, MinPseudonymKey)
 			}
 			idx, k := d.bySubject, key{l.IdentityProvider, l.Subject}
 			if l.Email != "" {
 				idx, k = d.byEmail, key{l.IdentityProvider, normEmail(l.Email)}
-				id := EmailLinkID(l.IdentityProvider, l.Email)
+				id := d.EmailLinkID(l.IdentityProvider, l.Email)
 				d.byEmailLink[id], d.emailLinkIDP[id] = up, l.IdentityProvider
 			}
 			if prev := idx[k]; prev != nil {
@@ -142,18 +161,26 @@ func (d *Directory) ResolveSubject(idp, subject, email string, emailVerified boo
 	if email != "" && emailVerified {
 		if e := normEmail(email); e != "" {
 			if u := d.byEmail[key{idp, e}]; u != nil {
-				return u, EmailLinkID(idp, e), nil
+				return u, d.EmailLinkID(idp, e), nil
 			}
 		}
 	}
 	return nil, "", ErrUnknown
 }
 
-// EmailLinkID is the opaque id of an email link: base64url(SHA-256(identity
-// provider, 0, normalised email)).
-func EmailLinkID(idp, email string) string {
-	h := sha256.Sum256([]byte(idp + "\x00" + normEmail(email)))
-	return base64.RawURLEncoding.EncodeToString(h[:])
+// EmailLinkID is the id of an email link, recorded in tokens and sent
+// downstream instead of the address: base64url(HMAC-SHA256(pseudonym key,
+// identity provider, 0, normalised email)). Without the key it can't be
+// linked to an address, even by guessing.
+func (d *Directory) EmailLinkID(idp, email string) string {
+	if len(d.pseudonymKey) == 0 {
+		// New refuses email links without a key; an id with an empty key
+		// could be computed by anyone.
+		panic("people: email link id without a pseudonym key")
+	}
+	mac := hmac.New(sha256.New, d.pseudonymKey)
+	mac.Write([]byte(idp + "\x00" + normEmail(email)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // normEmail returns an email address folded to lower case, or "" if it is

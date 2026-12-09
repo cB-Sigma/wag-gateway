@@ -6,3 +6,4 @@ coverage.out
 *.test
 .env
 /wag-gateway
+/wag-wasm

@@ -89,8 +89,9 @@ type PersonClaims struct {
 	ClientID         string `json:"client_id"`
 	Policy           string `json:"policy"`
 	// EmailLink is set when the person was linked to User by an email
-	// address rather than by subject: an opaque id of that link (a hash),
-	// never the address.
+	// address rather than by subject: the id of that link, an HMAC keyed
+	// by pseudonym_key_file (people.Directory.EmailLinkID), never the
+	// address.
 	EmailLink string `json:"email_link,omitempty"`
 }
 

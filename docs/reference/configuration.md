@@ -248,8 +248,9 @@ Local users and the people linked to them. Nobody is linked by default.
 | `users[].name` | required | 1–64 of `a-z 0-9 . _ -`, starting with a letter or digit; unique; not `gateway`. It is the `sub` of the person's tokens. |
 | `users[].links[].identity_provider` | required | An identity provider name. |
 | `users[].links[].subject` | | The person's `sub` at that identity provider. |
-| `users[].links[].email` | | Link by verified email instead (identity provider needs `trust_email`). Compared case-insensitively. |
+| `users[].links[].email` | | Link by verified email instead (identity provider needs `trust_email`). Compared case-insensitively. Requires `pseudonym_key_file`. |
 | `users[].ssh_principals` | the user name | SSH principals of the person's certificates. No commas or spaces. |
+| `pseudonym_key_file` | none | Secret that keys the id of an email link (HMAC-SHA256), which tokens and downstream claims carry instead of the address. Required when any user is linked by `email`. At least 32 random bytes (one trailing newline is ignored, at most 64 KiB). A regular file with no access for others and no group write: mode `600`, owned by the gateway's user. Group read is allowed only on Linux, when the gateway's process is in the file's group and the file has no POSIX access ACL; this is a Kubernetes Secret mount with `securityContext.fsGroup` (the image runs as non-root, uid 65532, so set `fsGroup`, and `defaultMode: 0440` or `0400`; the default `0644` is refused). The same on every instance and across restarts: changing it changes the ids, so tokens issued before stop getting SSH certificates. Create one with `(umask 077; head -c 32 /dev/urandom \| base64 > pseudonym.key)`. Other kinds of ACL (macOS, the BSDs, NFSv4) aren't checked: don't use them to share the key. On Windows the mode isn't checked: restrict the file with its ACL. |
 
 A link names a subject or an email, not both. A user needs at least one link; the same subject or email may not be
 linked to two users.

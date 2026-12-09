@@ -283,6 +283,7 @@ backends:
       mode: on_behalf_of
       credential:
         source: self
+pseudonym_key_file: ${WAG_E2E_PSEUDONYM_KEY}
 entra_people:
   - name: contoso
     tenant_id: ` + entraTID + `

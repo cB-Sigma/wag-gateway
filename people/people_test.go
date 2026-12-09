@@ -1,6 +1,8 @@
 package people
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -12,7 +14,7 @@ func TestResolve(t *testing.T) {
 		{Name: "alice", Links: []Link{{IdentityProvider: "corp", Subject: "00u1"}}},
 		{Name: "bob", Links: []Link{{IdentityProvider: "corp", Email: "Bob@Example.com"}}},
 		{Name: "kate", Links: []Link{{IdentityProvider: "corp", Email: "kate@example.com"}}},
-	}, map[string]IdentityProvider{"corp": {TrustEmail: true}, "other": {}})
+	}, map[string]IdentityProvider{"corp": {TrustEmail: true}, "other": {}}, testKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +65,7 @@ func TestNewRefuses(t *testing.T) {
 		"comma principal":   {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}, SSHPrincipals: []string{"a,root"}}}, "comma"},
 		"twice":             {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}}, {Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "t"}}}}, "twice"},
 	} {
-		if _, err := New(tc.users, idps); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := New(tc.users, idps, testKey); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v; want %q", name, err, tc.want)
 		}
 	}
@@ -73,7 +75,7 @@ func TestLinked(t *testing.T) {
 	d, err := New([]User{
 		{Name: "alice", Links: []Link{{IdentityProvider: "corp", Subject: "00u1"}, {IdentityProvider: "corp", Email: "alice@x.com"}}},
 		{Name: "ops", Links: []Link{{IdentityProvider: "corp", Email: "a@corp.com"}}},
-	}, map[string]IdentityProvider{"corp": {TrustEmail: true}})
+	}, map[string]IdentityProvider{"corp": {TrustEmail: true}}, testKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,17 +84,55 @@ func TestLinked(t *testing.T) {
 		want             bool
 	}{
 		{"00u1", "", "alice", true},
-		{"00u-gone", "", "alice", false},                             // a subject link that no longer exists
-		{"00u1", "", "ops", false},                                   // subject linked to someone else
-		{"S-a", EmailLinkID("corp", "A@corp.com"), "ops", true},      // the email link used
-		{"S-b", EmailLinkID("corp", "b@corp.com"), "ops", false},     // an email link that was removed
-		{"00u1", EmailLinkID("corp", "alice@x.com"), "alice", false}, // now linked by subject: re-issue
-		{"S-x", EmailLinkID("corp", "alice@x.com"), "ops", false},    // the email belongs to someone else
-		{"S-y", EmailLinkID("other", "a@corp.com"), "ops", false},    // the same email at another provider
-		{"S-z", "a@corp.com", "ops", false},                          // a raw address is not a link id
+		{"00u-gone", "", "alice", false},                               // a subject link that no longer exists
+		{"00u1", "", "ops", false},                                     // subject linked to someone else
+		{"S-a", d.EmailLinkID("corp", "A@corp.com"), "ops", true},      // the email link used
+		{"S-b", d.EmailLinkID("corp", "b@corp.com"), "ops", false},     // an email link that was removed
+		{"00u1", d.EmailLinkID("corp", "alice@x.com"), "alice", false}, // now linked by subject: re-issue
+		{"S-x", d.EmailLinkID("corp", "alice@x.com"), "ops", false},    // the email belongs to someone else
+		{"S-y", d.EmailLinkID("other", "a@corp.com"), "ops", false},    // the same email at another provider
+		{"S-z", "a@corp.com", "ops", false},                            // a raw address is not a link id
 	} {
 		if got := d.Linked("corp", tc.sub, tc.email, tc.user); got != tc.want {
 			t.Errorf("Linked(%q, %q, %q) = %v", tc.sub, tc.email, tc.user, got)
 		}
+	}
+}
+
+var testKey = []byte("people-test-pseudonym-key-0123456789abcdef")
+
+// Email link ids are keyed: without the key, an id can't be computed from a
+// guessed address; another key gives other ids; linking by email needs a
+// key of at least MinPseudonymKey bytes.
+func TestEmailLinkIDKeyed(t *testing.T) {
+	users := []User{{Name: "bob", Links: []Link{{IdentityProvider: "corp", Email: "bob@example.com"}}}}
+	idps := map[string]IdentityProvider{"corp": {TrustEmail: true}}
+	d1, err := New(users, idps, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := New(users, idps, []byte("another-pseudonym-key-0123456789abcdef-xx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := d1.EmailLinkID("corp", "Bob@Example.com")
+	unkeyed := sha256.Sum256([]byte("corp\x00bob@example.com"))
+	if id == d2.EmailLinkID("corp", "bob@example.com") || id == base64.RawURLEncoding.EncodeToString(unkeyed[:]) ||
+		strings.Contains(id, "example") || id != d1.EmailLinkID("corp", "bob@example.com") {
+		t.Fatalf("id %q", id)
+	}
+	_, link, err := d1.ResolveSubject("corp", "x", "BOB@example.com", true)
+	if err != nil || link != id || !d1.Linked("corp", "x", id, "bob") || d2.Linked("corp", "x", id, "bob") {
+		t.Fatalf("resolve: %q %v", link, err)
+	}
+	if _, err := New(users, idps, nil); err == nil || !strings.Contains(err.Error(), "pseudonym_key_file is required") {
+		t.Fatalf("no key: %v", err)
+	}
+	if _, err := New(users, idps, []byte("short")); err == nil || !strings.Contains(err.Error(), "at least") {
+		t.Fatalf("short key: %v", err)
+	}
+	// Linking by subject needs no key.
+	if _, err := New([]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}}}, idps, nil); err != nil {
+		t.Fatal(err)
 	}
 }
