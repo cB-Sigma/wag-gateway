@@ -428,7 +428,7 @@ func (s *Server) refuse(w http.ResponseWriter, log *slog.Logger, e *wag.Error, s
 		w.Header().Set("Retry-After", "5")
 	}
 	level := slog.LevelInfo
-	if status >= 500 {
+	if status >= 500 && e.Code != wag.CodeInvalidClient { // a client's own document or rate limit is not our error
 		level = slog.LevelError
 	}
 	log.Log(context.Background(), level, "token refused", "error", e.Code, "reason", string(e.Reason),

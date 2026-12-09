@@ -70,6 +70,18 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		refuse(denied(wag.AsError(err)), auth.basic)
 		return
 	}
+	// Bounds the gateway keeps on top of go/idjag: a subject as long as a
+	// WAG's may be, and scopes in RFC 6749 syntax.
+	if len(res.User.Subject) > wag.MaxSubjectBytes {
+		refuse(wag.IDJAGGrantError(wag.ReasonClaimInvalid, "sub is too long"), auth.basic)
+		return
+	}
+	if res.Scope != "" {
+		if _, err := wag.ParseScope(res.Scope); err != nil {
+			refuse(wag.IDJAGGrantError(wag.ReasonClaimInvalid, "scope is not a valid scope string"), auth.basic)
+			return
+		}
+	}
 	log = log.With("identity_provider", res.Registration, "client", res.ClientID, "jti_sha256", hashJTI(res.JTI))
 
 	if !s.allow("idjag:" + res.Registration) {

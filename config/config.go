@@ -205,6 +205,11 @@ type CIMDSettings struct {
 	FetchTimeout     time.Duration `yaml:"fetch_timeout"`
 	MinCacheTTL      time.Duration `yaml:"min_cache_ttl"`
 	MaxCacheTTL      time.Duration `yaml:"max_cache_ttl"`
+	// DeniedClients are refused (revoke one document client).
+	DeniedClients []string `yaml:"denied_clients"`
+	// RateLimit per client_id host before documents are fetched (default
+	// 5/s, burst 20; ten times that in total).
+	RateLimit RateLimit `yaml:"rate_limit"`
 }
 
 // TLSConfig serves HTTPS directly. Usually TLS terminates at a proxy.

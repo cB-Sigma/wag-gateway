@@ -16,18 +16,30 @@ import (
 // keys.
 func TestCIMDClient(t *testing.T) {
 	var fetches atomic.Int32
+	var srv2URL atomic.Value
 	var doc atomic.Value // []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		if r.URL.Path == "/public.json" {
+			b, _ := json.Marshal(map[string]any{"client_id": srv2URL.Load().(string) + "/public.json", "token_endpoint_auth_method": "none",
+				"grant_types": []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"}})
+			_, _ = w.Write(b)
+			return
+		}
+		if r.URL.Path == "/flaky.json" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		if r.URL.Path != "/agent.json" {
 			http.NotFound(w, r)
 			return
 		}
-		fetches.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "max-age=600")
 		_, _ = w.Write(doc.Load().([]byte))
 	}))
 	defer srv.Close()
+	srv2URL.Store(srv.URL)
 	clientID := srv.URL + "/agent.json"
 	cl, err := mockissuer.New(clientID, nil)
 	if err != nil {
@@ -55,6 +67,8 @@ cimd:
   enabled: true
   allowed_hosts: [`+host+`]
   allow_loopback: true
+  denied_clients: [`+srv.URL+`/revoked.json]
+  rate_limit: {per_second: 1, burst: 12}
 `)
 
 	// Metadata says so.
@@ -99,6 +113,52 @@ cimd:
 	if status, body := post("bob-sub", ca); status != 400 || body["error"] != "access_denied" {
 		t.Fatalf("unlinked person: %d %v", status, body)
 	}
+	// Nothing is fetched for an assertion that doesn't even claim to be the
+	// client: anyone could otherwise make the gateway fetch arbitrary paths.
+	before := fetches.Load()
+	probe := srv.URL + "/probe.json"
+	f0 := form(e.idjag("00u-alice", probe, nil), "client_id", probe, "client_assertion_type",
+		"urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", "a.b.c")
+	if status, body, _ := e.postAs("", "", f0); status != 401 || fetches.Load() != before {
+		t.Fatalf("unauthenticated probe: %d %v, %d fetches", status, body, fetches.Load()-before)
+	}
+	cimdPost := func(id string) (int, map[string]any, http.Header) {
+		c, _ := mockissuer.New(id, nil)
+		a, _ := c.MintClientAssertion(id, gwIssuer, nil)
+		return e.postAs("", "", form(e.idjag("00u-alice", id, nil), "client_assertion_type",
+			"urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", a))
+	}
+	// A denied client is not resolved.
+	before = fetches.Load()
+	if status, body, _ := cimdPost(srv.URL + "/revoked.json"); status != 401 || fetches.Load() != before {
+		t.Fatalf("denied client: %d %v", status, body)
+	}
+	// A missing document is a permanent refusal; a server error is a 503 to
+	// retry later.
+	if status, body, _ := cimdPost(srv.URL + "/missing.json"); status != 401 || body["error"] != "invalid_client" {
+		t.Fatalf("missing document: %d %v", status, body)
+	}
+	if status, body, h := cimdPost(srv.URL + "/flaky.json"); status != 503 || body["error"] != "invalid_client" ||
+		h.Get("Retry-After") == "" || strings.Contains(body["error_description"].(string), "must correct") {
+		t.Fatalf("document server error: %d %v %v", status, body, h)
+	}
+	// A public ("none") document client cannot present an ID-JAG.
+	if status, body, _ := cimdPost(srv.URL + "/public.json"); status != 401 || body["error"] != "invalid_client" {
+		t.Fatalf("public client: %d %v", status, body)
+	}
+	// Per-host rate limit before any fetch (burst 12 is spent by now).
+	limited := false
+	for range 5 {
+		if status, body, _ := cimdPost(srv.URL + "/missing.json"); status == 503 && body["error"] == "invalid_client" &&
+			strings.Contains(body["error_description"].(string), "too many") {
+			limited = true
+			break
+		}
+	}
+	if !limited {
+		t.Fatal("no rate limit")
+	}
+
 	// A client_id outside allowed_hosts is not resolved.
 	elsewhere := "https://elsewhere.example.net/agent.json"
 	cl2, _ := mockissuer.New(elsewhere, nil)

@@ -27,6 +27,15 @@ const (
 	GrantProfileIDJAG = "urn:ietf:params:oauth:grant-profile:id-jag"
 	// DefaultIDJAGMaxLifetime bounds exp - iat unless a registration overrides it.
 	DefaultIDJAGMaxLifetime = 300 * time.Second
+	// MaxAssertionLifetimeCap is the largest max_assertion_lifetime the
+	// gateway accepts, for WAGs and ID-JAGs.
+	MaxAssertionLifetimeCap = time.Hour
+	// MaxClientAssertionJTI bounds a client assertion's jti (bytes).
+	MaxClientAssertionJTI = 256
+	// MaxSubjectBytes bounds an ID-JAG's sub, as for WAGs.
+	MaxSubjectBytes = 1024
+	// ReasonRateLimited: too many requests; retry later.
+	ReasonRateLimited Reason = "rate_limited"
 )
 
 // Additional OAuth error codes and reasons used by ID-JAG.
@@ -72,6 +81,16 @@ func FromIDJAG(err error) error {
 	if !errors.As(err, &oe) {
 		return err
 	}
-	return &Error{Code: oe.Code, Reason: Reason(oe.Reason), Actor: Actor(oe.Actor), Description: oe.Description,
+	e := &Error{Code: oe.Code, Reason: Reason(oe.Reason), Actor: Actor(oe.Actor), Description: oe.Description,
 		Err: oe.Err, HTTPStatus: oe.HTTPStatus, idjag: true}
+	if e.HTTPStatus >= 500 {
+		e.Actor = ActorNone // "retry later" needs no one to correct anything
+	}
+	return e
+}
+
+// IDJAGGrantError is an invalid_grant refusal of an ID-JAG's content, for the
+// identity provider to correct.
+func IDJAGGrantError(r Reason, desc string) *Error {
+	return &Error{Code: CodeInvalidGrant, Reason: r, Actor: ActorPlatform, Description: desc, idjag: true}
 }

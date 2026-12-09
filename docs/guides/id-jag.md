@@ -124,16 +124,31 @@ cimd:
   # fetch_timeout: 5s
   # min_cache_ttl: 5m         # documents are cached for their Cache-Control max-age, within these bounds
   # max_cache_ttl: 24h
+  # denied_clients: []        # revoke individual document clients
+  # rate_limit: {per_second: 5, burst: 20}   # per client_id host, before any fetch; 10x that in total
 ```
 
 - **Only `private_key_jwt`.** An ID-JAG needs an authenticated client, so documents must declare
   `token_endpoint_auth_method: private_key_jwt` with `jwks` or `jwks_uri`, and list
   `urn:ietf:params:oauth:grant-type:jwt-bearer` in `grant_types`.
-- **Hosts.** `allowed_hosts` is required: exact host names, or `*.example.com` for any subdomain (not the apex).
-  `jwks_uri` hosts follow the same rule. Fetches are SSRF-safe: https only, no redirects, no private, loopback or
-  special-use addresses, bounded size and time. `allow_loopback` (with `insecure_dev`) is for local testing only.
+- **Hosts.** `allowed_hosts` is required: exact host names, or `*.example.com` for any subdomain (not the apex;
+  a wildcard needs at least two labels, and may not cover the gateway's own host). `jwks_uri` hosts follow the same
+  rule. Never allow a wildcard on shared hosting (`*.github.io`, `*.vercel.app` and the like): anyone could publish a
+  document there. Fetches are SSRF-safe: https only, no redirects, no private, loopback or special-use addresses,
+  bounded size and time. They go direct: `HTTPS_PROXY` is not used for documents. `allow_loopback` (with
+  `insecure_dev`) is for local testing only.
+- **Pin your clients.** An identity provider without `clients`, or a policy without `match.clients`, accepts any
+  document client on the allowed hosts that the identity provider issues an ID-JAG to. List the URLs you expect.
 - **Naming them.** A document client may be listed in an identity provider's `clients` and a policy's
-  `match.clients` by its URL, like a registered client. A registered client with the same id takes precedence.
+  `match.clients` by its URL, like a registered client. A registered client's id may not itself be a URL that
+  `cimd` would accept, so removing a registration never turns it into a document client. A `client_id` may not
+  equal (ignoring case of scheme and host and a trailing slash) a resource, an issuer, or this server's issuer or
+  token endpoint.
+- **Abuse limits.** Before anything is fetched, the client assertion must name the client as `iss` and `sub`, and
+  requests are rate-limited per `client_id` host and in total. Assertion `jti`s of all document clients share one
+  replay store, which these limits keep from filling.
+- **Revocation.** Add a client to `denied_clients`. SSH certificate re-checks accept a document client while `cimd`
+  is enabled, its host allowed and the client not denied; they do not fetch the document again.
 - **The identity provider still decides.** The client must be the ID-JAG's `client_id`; people, policies and
   scopes apply exactly as for registered clients.
 - A document that can't be fetched gets `invalid_client` with HTTP 503, so the client retries; failures are

@@ -1,8 +1,11 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/cB-Sigma/wag-gateway/server"
 )
 
 func TestIdentityProviderAllows(t *testing.T) {
@@ -57,10 +60,15 @@ func TestCIMDSettings(t *testing.T) {
 	if len(s.AuthMethods) != 1 || s.AuthMethods[0] != "private_key_jwt" {
 		t.Fatalf("auth methods %v", s.AuthMethods)
 	}
-	id := &idjagParts{clientIDs: map[string]bool{"app": true}, cimd: s}
+	id := &idjagParts{clientIDs: map[string]bool{"app": true}, cimd: s, cimdX: &server.CIMD{Settings: s,
+		Trusted: map[string]bool{server.NormURL("https://agents.example.com/MCP/"): true},
+		Denied:  map[string]bool{"https://agents.example.com/revoked.json": true}}}
 	for c, want := range map[string]bool{
 		"app": true, "https://agents.example.com/agent.json": true, "https://evil.example.com/agent.json": false,
 		"https://docs.example.com/mcp": false, "http://agents.example.com/agent.json": false,
+		"https://AGENTS.example.com/MCP":                         false, // a trusted identifier, compared loosely
+		"https://agents.example.com/revoked.json":                false,
+		"https://agents.example.com/" + strings.Repeat("a", 300): false,
 	} {
 		if id.knownClient(c) != want {
 			t.Errorf("knownClient(%s) = %v", c, !want)
