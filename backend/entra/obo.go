@@ -110,7 +110,7 @@ func (b *Backend) CheckPolicy(_ string, _ time.Duration, params map[string]strin
 
 func (b *Backend) issueOBO(ctx context.Context, req *backend.Request) (*backend.Token, error) {
 	p := req.Person
-	if p == nil || req.Grant != nil || req.SubjectToken == "" || p.Tenant != b.cfg.TenantID || p.Subject == "" || p.ClientID == "" {
+	if p == nil || req.Grant != nil || req.SubjectToken == "" || req.SubjectTokenAzp == "" || p.Tenant != b.cfg.TenantID || p.Subject == "" || p.ClientID == "" {
 		return nil, errors.New("entra: on_behalf_of needs a person signed in with this tenant and their access token")
 	}
 	scope := req.Params["entra_scope"]

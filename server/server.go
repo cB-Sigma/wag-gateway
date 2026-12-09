@@ -85,7 +85,7 @@ type Config struct {
 	Entra *entrapeople.Verifier
 	// EntraClientRate and EntraClientBurst limit token exchanges per
 	// authenticated client before the subject token is verified. Default
-	// 50/s, burst 100.
+	// 50/s and burst 100, each independently; the limit can't be disabled.
 	EntraClientRate  float64
 	EntraClientBurst int
 }
@@ -131,11 +131,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.BackendTimeout <= 0 {
 		cfg.BackendTimeout = 20 * time.Second
 	}
+	// The per-client limit on token exchanges can't be disabled; rate and
+	// burst default independently.
 	if cfg.EntraClientRate <= 0 {
-		cfg.EntraClientRate, cfg.EntraClientBurst = 50, 100
+		cfg.EntraClientRate = 50
 	}
 	if cfg.EntraClientBurst <= 0 {
-		cfg.EntraClientBurst = int(cfg.EntraClientRate*2) + 1
+		cfg.EntraClientBurst = 100
 	}
 	if cfg.RateBurst <= 0 {
 		cfg.RateBurst = int(cfg.RateLimit*2) + 1

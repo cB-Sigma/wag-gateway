@@ -38,7 +38,7 @@ func oboBackend(t *testing.T, h http.HandlerFunc, size int) *Backend {
 func personReq(oid string) *backend.Request {
 	return &backend.Request{Person: &backend.Person{User: "u", IdentityProvider: "contoso", Tenant: tTID, Subject: oid, ClientID: "c"},
 		Policy: "p", Resource: "https://graph.microsoft.com", Params: map[string]string{"entra_scope": "https://graph.microsoft.com/User.Read"},
-		SubjectToken: "subject", SubjectTokenExpiry: time.Now().Add(time.Hour)}
+		SubjectToken: "subject", SubjectTokenExpiry: time.Now().Add(time.Hour), SubjectTokenAzp: "bbbbbbbb-0000-0000-0000-000000000002"}
 }
 
 func TestOBORefusesAgentsAndMissingToken(t *testing.T) {
@@ -50,6 +50,11 @@ func TestOBORefusesAgentsAndMissingToken(t *testing.T) {
 	r.SubjectToken = ""
 	if _, err := b.Issue(context.Background(), r); err == nil {
 		t.Fatal("no subject token accepted")
+	}
+	r = personReq("o")
+	r.SubjectTokenAzp = ""
+	if _, err := b.Issue(context.Background(), r); err == nil {
+		t.Fatal("no azp accepted")
 	}
 	r = personReq("o")
 	r.Person.Tenant = "99999999-2222-3333-4444-555555555555"

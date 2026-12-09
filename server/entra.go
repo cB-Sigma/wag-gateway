@@ -116,8 +116,11 @@ func (s *Server) tokenEntra(w http.ResponseWriter, r *http.Request, form url.Val
 	// can't present tokens other applications obtained.
 	bound, ok := t.Clients[res.Azp]
 	if !ok || bound.ClientID != client {
+		// The client the application is bound to (if any) goes to the log
+		// only; the response is the uniform refusal.
+		log = log.With("bound_client", bound.ClientID)
 		refuse(deniedPerson(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonClientMismatch, Actor: wag.ActorAdministrator,
-			Description: fmt.Sprintf("the calling Entra application is bound to client %q, not this one", bound.ClientID)}), false)
+			Description: "the calling Entra application is not bound to this client"}), false)
 		return
 	}
 	// How the calling Entra application authenticated when it obtained the

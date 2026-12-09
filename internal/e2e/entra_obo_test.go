@@ -794,3 +794,49 @@ func TestEntraRateLimits(t *testing.T) {
 		t.Fatalf("bob was throttled by alice: %d %v", s, b)
 	}
 }
+
+// Two Entra applications bound to the same client, for the same person: two
+// on-behalf-of exchanges, and the backend is told which application it is.
+func TestEntraOBOTwoAppsOneClient(t *testing.T) {
+	e := setupEntra(t, nil)
+	var tokens []string
+	for _, azp := range []string{entraAzpDesk, entraAzpDesk2} {
+		s, b, _ := e.post(secretID, secret, exchange(e.entra.mint(oidAlice, azp, nil), "resource", graph))
+		if s != 200 {
+			t.Fatalf("%s: %d %v", azp, s, b)
+		}
+		tokens = append(tokens, b["access_token"].(string))
+	}
+	if e.entra.callCount() != 2 || tokens[0] == tokens[1] {
+		t.Fatalf("%d calls", e.entra.callCount())
+	}
+	for _, azp := range []string{entraAzpDesk, entraAzpDesk2} {
+		if !strings.Contains(e.log.String(), "entra_azp="+azp) {
+			t.Fatalf("log lacks %s", azp)
+		}
+	}
+}
+
+// A client presenting another client's application's token learns nothing
+// about the binding; the bound client is in the log only.
+func TestEntraClientMismatchNoOracle(t *testing.T) {
+	e := setupEntra(t, nil)
+	for _, azp := range []string{entraAzpDesk, "dddddddd-0000-0000-0000-000000000004"} {
+		req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/token", strings.NewReader(exchange(e.entra.mint(oidAlice, azp, nil), "resource", graph).Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth(otherID, otherSecret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 400 || strings.Contains(string(raw), secretID) || strings.Contains(string(raw), "bound") ||
+			!strings.Contains(string(raw), "this person may not obtain this token with this client") {
+			t.Fatalf("%s: %d %s", azp, resp.StatusCode, raw)
+		}
+	}
+	if !strings.Contains(e.log.String(), "bound_client="+secretID) {
+		t.Fatalf("the bound client is not in the log:\n%s", e.log.String())
+	}
+}

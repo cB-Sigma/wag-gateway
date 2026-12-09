@@ -64,7 +64,8 @@ type File struct {
 	// links and policies for people, apart from identity_providers.
 	EntraPeople []EntraPeople `yaml:"entra_people"`
 	// EntraClientRateLimit limits token exchanges per authenticated client,
-	// before the subject token is verified. Default 50/s, burst 100.
+	// before the subject token is verified. Default 50/s and burst 100, each
+	// independently; it can't be disabled.
 	EntraClientRateLimit RateLimit `yaml:"entra_client_rate_limit"`
 
 	// ExternalPolicies are policy decision points (OpenID AuthZEN or Open

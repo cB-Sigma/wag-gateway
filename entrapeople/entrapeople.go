@@ -114,7 +114,8 @@ type Binding struct {
 	MinAzpACR int
 }
 
-// MaxTokenLifetime bounds exp - iat of an accepted token.
+// MaxTokenLifetime bounds exp - iat of an accepted token (plus the clock
+// skew).
 const MaxTokenLifetime = 24 * time.Hour
 
 // IssuerFor returns the v2.0 issuer of a tenant at an authority.
@@ -347,7 +348,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Result, error) {
 	if !ok || now.Add(v.opt.ClockSkew).Before(iat) {
 		return nil, bad(wag.ReasonClaimInvalid, "iat is missing, invalid or in the future")
 	}
-	if exp.Sub(iat) > MaxTokenLifetime {
+	if exp.Sub(iat) > MaxTokenLifetime+v.opt.ClockSkew {
 		return nil, bad(wag.ReasonLifetimeExceeded, "the token lives longer than 24 hours")
 	}
 	// A user token, not an app-only one.

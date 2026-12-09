@@ -45,8 +45,9 @@ The gateway runs these checks in order. Each refusal is final; nothing is retrie
 1. **The client authenticates** with `client_secret_basic` or `private_key_jwt` (the [`clients`](id-jag.md#configuration)
    of ID-JAG). The Entra token alone is never enough: without client authentication the answer is `invalid_client`
    (401) before the token is read. Clients by metadata document (CIMD) can't be used here. Each authenticated client
-   is then rate-limited (`entra_client_rate_limit`, default 50/s, burst 100) **before** the token is verified, so a
-   client can't make the gateway verify signatures or fetch keys without bound.
+   is then rate-limited (`entra_client_rate_limit`, default 50/s and burst 100, each defaulted on its own) **before**
+   the token is verified, so a client can't make the gateway verify signatures or fetch keys without bound. This limit
+   can't be disabled; raise it for a client that serves many people.
 2. **The request is shaped right.** `subject_token_type` must be the access token type; the ID token type is refused,
    as are `actor_token`, `actor_token_type`, DPoP and any `requested_token_type` other than an access token. The
    target is `resource` or `audience` (if both are sent they must be equal) and must be a resource of a policy for
@@ -192,9 +193,13 @@ Configuration rules:
 - **Guests** (`allow_guests: true`, off by default): guest users of the tenant (`acct` `1`) are accepted and linked
   by their `oid` in this tenant. A token without `acct` is then treated as a guest. Request the optional claim `acct`
   for the gateway's application: without it, every token is refused while `allow_guests` is off.
-- **Lifetime.** A token whose `exp - iat` exceeds 24 hours is refused. Ordinary Entra access tokens live 60 to 90
-  minutes; continuous access evaluation tokens can live up to 28 hours, but the gateway's application never receives
-  them because it does not request `xms_cc` (see [CAE](#conditional-access-claims-challenges)).
+- **Lifetime.** A token whose `exp - iat` exceeds 24 hours (plus `clock_skew`) is refused. Ordinary Entra access
+  tokens live 60 to 90 minutes. With continuous access evaluation (CAE), a client declares that it handles claims
+  challenges by sending `xms_cc` (`cp1`) in its claims request; whether Entra then issues a long-lived token (20 to
+  28 hours) depends on the resource supporting CAE. The gateway does not take part in CAE for its own tokens: it
+  ignores `xms_cc`, sends no claims challenges for them, and can't learn of a revoked session before the token's
+  `exp`. So a token for the gateway's application that lives longer than 24 hours is refused whatever the client
+  declared, and a shorter one is accepted whether or not it carries `xms_cc`.
 - Lists and keys that are present but empty are errors, as elsewhere.
 
 ## The Entra side
@@ -307,9 +312,10 @@ the new token. Other Entra refusals become `invalid_grant` ("the downstream iden
 and Entra being unavailable becomes `temporarily_unavailable`; the Entra error codes, `trace_id` and `correlation_id`
 are in the gateway's log.
 
-**Continuous access evaluation.** The gateway does not declare the `cp1` client capability (`xms_cc`). Declaring it
-promises that every client of the gateway handles claims challenges, and makes Entra issue long-lived (up to 28 hours)
-CAE tokens whose revocation relies on the resource sending challenges at use time. The gateway hands tokens to
+**Continuous access evaluation.** In its own on-behalf-of requests, the gateway does not declare the `cp1` client
+capability (`xms_cc`). Declaring it promises that every client of the gateway handles claims challenges from the
+downstream API, and lets Entra issue long-lived (up to 28 hours) CAE tokens for downstream resources that support
+CAE, whose revocation relies on the resource sending challenges at use time. The gateway hands tokens to
 clients and can't make that promise for them, so it keeps ordinary short tokens. This may change with the proxy mode.
 
 ## What the tokens say

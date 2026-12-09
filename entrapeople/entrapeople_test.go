@@ -110,6 +110,13 @@ func TestVerifyAccepts(t *testing.T) {
 		r.Scopes[0] != "access_as_user" || r.UTIHash == "" || r.Email != "" || !r.Expiry.Equal(f.now.Add(time.Hour)) {
 		t.Fatalf("%+v", r)
 	}
+	// exp - iat may reach 24h plus the clock skew.
+	if _, err := f.v.Verify(context.Background(), f.tok(map[string]any{"iat": f.now.Unix(), "exp": f.now.Add(24*time.Hour + 9*time.Second).Unix()})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.v.Verify(context.Background(), f.tok(map[string]any{"iat": f.now.Unix(), "exp": f.now.Add(24*time.Hour + 11*time.Second).Unix()})); err == nil {
+		t.Fatal("24h + more than the skew accepted")
+	}
 	// acct as a string, aud as a one-member array.
 	if _, err := f.v.Verify(context.Background(), f.tok(map[string]any{"acct": "0", "aud": []string{app}})); err != nil {
 		t.Fatal(err)
