@@ -8,16 +8,9 @@ Claude Tag give every agent a short-lived signed JWT, a **Workload Authorization
 The agent presents it at an OAuth token endpoint. wag-gateway is that token endpoint: it checks the grant, applies
 your policy, and returns a token from a backend you choose.
 
-```mermaid
-flowchart LR
-  P[Agent platform<br/>signs a WAG per agent] -- WAG --> A[Agent]
-  A -- "POST /token<br/>jwt-bearer + WAG + resource" --> G[wag-gateway<br/>validate, policy, replay]
-  G --> B1[own RFC 9068 JWT]
-  G --> B2[Vault / OpenBao token<br/>or SSH certificate]
-  G --> B3[Microsoft Entra token]
-  G --> B4[Keycloak / Ory Hydra token]
-  A -- access token --> R[Your API or MCP server]
-```
+![wag-gateway architecture](media/architecture.png)
+
+[How it works, arrow by arrow](how-it-works.md)
 
 ## Why
 
