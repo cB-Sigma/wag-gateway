@@ -57,7 +57,7 @@ ${f.boxes.map((b, i) => `<div class="box${i === 2 ? " gw" : ""}" style="left:${c
   </g>
 </svg>
 ${arrows.map((a) => `<div class="lbl" style="left:${a.x1}px; width:${a.x2 - a.x1}px; top:${a.y - 78}px; display:flex; align-items:flex-end; justify-content:center; height:70px">${a.label}</div>`).join("")}
-<div class="lbl" style="left:${cols[3].x - 40}px; width:${cols[3].w + 40}px; top:${top + h + 14}px; color:#52606d">used with your servers;<br>expires in minutes</div>
+<div class="lbl" style="left:${cols[3].x - 40}px; width:${cols[3].w + 40}px; top:${top + h + 14}px; color:#52606d">used with your servers;<br>short-lived</div>
 </body></html>`;
 }
 
@@ -79,7 +79,7 @@ const flows = {
     arrows: ["gives the app a<br>signed note<br>naming Alice", "shows the note<br>and proves<br>which app it is", "hands it a<br>credential"],
     boxes: [
       `<div class="t">Company sign-in</div><div class="d">Okta, Entra or your own identity provider. Alice signs in once.</div>`,
-      `<div class="t">App or agent</div><div class="d">working for Alice.<br>No stored keys or passwords for her.</div>`,
+      `<div class="t">App or agent</div><div class="d">working for Alice.<br>Holds none of Alice's passwords or keys.</div>`,
       `<div class="t">wag-gateway</div><div class="d">checks the note and the app, that Alice is on your list, and that your rules allow <b>Alice with this app</b></div><div class="log">log: alice via desk-agent</div>`,
       `<div class="t">For example</div><div class="row">${icon("vault", "#000000")}SSH certificate</div><div class="d" style="margin-top:4px">for Alice's own login only, never root</div>`,
     ],

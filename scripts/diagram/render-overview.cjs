@@ -22,7 +22,7 @@ const issuer = { x: 40, y: 40, w: 330, h: 86 };
 const gw = { x: 470, y: 170, w: 400, h: 290 };
 const cred = { x: 965, y: 130, w: 370, rowH: 70, gap: 14 };
 const srv = { x: 1400, y: 230, w: 170, h: 170 };
-const strip = { y: 525, h: 64 };
+const strip = { y: 515, h: 84 };
 
 const creds = [
   { t: "SSH certificate", d: "from Vault or OpenBao", ic: icon("vault", "#000000") + icon("openbao", "#5C6BC0") },
@@ -52,7 +52,7 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   .cd { font-size: 14.5px; color: #52606d; margin-top: 3px; }
   .lbl { position: absolute; font-size: 16px; color: #323f4b; line-height: 1.3; text-align: center; }
   .head { position: absolute; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: #52606d; font-weight: 700; }
-  .strip { position: absolute; left: 40px; right: 30px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 0 20px; font-size: 17px; }
+  .strip { position: absolute; left: 40px; right: 30px; border-radius: 10px; display: flex; flex-direction: column; justify-content: center; padding: 0 24px; font-size: 17px; }
 </style></head><body>
 
 <div class="box" style="left:${issuer.x}px; top:${issuer.y}px; width:${issuer.w}px; height:${issuer.h}px; padding:14px 18px">
@@ -83,12 +83,12 @@ ${creds.map((c, i) => `<div class="box" style="left:${cred.x}px; top:${cred.y + 
 
 <div class="box" style="left:${srv.x}px; top:${srv.y}px; width:${srv.w}px; height:${srv.h}px; padding:18px 16px; text-align:center">
   <div class="t" style="font-size:20px">Your servers and APIs</div>
-  <div class="d">accept it as usual; it expires in minutes</div>
+  <div class="d" style="hyphens:none">accept it as usual.<br>It is short-lived.</div>
 </div>
 
-<div class="strip" style="top:${strip.y}px; height:${strip.h}px; background:#fef2f2; border:1.5px solid #fca5a5">
-  <b style="color:#b91c1c">Without it</b><span>long-lived API keys copied into every agent, shared and hard to revoke.</span>
-  <span style="color:#9aa5b1; margin:0 6px">|</span><b style="color:#0f766e">With it</b><span>nothing to steal: every credential expires in minutes.</span>
+<div class="strip" style="top:${strip.y}px; height:${strip.h}px; background:#f8fafc; border:1.5px solid #cbd2d9">
+  <div><b style="color:#b91c1c; display:inline-block; width:120px">Without it</b>long-lived API keys copied into every agent, shared and hard to revoke.</div>
+  <div style="margin-top:6px"><b style="color:#0f766e; display:inline-block; width:120px">With it</b>no long-lived keys anywhere; every credential is short-lived and tied to one agent or person.</div>
 </div>
 
 <svg width="${W}" height="${H}" style="position:absolute; left:0; top:0" xmlns="http://www.w3.org/2000/svg">
