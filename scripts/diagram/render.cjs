@@ -27,7 +27,7 @@ const SOURCES = [
   { id: "vault", t: "HashiCorp Vault or OpenBao", d: "a token or an SSH certificate", grants: ["WAG", "ID-JAG"] },
   { id: "cloud", t: "AWS or Google Cloud", d: "temporary cloud credentials", grants: ["WAG", "ID-JAG"] },
   { id: "kc", t: "Keycloak or Ory Hydra", d: "a token your apps already trust", grants: ["WAG", "ID-JAG"] },
-  { id: "entra", t: "Microsoft Entra ID", d: "an Entra ID token", grants: ["WAG"] },
+  { id: "entra", t: "Microsoft Entra ID", d: "an Entra ID token", grants: ["WAG", "Entra OBO"] },
   { id: "own", t: "or the gateway signs its own token", d: "", grants: ["WAG", "ID-JAG"], own: true },
 ];
 
@@ -38,9 +38,9 @@ const { chromium } = require("playwright");
 const C = {
   bg: "#ffffff", ink: "#111827", sub: "#4b5563", border: "#d1d5db", head: "#6b7280",
   gw: "#14161f", gwSub: "#c7cad6", gwCell: "#262a38",
-  agent: "#0f9488", person: "#e8710a", src: "#6b7280", grey: "#a3a9b5",
+  agent: "#0f9488", person: "#e8710a", src: "#6b7280", grey: "#a3a9b5", obo: "#2563eb",
 };
-const GRANT_COLOR = { WAG: C.agent, "ID-JAG": C.person };
+const GRANT_COLOR = { WAG: C.agent, "ID-JAG": C.person, "Entra OBO": C.obo };
 
 const T = {
   wagName: "Workload Authorization Grant (WAG)", wagGloss: "the agent acts as itself",
@@ -118,7 +118,7 @@ function kit(W, H, F) {
   const legend = (x, y, w, dir, gap) => `<div class="legend" style="left:${x}px;top:${y}px;width:${w}px;flex-direction:${dir};gap:${gap}px">
   <div><i style="background:${C.agent}"></i><span><b>WAG</b> (MCP: Workload Identity Federation): an agent acting as itself</span></div>
   <div><i style="background:${C.person}"></i><span><b>ID-JAG</b> (MCP: Enterprise-Managed Authorization): an app acting for a signed-in person</span></div>
-  <div><i style="background:${C.src}"></i><span><b>Grey:</b> the gateway asks your system; tags show which grant each supports</span></div>
+  <div><i style="background:${C.src}"></i><span><b>Grey:</b> the gateway asks your system; tags show which grant each supports. <b style="color:${C.obo}">Entra OBO</b>: people signed in with Entra (on-behalf-of)</span></div>
 </div>`;
   const svg = () => {
     const colors = [C.agent, C.person, C.src, C.grey];
