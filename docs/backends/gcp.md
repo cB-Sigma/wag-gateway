@@ -24,6 +24,7 @@ backends:
       # scopes: [https://www.googleapis.com/auth/cloud-platform]          # default
       # audience: ...          # default https://iam.googleapis.com/<workload_identity_provider>
       # allow_lifetime_extension: false   # token_ttl above 1h; needs Google's org policy
+      # google_subject_claim: sub         # or wag_subject_hash, for subjects over 127 bytes
 
   - name: gcp-direct
     type: gcp
@@ -44,7 +45,12 @@ policies:
 ```
 
 The response is a normal bearer token response, plus `gcp_service_account` (when impersonating) and `gcp_scopes` (the
-Google OAuth scopes). The `scope` member stays reserved for the policy's own scopes, which Google doesn't know about.
+Google OAuth scopes requested). The `scope` member stays reserved for the policy's own scopes, which Google doesn't
+know about.
+
+When impersonating, the gateway exchanges its JWT for a `cloud-platform` federated token, which
+`generateAccessToken` requires. The scopes in `gcp_scopes` go to the service account's token. With
+`return_federated_token`, they go to the federated token itself.
 
 ## The JWT
 
@@ -54,10 +60,13 @@ Google OAuth scopes). The `scope` member stays reserved for the policy's own sco
 | `sub` | `<registration>:<agent sub>` |
 | `aud` | `https://iam.googleapis.com/<provider resource name>`: the provider's default allowed audience |
 | `exp` | 5 minutes when impersonating. With `return_federated_token`, the policy's `token_ttl` (at most 1h), because Google gives the federated token the JWT's expiry. |
+| `wag_subject_hash` | 32 hex characters: a hash of `sub`, for subjects too long for `google.subject` |
 | `wag_*` | `wag_registration`, `wag_policy`, `wag_workspace`, `wag_agent_id`, `wag_tenant`, `wag_iss`, `wag_sub`, `wag_resource` |
 
-Google limits `google.subject` to 127 bytes. If `<registration>:<agent sub>` is longer, the gateway refuses the request
-rather than truncate it, because truncation could merge two agents. Map `google.subject` from a shorter claim in that case.
+Google limits `google.subject` to 127 bytes. With `google_subject_claim: sub` (the default), the gateway refuses a
+`<registration>:<agent sub>` longer than that rather than truncate it, because truncation could merge two agents. If
+your agents' subjects are longer, map `google.subject=assertion.wag_subject_hash` and set
+`google_subject_claim: wag_subject_hash`.
 
 ## Google side
 
@@ -66,12 +75,14 @@ gcloud iam workload-identity-pools create agents --location=global
 gcloud iam workload-identity-pools providers create-oidc wag-gateway \
   --location=global --workload-identity-pool=agents \
   --issuer-uri=https://wag.example.com \
-  --attribute-mapping="google.subject=assertion.sub,attribute.registration=assertion.wag_registration,attribute.policy=assertion.wag_policy,attribute.workspace=assertion.wag_workspace" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.registration=assertion.wag_registration,attribute.policy=assertion.wag_policy,attribute.workspace=has(assertion.wag_workspace) ? assertion.wag_workspace : ''" \
   --attribute-condition="assertion.wag_registration == 'acme'"
 ```
 
 - **Attribute condition:** accept only the registrations you mean. Every per-agent JWT shares the gateway's issuer;
   the audience keeps them apart (the gateway refuses configurations where two backend types share an audience).
+- **Endpoints:** overrides of `sts_endpoint` and `iam_credentials_endpoint` must be `*.googleapis.com` hosts unless
+  `insecure_dev` is on: a JWT sent elsewhere could be exchanged at Google's STS.
 - **Keys:** Google fetches the JWKS from the issuer's discovery document. An issuer Google can't reach, or one with a
   self-signed certificate, can upload its JWKS instead (`--jwk-json-path`, up to 8 keys; update it on rotation).
 - **Impersonation:** grant `roles/iam.workloadIdentityUser` on the service account to the principals that may use it.
@@ -83,7 +94,8 @@ gcloud iam workload-identity-pools providers create-oidc wag-gateway \
       --member="principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/agents/attribute.policy/bucket-readers"
     ```
 
-    One agent: `principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/agents/subject/acme:wimse://…/agent/agent_1`.
+    Prefer `attribute.policy` over binding a single agent's `principal://…/subject/…`. A subject binding admits that
+    agent under every gateway policy whose tokens reach the pool.
 
 - **Lifetime:** `generateAccessToken` allows at most 1h unless the organization policy
   `constraints/iam.allowServiceAccountCredentialLifetimeExtension` allows up to 12h. The gateway refuses `token_ttl`
@@ -97,6 +109,9 @@ federated principal **everywhere that principal has access**. This includes call
 account the principal may impersonate, with the lifetime and scopes the agent chooses. That is why:
 
 - such a backend can't also impersonate: `service_account` and `gcp_service_account` are refused there;
+- the gateway refuses a configuration where a federated-token backend and an impersonating backend share a workload
+  identity pool. Principals belong to the pool, so a federated token from one could call `generateAccessToken` on the
+  other's service accounts. Use a separate pool;
 - the token's lifetime is the policy's `token_ttl`, at most 1h;
 - you should bind by `attribute.policy` (`principalSet://…/attribute.policy/<policy>`), not by subject alone, so that a
   token from one policy can't use what another policy's principal was granted.
@@ -105,7 +120,8 @@ account the principal may impersonate, with the lifetime and scopes the agent ch
 
 | Google says | The agent gets |
 | --- | --- |
-| STS 400/401/403 (attribute condition, audience) | `invalid_grant`, administrator must act |
+| STS `invalid_grant`, `unauthorized_client`, 401/403 (attribute condition, audience) | `invalid_grant`, administrator must act |
+| STS other 400s (`invalid_scope`, `invalid_request`, …) | `server_error` |
 | IAM Credentials 403 (may not impersonate) | `invalid_grant`, administrator must act |
 | IAM Credentials 400/404 (lifetime, unknown service account) | `server_error` |
 | 5xx, 429 | `temporarily_unavailable` |

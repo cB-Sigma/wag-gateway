@@ -266,6 +266,31 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	// A federated token acts as the agent's principal everywhere in its
+	// workload identity pool, including generateAccessToken on service
+	// accounts that impersonating backends rely on: never both in one pool.
+	type gcpPool interface {
+		Pool() string
+		ReturnsFederatedToken() bool
+	}
+	pools := map[string][2]bool{}
+	for _, b := range backends {
+		if gp, ok := b.(gcpPool); ok {
+			m := pools[gp.Pool()]
+			if gp.ReturnsFederatedToken() {
+				m[0] = true
+			} else {
+				m[1] = true
+			}
+			pools[gp.Pool()] = m
+		}
+	}
+	for p, m := range pools {
+		if m[0] && m[1] {
+			return nil, fmt.Errorf("config: gcp backends in pool %s both return federated tokens and impersonate; a federated token could impersonate the other backends' service accounts, use separate pools", p)
+		}
+	}
+
 	// Every per-agent JWT the gateway signs for a downstream system shares
 	// the issuer, the key and the "<registration>:<agent sub>" subject; only
 	// the audience tells them apart. So no two backends of different types

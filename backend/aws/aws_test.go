@@ -74,7 +74,7 @@ func newBackend(t *testing.T, cfg Config, srv *httptest.Server) (*Backend, *sign
 	t.Helper()
 	ks, _ := signing.Generate("ES256")
 	if srv != nil {
-		cfg.STSEndpoint = srv.URL
+		cfg.STSEndpoint, cfg.AllowHTTP = srv.URL, true // a local fake STS
 	}
 	b, err := New("aws", cfg, "https://wag.example.com", ks)
 	if err != nil {
@@ -110,7 +110,7 @@ func TestCredentials(t *testing.T) {
 	if life := c["exp"].(float64) - c["iat"].(float64); life > 300 {
 		t.Fatalf("web identity token lives %vs", life)
 	}
-	if fmt.Sprint(c[rolesClaim]) != "["+role+"]" || c[durationClaim] != float64(900) {
+	if fmt.Sprint(c[rolesClaim]) != "["+role+"]" || c[durationClaim] != float64(900) || c[sessionNameClaim] != f.Get("RoleSessionName") {
 		t.Fatalf("role binding claims: %v %v", c[rolesClaim], c[durationClaim])
 	}
 	tags := c[tagsClaim].(map[string]any)["principal_tags"].(map[string]any)
@@ -190,9 +190,9 @@ func TestSTSErrors(t *testing.T) {
 	}{
 		{403, "AccessDenied", func(e *backend.Error) bool { return e.Refused }},
 		{403, "IDPRejectedClaim", func(e *backend.Error) bool { return e.Refused }},
-		{400, "InvalidIdentityToken", func(e *backend.Error) bool { return e.Temporary }},
-		{400, "ValidationError", func(e *backend.Error) bool { return !e.Refused && !e.Temporary }},
 		{400, "IDPCommunicationError", func(e *backend.Error) bool { return e.Temporary }},
+		{400, "InvalidIdentityToken", nil}, // the gateway's token or the provider's setup: server_error
+		{400, "ValidationError", nil},
 		{503, "ServiceUnavailable", func(e *backend.Error) bool { return e.Temporary }},
 	}
 	for _, c := range cases {
@@ -201,7 +201,7 @@ func TestSTSErrors(t *testing.T) {
 		b, _ := newBackend(t, Config{RoleARN: role}, srv)
 		_, err := b.Issue(context.Background(), req())
 		var be *backend.Error
-		if c.code == "ValidationError" {
+		if c.check == nil {
 			if err == nil || errors.As(err, &be) {
 				t.Errorf("%s: want a plain server error, got %v", c.code, err)
 			}
@@ -268,6 +268,7 @@ func TestNewValidation(t *testing.T) {
 		{RoleARN: "role"},
 		{Output: "both"},
 		{SessionTags: []string{"email"}},
+		{STSEndpoint: "https://sts.attacker.example"}, // not AWS: tokens sent there would be exchangeable
 	} {
 		if _, err := New("aws", c, "https://wag.example.com", ks); err == nil {
 			t.Errorf("accepted %+v", c)

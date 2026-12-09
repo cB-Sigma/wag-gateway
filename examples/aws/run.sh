@@ -33,7 +33,8 @@ mint_grant && get_token https://aws.example.test/web-identity
 expect '.body.issued_token_type == "urn:ietf:params:oauth:token-type:jwt" and .body.expires_in <= 300' "web identity token"
 claims '{iss, sub, aud, exp, wag_workspace}'
 code=$(curl -s -o /dev/null -w '%{http_code}' -d Action=AssumeRoleWithWebIdentity -d Version=2011-06-15 \
-  --data-urlencode RoleArn=arn:aws:iam::123456789012:role/wag-agents -d RoleSessionName=agent \
+  --data-urlencode RoleArn=arn:aws:iam::123456789012:role/wag-agents \
+  --data-urlencode RoleSessionName="$(claims '."https://aws.amazon.com/role_session_name"' | tr -d '"')" \
   --data-urlencode WebIdentityToken@token.txt http://localhost:5000/)
 echo "STS (moto) HTTP $code"; [ "$code" = 200 ] && echo "ok: the agent assumed the role itself"
 

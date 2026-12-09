@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,6 +37,7 @@ type google struct {
 	iamPaths   []string
 	iamAuth    []string
 	stsStatus  int
+	stsError   string
 	stsLife    int64
 	iamStatus  int
 	iamExpires time.Duration
@@ -51,7 +53,11 @@ func (g *google) handler(w http.ResponseWriter, r *http.Request) {
 		g.stsBodies = append(g.stsBodies, body)
 		if g.stsStatus != 0 {
 			w.WriteHeader(g.stsStatus)
-			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"The audience in ID Token does not match"}`))
+			code := g.stsError
+			if code == "" {
+				code = "invalid_grant"
+			}
+			_, _ = w.Write([]byte(`{"error":"` + code + `","error_description":"rejected"}`))
 			return
 		}
 		c := verify(g.t, g.ks, body["subjectToken"])
@@ -103,7 +109,7 @@ func setup(t *testing.T, cfg Config, g *google) *Backend {
 	srv := httptest.NewTLSServer(http.HandlerFunc(g.handler))
 	t.Cleanup(srv.Close)
 	cfg.WorkloadIdentityProvider = provider
-	cfg.STSEndpoint, cfg.IAMCredentialsEndpoint = srv.URL+"/v1/token", srv.URL
+	cfg.STSEndpoint, cfg.IAMCredentialsEndpoint, cfg.AllowHTTP = srv.URL+"/v1/token", srv.URL, true // local fakes
 	b, err := New("gcp", cfg, "https://wag.example.com", ks)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +156,10 @@ func TestPolicyServiceAccountAndScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(g.iamPaths[0], "other-sa@") || g.stsBodies[0]["scope"] != "https://www.googleapis.com/auth/devstorage.read_only" ||
+	// generateAccessToken needs a cloud-platform caller token; the narrow
+	// scope goes to the service account's token only.
+	if !strings.Contains(g.iamPaths[0], "other-sa@") || g.stsBodies[0]["scope"] != cloudPlatform ||
+		fmt.Sprint(g.iamBodies[0]["scope"]) != "[https://www.googleapis.com/auth/devstorage.read_only]" ||
 		tok.Extra["gcp_scopes"] != "https://www.googleapis.com/auth/devstorage.read_only" {
 		t.Fatalf("paths %v sts %v", g.iamPaths, g.stsBodies)
 	}
@@ -201,6 +210,33 @@ func TestFederatedModeIsExplicitAndExclusive(t *testing.T) {
 	}
 }
 
+func TestFederatedScopes(t *testing.T) {
+	g := &google{stsLife: 600}
+	b := setup(t, Config{ReturnFederatedToken: true}, g)
+	r := req()
+	r.Params = map[string]string{"gcp_scopes": "https://www.googleapis.com/auth/bigquery.readonly"}
+	if _, err := b.Issue(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if g.stsBodies[0]["scope"] != "https://www.googleapis.com/auth/bigquery.readonly" {
+		t.Fatalf("a federated token carries the requested scope: %v", g.stsBodies[0])
+	}
+}
+
+func TestSubjectHash(t *testing.T) {
+	g := &google{}
+	b := setup(t, Config{ServiceAccount: sa, GoogleSubjectClaim: "wag_subject_hash"}, g)
+	r := req()
+	r.Agent.Subject = "wimse://" + strings.Repeat("x", 120)
+	if _, err := b.Issue(context.Background(), r); err != nil {
+		t.Fatalf("a long subject is fine when google.subject maps the hash: %v", err)
+	}
+	c := verify(t, g.ks, g.stsBodies[0]["subjectToken"])
+	if h, _ := c["wag_subject_hash"].(string); len(h) != 32 {
+		t.Fatalf("wag_subject_hash %v", c["wag_subject_hash"])
+	}
+}
+
 func TestLongSubjectRefused(t *testing.T) {
 	g := &google{}
 	b := setup(t, Config{ServiceAccount: sa}, g)
@@ -233,6 +269,11 @@ func TestErrors(t *testing.T) {
 	if _, err = b3.Issue(context.Background(), req()); !errors.As(err, &be) || !be.Temporary {
 		t.Fatalf("5xx: %v", err)
 	}
+	g6 := &google{stsStatus: 400, stsError: "invalid_scope"}
+	b6 := setup(t, Config{ServiceAccount: sa}, g6)
+	if _, err = b6.Issue(context.Background(), req()); err == nil || errors.As(err, &be) {
+		t.Fatalf("invalid_scope is the gateway's configuration, not a refusal of the agent: %v", err)
+	}
 	g5 := &google{iamStatus: 404}
 	b5 := setup(t, Config{ServiceAccount: sa}, g5)
 	if _, err = b5.Issue(context.Background(), req()); err == nil || errors.As(err, &be) {
@@ -253,6 +294,8 @@ func TestConfigAndPolicyValidation(t *testing.T) {
 		{WorkloadIdentityProvider: provider, ServiceAccount: "me@gmail.com"},
 		{WorkloadIdentityProvider: provider, Scopes: []string{"email"}},
 		{WorkloadIdentityProvider: provider, STSEndpoint: "http://sts.local/v1/token"},
+		{WorkloadIdentityProvider: provider, STSEndpoint: "https://sts.attacker.example/v1/token"},
+		{WorkloadIdentityProvider: provider, GoogleSubjectClaim: "email"},
 	} {
 		if _, err := New("gcp", c, "https://wag.example.com", ks); err == nil {
 			t.Errorf("accepted %+v", c)

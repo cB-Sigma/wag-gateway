@@ -538,6 +538,14 @@ backends:` + gcp + `
       role_arn: "arn:aws:iam::123456789012:role/agents"
       audience: https://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/agents/providers/wag-gateway
 `,
+		"both return federated tokens and impersonate": `
+backends:` + gcp + `
+  - name: gcp-direct
+    type: gcp
+    config:
+      workload_identity_provider: projects/1/locations/global/workloadIdentityPools/agents/providers/other
+      return_federated_token: true
+`,
 		`unknown param "role_arn"`: `
 backends:
   - name: aws

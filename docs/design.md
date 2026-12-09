@@ -381,7 +381,10 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
   - `aws`: STS AssumeRoleWithWebIdentity (unsigned; no AWS keys stored).
     The web identity token carries AWS's role and session_duration claims,
     so it is bound to the policy's role and TTL even when handed to the
-    agent (`output: web_identity_token`); session policies are refused in
+    agent (`output: web_identity_token`). These are AWS's documented
+    https://aws.amazon.com/roles, session_duration and role_session_name
+    claims (AssumeRoleWithWebIdentity API reference), verified against the
+    page after two re-reviewers doubted them. Session policies are refused in
     that mode because the agent could omit them. RoleSessionName always
     includes a hash of the full subject (no collisions on truncation).
     Session tag values are never rewritten; unrepresentable values refuse.
@@ -396,7 +399,12 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
   - Two independent security reviews (both: no critical; findings fixed:
     web identity token binding, federated-token mode opt-in, session name
     collisions, tag rewriting, clock-skew clamp, cross-type audience
-    collisions refused at config time, strict params, error mapping).
+    collisions refused at config time, strict params, error mapping). Two
+    re-reviews then found: GCP impersonation must exchange for
+    cloud-platform; federated-token and impersonating backends must not
+    share a pool (refused); google_subject_claim with a wag_subject_hash
+    claim; STS/IAM error mapping by code; endpoint overrides limited to
+    AWS/Google hosts without insecure_dev. All fixed.
   - ES256 is required by AWS, Google and Kubernetes (no EdDSA); the aws and
     gcp backends refuse an EdDSA key.
   - Out of scope, per the draft: acting on behalf of a principal and

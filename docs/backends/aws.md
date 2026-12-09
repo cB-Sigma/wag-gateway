@@ -78,8 +78,17 @@ of the credentials.
 | `exp` | at most 5 minutes after `iat` |
 | `https://aws.amazon.com/roles` | `[<the policy's role>]`: STS refuses the token for any other role |
 | `https://aws.amazon.com/session_duration` | the policy's `token_ttl`: sessions made with the token can't last longer |
+| `https://aws.amazon.com/role_session_name` | the session name below: STS refuses any other |
 | `https://aws.amazon.com/tags` | with `session_tags`: principal tags `wag_workspace`, `wag_agent_id`, `wag_registration`, `wag_tenant`, `wag_policy` |
 | `wag_*` | the agent's issuer, subject, tenant, workspace, agent ID, registration, policy and resource |
+
+The three `https://aws.amazon.com/…` binding claims are documented in the
+[AssumeRoleWithWebIdentity API reference](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html)
+(under `RoleArn`, `DurationSeconds` and `RoleSessionName`). Add `"Bool": {"sts:RoleAuthorizedByIdp": "true"}` to the
+trust policy, so the role refuses any token that doesn't name it.
+
+A session tag whose value is empty (an agent without a workspace, say) is omitted. Write trust conditions that require
+a value (`StringEquals`), not ones that only exclude values.
 
 `RoleSessionName` is `<registration>@<agent_id>.<hash>`. The hash covers the registration and the full subject, so two
 agents never share a session name, and CloudTrail and `aws:userid` identify each agent.
@@ -112,6 +121,7 @@ than 256 characters) refuses the request instead of mapping two different worksp
             "wag.example.com:aud": "sts.amazonaws.com",
             "aws:RequestTag/wag_policy": "s3-readers"
           },
+          "Bool": {"sts:RoleAuthorizedByIdp": "true"},
           "StringLike": {"wag.example.com:sub": "acme:wimse://identity.anthropic.com/issuers/iss_abc/agent/*"}
         }
       }]
@@ -122,6 +132,8 @@ than 256 characters) refuses the request instead of mapping two different worksp
       `StringEquals`.
     - `aws:RequestTag/wag_policy` (with `session_tags: [policy]` and `sts:TagSession`) ties the role to one gateway
       policy. Without it, a role trusts the agent under every policy that names it.
+    - The condition keys are `<issuer host and path>:aud` and `:sub`, for example `wag.example.com/gw:sub` if the issuer
+      has a path.
     - Never trust on `aud` alone. Every per-agent JWT the gateway signs (Vault, Keycloak, GCP) shares the issuer, and
       the gateway refuses configurations where two backend types share an audience.
 
@@ -130,8 +142,8 @@ than 256 characters) refuses the request instead of mapping two different worksp
 ## `output: web_identity_token`
 
 The agent gets the web identity token itself and calls STS (for example with the AWS SDK's
-`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`). The token lives at most 5 minutes, and the role and duration claims
-still bind it to the policy's role and `token_ttl`. Within those 5 minutes the agent may create more than one session:
+`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`). The token lives at most 5 minutes. The role, duration and
+session-name claims still bind it to the policy's role, its `token_ttl` and the agent's session name. Within those 5 minutes the agent may create more than one session:
 STS doesn't enforce `jti`. Session policies and policy ARNs can't be enforced this way (the agent would simply omit
 them), so the gateway refuses `aws_session_policy` and `aws_policy_arns` on such a backend.
 
@@ -140,8 +152,11 @@ them), so the gateway refuses `aws_session_policy` and `aws_policy_arns` on such
 | STS says | The agent gets |
 | --- | --- |
 | `AccessDenied`, `IDPRejectedClaim` (the trust policy refused this agent) | `invalid_grant`, administrator must act |
-| `InvalidIdentityToken`, `IDPCommunicationError`, throttling, 5xx (STS couldn't fetch or check the gateway's keys) | `temporarily_unavailable` |
-| `ValidationError`, `MalformedPolicyDocument`, `PackedPolicyTooLarge` (configuration) | `server_error` |
+| `IDPCommunicationError`, throttling, 5xx | `temporarily_unavailable` |
+| `InvalidIdentityToken`, `ValidationError`, `MalformedPolicyDocument`, `PackedPolicyTooLarge` (the OIDC provider, audience, keys or policy) | `server_error` |
+
+`sts_endpoint` must be an AWS host (`*.amazonaws.com`, `*.amazonaws.com.cn`, `*.api.aws`); any other host needs
+`insecure_dev`, because every token sent there could be exchanged at the real STS.
 
 ## Testing it
 

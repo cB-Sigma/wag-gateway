@@ -44,7 +44,7 @@ jwt:
       username:
         expression: "'wag:' + claims.sub"              # wag:acme:wimse://.../agent/agent_1
       groups:
-        expression: "['wag:workspace:' + claims.wag.workspace, 'wag:policy:' + claims.wag.policy]"
+        expression: "(has(claims.wag.workspace) ? ['wag:workspace:' + claims.wag.workspace] : []) + ['wag:policy:' + claims.wag.policy]"
       uid:
         expression: "claims.sub"
       extra:

@@ -13,10 +13,15 @@
 //	aud  the configured audience (default "sts.amazonaws.com")
 //	exp  at most 5 minutes after iat
 //
-// plus the wag_* claims describing the agent, AWS's role-binding claims
-// ("https://aws.amazon.com/roles" = [the policy's role], so STS refuses the
-// token for any other role, and "https://aws.amazon.com/session_duration" =
-// the policy's TTL, which can shorten a session but never lengthen it), and,
+// plus the wag_* claims describing the agent, the claims AWS STS documents
+// for an identity provider to bind a web identity token (see the
+// AssumeRoleWithWebIdentity API reference):
+//
+//	https://aws.amazon.com/roles              [the policy's role]: STS refuses any other role
+//	https://aws.amazon.com/session_duration   the policy's TTL: shortens a session, never lengthens it
+//	https://aws.amazon.com/role_session_name  the session name: STS refuses any other
+//
+// and,
 // if session_tags is set, "https://aws.amazon.com/tags" with principal tags
 // taken from the agent's claims.
 package aws
@@ -64,6 +69,7 @@ const (
 	tagsClaim           = "https://aws.amazon.com/tags"
 	rolesClaim          = "https://aws.amazon.com/roles"
 	durationClaim       = "https://aws.amazon.com/session_duration"
+	sessionNameClaim    = "https://aws.amazon.com/role_session_name"
 	maxSessionPolicy    = 2048
 )
 
@@ -86,7 +92,8 @@ type Config struct {
 	SessionTags []string `yaml:"session_tags"`
 	// TransitiveTags marks the session tags transitive (role chaining).
 	TransitiveTags bool `yaml:"transitive_tags"`
-	// AllowHTTP permits an http STS endpoint (local emulators; needs insecure_dev).
+	// AllowHTTP permits an http STS endpoint and hosts other than AWS's own
+	// (local emulators; set from insecure_dev, never from YAML).
 	AllowHTTP bool `yaml:"-"`
 }
 
@@ -135,6 +142,11 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Scheme != "https" && (u.Scheme != "http" || !cfg.AllowHTTP)) {
 		return nil, errors.New("aws: sts_endpoint must be an https URL without query or credentials")
+	}
+	if h := strings.ToLower(u.Hostname()); !cfg.AllowHTTP && !strings.HasSuffix(h, ".amazonaws.com") &&
+		!strings.HasSuffix(h, ".amazonaws.com.cn") && !strings.HasSuffix(h, ".api.aws") {
+		// Every web identity token sent there is exchangeable at real STS.
+		return nil, fmt.Errorf("aws: sts_endpoint host %q is not an AWS STS endpoint (other hosts need insecure_dev)", h)
 	}
 	if cfg.Audience == "" {
 		cfg.Audience = "sts.amazonaws.com"
@@ -246,7 +258,7 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		if err != nil {
 			return nil, err
 		}
-		return &backend.Token{AccessToken: tok, TokenType: "N_A", ExpiresIn: life, Scopes: []string{},
+		return &backend.Token{AccessToken: tok, TokenType: "N_A", ExpiresIn: life,
 			IssuedTokenType: tokenTypeJWT, Extra: map[string]any{"aws_role_arn": role}}, nil
 	}
 
@@ -280,7 +292,7 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	}
 	return &backend.Token{
 		// STS's clock may run ahead of ours; never report beyond what was asked.
-		AccessToken: creds.SessionToken, TokenType: "N_A", ExpiresIn: min(exp, duration), Scopes: []string{},
+		AccessToken: creds.SessionToken, TokenType: "N_A", ExpiresIn: min(exp, duration),
 		IssuedTokenType: IssuedTokenTypeCredentials,
 		Extra: map[string]any{
 			// The credential_process format of the AWS SDKs and CLI.
@@ -325,6 +337,7 @@ func (b *Backend) webIdentityToken(req *backend.Request, role string, life time.
 	c["iat"], c["nbf"], c["exp"], c["jti"] = now.Unix(), now.Unix(), now.Add(life).Unix(), randomID()
 	c[rolesClaim] = []string{role}
 	c[durationClaim] = int64(min(max(req.TTL, minDuration), maxDuration) / time.Second)
+	c[sessionNameClaim] = SessionName(req)
 	if len(b.cfg.SessionTags) > 0 {
 		tags := map[string][]string{}
 		keys := []string{}
@@ -388,12 +401,13 @@ func (b *Backend) assume(ctx context.Context, form url.Values) (*credentials, er
 			return nil, backend.Temporary(err)
 		}
 		switch e.Error.Code {
-		case "IDPCommunicationError", "Throttling", "InvalidIdentityToken", "ExpiredTokenException":
-			// STS could not fetch or check the gateway's keys, or the clocks
-			// disagree: the gateway's side, not the agent's.
-			return nil, backend.Temporary(err)
-		case "ValidationError", "MalformedPolicyDocument", "PackedPolicyTooLarge", "RegionDisabledException":
-			return nil, err // configuration: server_error
+		case "IDPCommunicationError", "Throttling":
+			return nil, backend.Temporary(err) // STS could not reach the gateway's keys, or is busy
+		case "InvalidIdentityToken", "ExpiredTokenException", "ValidationError", "MalformedPolicyDocument",
+			"PackedPolicyTooLarge", "RegionDisabledException":
+			// The gateway's token or configuration (audience, OIDC provider,
+			// keys, clock, policy): server_error, not the agent's fault.
+			return nil, err
 		}
 		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
 			return nil, backend.Refused(err) // AccessDenied, IDPRejectedClaim: the trust policy refused this agent

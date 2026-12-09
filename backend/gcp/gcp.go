@@ -32,7 +32,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,11 +85,17 @@ type Config struct {
 	// Scopes for the token. Default cloud-platform; params.gcp_scopes
 	// (space-separated) overrides.
 	Scopes []string `yaml:"scopes"`
+	// GoogleSubjectClaim names the JWT claim the provider maps to
+	// google.subject: "sub" (default; at most 127 bytes, else the request is
+	// refused) or "wag_subject_hash" (32 hex characters, a hash of the
+	// subject, for agents whose subjects are longer).
+	GoogleSubjectClaim string `yaml:"google_subject_claim"`
 	// Endpoint overrides (tests). Defaults: https://sts.googleapis.com/v1/token
 	// and https://iamcredentials.googleapis.com.
 	STSEndpoint            string `yaml:"sts_endpoint"`
 	IAMCredentialsEndpoint string `yaml:"iam_credentials_endpoint"`
-	// AllowHTTP permits http endpoint overrides (needs insecure_dev).
+	// AllowHTTP permits http endpoint overrides and hosts other than
+	// Google's (local fakes; set from insecure_dev, never from YAML).
 	AllowHTTP bool `yaml:"-"`
 }
 
@@ -125,6 +133,13 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 	if cfg.ServiceAccount != "" && !serviceAccount.MatchString(cfg.ServiceAccount) {
 		return nil, fmt.Errorf("gcp: invalid service_account %q", cfg.ServiceAccount)
 	}
+	switch cfg.GoogleSubjectClaim {
+	case "":
+		cfg.GoogleSubjectClaim = "sub"
+	case "sub", "wag_subject_hash":
+	default:
+		return nil, errors.New("gcp: google_subject_claim must be sub or wag_subject_hash")
+	}
 	if cfg.ReturnFederatedToken && cfg.ServiceAccount != "" {
 		return nil, errors.New("gcp: return_federated_token and service_account exclude each other; use two backends")
 	}
@@ -147,6 +162,10 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 			(u.Scheme != "https" && (u.Scheme != "http" || !cfg.AllowHTTP)) {
 			return nil, fmt.Errorf("gcp: endpoint %q must be an https URL without query or credentials", e)
+		}
+		if h := strings.ToLower(u.Hostname()); !cfg.AllowHTTP && !strings.HasSuffix(h, ".googleapis.com") {
+			// Every JWT sent there is exchangeable at Google's STS.
+			return nil, fmt.Errorf("gcp: endpoint host %q is not a Google API (other hosts need insecure_dev)", h)
 		}
 	}
 	cfg.IAMCredentialsEndpoint = strings.TrimSuffix(cfg.IAMCredentialsEndpoint, "/")
@@ -227,9 +246,9 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	if s := req.Params["gcp_service_account"]; s != "" {
 		sa = s
 	}
-	if sub := backend.AgentSubject(req); len(sub) > 127 {
+	if sub := backend.AgentSubject(req); b.cfg.GoogleSubjectClaim == "sub" && len(sub) > 127 {
 		// Google's google.subject holds at most 127 bytes; never truncate (collisions).
-		return nil, fmt.Errorf("gcp: the agent's subject (%d bytes) exceeds google.subject's 127; map google.subject from a shorter claim", len(sub))
+		return nil, fmt.Errorf("gcp: the agent's subject (%d bytes) exceeds google.subject's 127; set google_subject_claim: wag_subject_hash", len(sub))
 	}
 	life := exchangeJWTLifetime
 	if b.cfg.ReturnFederatedToken {
@@ -241,7 +260,13 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	if err != nil {
 		return nil, err
 	}
-	fed, fedLife, err := b.exchange(ctx, jwt, sc)
+	// generateAccessToken needs a caller token with the cloud-platform
+	// scope; the requested scopes go to the service account's token.
+	exchangeScopes := []string{cloudPlatform}
+	if b.cfg.ReturnFederatedToken {
+		exchangeScopes = sc
+	}
+	fed, fedLife, err := b.exchange(ctx, jwt, exchangeScopes)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +274,7 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		if fedLife > life+5*time.Second {
 			return nil, fmt.Errorf("gcp: Google's federated token lives %s, beyond the %s requested", fedLife, life)
 		}
-		return &backend.Token{AccessToken: fed, TokenType: "Bearer", ExpiresIn: min(fedLife, life), Scopes: []string{},
+		return &backend.Token{AccessToken: fed, TokenType: "Bearer", ExpiresIn: min(fedLife, life),
 			IssuedTokenType: tokenTypeAccess, Extra: map[string]any{"gcp_scopes": strings.Join(sc, " ")}}, nil
 	}
 	at, exp, err := b.impersonate(ctx, fed, sa, sc, req.TTL)
@@ -258,7 +283,7 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	}
 	// Google's OAuth scopes go in gcp_scopes; the response's scope member
 	// stays for the policy's scopes, which Google does not know about.
-	return &backend.Token{AccessToken: at, TokenType: "Bearer", ExpiresIn: exp, Scopes: []string{}, IssuedTokenType: tokenTypeAccess,
+	return &backend.Token{AccessToken: at, TokenType: "Bearer", ExpiresIn: exp, IssuedTokenType: tokenTypeAccess,
 		Extra: map[string]any{"gcp_service_account": sa, "gcp_scopes": strings.Join(sc, " ")}}, nil
 }
 
@@ -267,6 +292,8 @@ func (b *Backend) jwt(req *backend.Request, life time.Duration) (string, error) 
 	c := backend.AgentClaims(req)
 	c["iss"], c["sub"], c["aud"] = b.issuer, backend.AgentSubject(req), b.cfg.Audience
 	c["iat"], c["nbf"], c["exp"], c["jti"] = now.Unix(), now.Unix(), now.Add(life).Unix(), randomID()
+	h := sha256.Sum256([]byte(backend.AgentSubject(req)))
+	c["wag_subject_hash"] = hex.EncodeToString(h[:16])
 	return b.keys.Sign("JWT", c)
 }
 
@@ -359,8 +386,9 @@ func (b *Backend) post(ctx context.Context, endpoint, bearer string, body []byte
 		switch {
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 			return backend.Temporary(err)
-		case sts && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden):
+		case sts && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
+			code == "invalid_grant" || code == "unauthorized_client" || code == "access_denied"):
+			// The provider's attribute condition or audience refused this agent.
 			return backend.Refused(err)
 		case !sts && resp.StatusCode == http.StatusForbidden:
 			return backend.Refused(err)
@@ -387,3 +415,13 @@ func randomID() string {
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
+
+// Pool is the workload identity pool of the backend's provider.
+func (b *Backend) Pool() string {
+	p, _, _ := strings.Cut(b.cfg.WorkloadIdentityProvider, "/providers/")
+	return p
+}
+
+// ReturnsFederatedToken reports whether the backend hands out Google's
+// federated token instead of impersonating.
+func (b *Backend) ReturnsFederatedToken() bool { return b.cfg.ReturnFederatedToken }
