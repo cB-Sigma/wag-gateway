@@ -544,7 +544,7 @@ func TestPersonSubjectsDoNotCollide(t *testing.T) {
 	// contain '@', so no agent subject starts with "person@".
 	a := req()
 	a.Registration, a.Agent.Subject = "person", "corp:alice"
-	if backend.AgentSubject(a) == PersonSubject(personReq().Person) {
+	if as, _ := backend.AgentSubject(a); as == PersonSubject(personReq().Person) {
 		t.Fatal("collision")
 	}
 	if PersonSubject(&backend.Person{IdentityProvider: "a.b", User: "c"}) == PersonSubject(&backend.Person{IdentityProvider: "a", User: "b.c"}) {
@@ -590,5 +590,81 @@ func TestPersonParamValidation(t *testing.T) {
 		if err := tc.b.CheckPolicy("p", time.Hour, tc.p); (err == nil) != tc.ok {
 			t.Errorf("%v on federated=%v: %v", tc.p, tc.b.ReturnsFederatedToken(), err)
 		}
+	}
+}
+
+func TestAgentHelpersRefusePeople(t *testing.T) {
+	r := personReq()
+	if _, err := backend.AgentSubject(r); !errors.Is(err, backend.ErrNotAgent) {
+		t.Fatal(err)
+	}
+	if _, err := backend.AgentClaims(r); !errors.Is(err, backend.ErrNotAgent) {
+		t.Fatal(err)
+	}
+	both := personReq()
+	both.Grant = req().Grant
+	if _, err := backend.AgentClaims(both); !errors.Is(err, backend.ErrNotAgent) {
+		t.Fatal("a request with a person is not an agent's, even with a grant")
+	}
+	if _, err := backend.AgentClaims(req()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrincipalForAudit(t *testing.T) {
+	pool := "projects/123456/locations/global/workloadIdentityPools/agents"
+	b := setup(t, Config{}, &google{})
+	tok, err := b.Issue(context.Background(), personReq())
+	if err != nil || tok.Principal != "serviceAccount:"+personSA+" via principal://iam.googleapis.com/"+pool+"/subject/person@corp:alice" {
+		t.Fatalf("%v %q", err, tok.Principal)
+	}
+	hb := setup(t, Config{GoogleSubjectClaim: "wag_subject_hash"}, &google{})
+	tok, _ = hb.Issue(context.Background(), personReq())
+	if tok.Principal != "serviceAccount:"+personSA+" via principal://iam.googleapis.com/"+pool+"/subject/"+subjectHash("person@corp:alice") {
+		t.Fatalf("hash mode %q", tok.Principal)
+	}
+	fb := setup(t, Config{ReturnFederatedToken: true}, &google{stsLife: 600})
+	r := personReq()
+	r.Params = map[string]string{"gcp_person_federated_token": "true"}
+	tok, _ = fb.Issue(context.Background(), r)
+	if tok.Principal != "principal://iam.googleapis.com/"+pool+"/subject/person@corp:alice" || strings.Contains(tok.Principal, "federated-token") {
+		t.Fatalf("federated %q", tok.Principal)
+	}
+}
+
+func TestCheckPersonSubject(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	b, _ := New("gcp", Config{WorkloadIdentityProvider: provider}, "https://wag.example.com", ks)
+	if err := b.CheckPersonSubject("corp", strings.Repeat("u", 127-len("person@corp:"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CheckPersonSubject("corp", strings.Repeat("u", 128-len("person@corp:"))); err == nil {
+		t.Fatal("128 bytes accepted")
+	}
+	h, _ := New("gcp", Config{WorkloadIdentityProvider: provider, GoogleSubjectClaim: "wag_subject_hash"}, "https://wag.example.com", ks)
+	if err := h.CheckPersonSubject(strings.Repeat("i", 64), strings.Repeat("u", 64)); err != nil {
+		t.Fatal("hash mode takes any length:", err)
+	}
+}
+
+func TestPersonParamConfigGaps(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	fed, _ := New("gcp", Config{WorkloadIdentityProvider: provider, ReturnFederatedToken: true}, "https://wag.example.com", ks)
+	for _, p := range []map[string]string{
+		{"gcp_person_federated_token": "false"},
+		{"gcp_person_federated_token": ""},
+		{"gcp_person_federated_token": "True"},
+		{"gcp_person_federated_token": "true", "gcp_scopes": "https://www.googleapis.com/auth/cloud-platform"},
+	} {
+		if err := fed.CheckPolicy("p", time.Hour, p); err == nil {
+			t.Errorf("accepted %v", p)
+		}
+	}
+	r := personReq()
+	r.Params = map[string]string{"gcp_person_federated_token": "true", "gcp_scopes": "https://www.googleapis.com/auth/bigquery.readonly"}
+	g := &google{stsLife: 600}
+	b := setup(t, Config{ReturnFederatedToken: true}, g)
+	if _, err := b.Issue(context.Background(), r); err == nil || len(g.stsBodies) != 0 {
+		t.Fatal("gcp_scopes for people on a federated backend accepted")
 	}
 }

@@ -138,6 +138,7 @@ backends:
     config:
       workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/people/providers/wag-gateway
       # no service_account needed: people never use it
+      # shared_with_agents: false   # true lets this pool also serve agents (see below)
 
 policies:
   - name: people-bigquery
@@ -171,9 +172,12 @@ contain `@`, so no agent subject can equal `person@…`. Identity provider and u
 so two people never share a subject either.
 
 `google.subject` holds at most 127 bytes. `person@` plus a 64-character identity provider name and a 64-character
-user name can exceed that: with `google_subject_claim: sub` the gateway refuses such a person before calling Google,
-rather than truncate. Keep names short, or set `google_subject_claim: wag_subject_hash` and map
-`google.subject=assertion.wag_subject_hash` (then `principal://…/subject/<hash>` names the person).
+user name can exceed that. With `google_subject_claim: sub` the configuration check refuses a policy for people that
+can admit such a person (every listed user, or with `all_users` every user linked to the identity provider), rather
+than truncate; the gateway checks again before calling Google. Keep names short, or set
+`google_subject_claim: wag_subject_hash` and map `google.subject=assertion.wag_subject_hash`. Google then knows the
+person only as the hash (32 hex characters of SHA-256 of `person@<identity provider>:<user>`); the gateway's audit
+line maps it back (see [Audit](#audit)).
 
 `act` is an ordinary claim here, recording the client like the gateway's other tokens for people. It is not Google's
 identity delegation (Preview), which builds `act` from a separate actor token: don't configure actor providers on the
@@ -192,9 +196,17 @@ never falls back to the agents' default `service_account` or to `gcp_service_acc
 
 Both people parameters are refused on policies for agents. Lifetimes follow the agents' rules: at most 1h (12h with
 `allow_lifetime_extension` when impersonating; 1h for federated tokens), and never beyond the policy's `token_ttl`.
-The one-pool rule holds for people too: a federated-token backend and an impersonating backend never share a workload
-identity pool, whoever their policies serve. A person's federated token could otherwise impersonate the other
-backend's service accounts.
+
+The configuration check also refuses:
+
+- **A service account agents use.** `gcp_person_service_account` may not be (ignoring case) any gcp backend's
+  `service_account` or any agent policy's `gcp_service_account`. People get service accounts of their own.
+- **One pool for agents and people.** A workload identity pool reached by policies for agents and policies for people
+  (through one gcp backend or several) is refused unless every gcp backend on it sets `shared_with_agents: true`. Give
+  people their own pool instead; set the opt-in only after the shared-pool hardening in
+  [Google side for people](#google-side-for-people).
+- **Federated and impersonating backends in one pool**, as for agents, whoever their policies serve. A person's
+  federated token could otherwise impersonate the other backend's service accounts.
 
 ### Google side for people
 
@@ -209,44 +221,56 @@ gcloud iam workload-identity-pools providers create-oidc wag-gateway \
   --attribute-condition="assertion.subject_type == 'person' && assertion.idjag_identity_provider == 'corp' && assertion.client_id in ['desk-agent']"
 ```
 
-Bind one person with `principal://`, or a set of people with `principalSet://` on a mapped attribute:
+Bind by policy, with `principalSet://` on `attribute.policy`:
 
 ```sh
-POOL=principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/people
 SET=principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/people
 
 # Everyone the people-bigquery policy admits may impersonate people-bq@:
 gcloud iam service-accounts add-iam-policy-binding people-bq@my-project.iam.gserviceaccount.com \
   --role=roles/iam.workloadIdentityUser --member="$SET/attribute.policy/people-bigquery"
-
-# Only alice (from corp), directly on a dataset's project:
-gcloud projects add-iam-policy-binding my-project --role=roles/bigquery.dataViewer \
-  --member="$POOL/subject/person@corp:alice"
 ```
 
-- **Bind by policy first.** `attribute.policy/<policy>` keeps each policy's grants apart, as for agents. A
-  `principal://…/subject/person@…` binding admits that person under every policy for people whose tokens reach the
-  pool.
+- **Bind by policy.** `attribute.policy/<policy>` keeps each policy's grants apart, as for agents, and the policy
+  already names its users and clients. To grant one person something of their own, give them a policy of their own
+  (`users: [alice]`) and bind that policy.
+- **Not by user or subject alone.** `$SET/attribute.user/alice` and `principal://…/subject/person@corp:alice` admit
+  the person through **every** client and every policy for people whose tokens reach the pool. And when the backend
+  impersonates, the person never holds the federated token, so such a binding on a resource (rather than on a service
+  account) does nothing. Bind a person's principal directly on resources only on a pool served by a
+  `return_federated_token` backend, and only if every client and policy reaching that pool may use the grant.
 - **Clients in the condition.** Client ids can be URLs (metadata document clients); restrict clients in the attribute
   condition (`assertion.client_id in [...]`) rather than in a `principalSet://…/attribute.client/…` path.
-- **Keep people off agent bindings.** With separate pools (above), a person's JWT can't even be exchanged at the
-  agents' provider: its audience is the people provider. If one pool must serve both, add
-  `assertion.subject_type == 'agent'` to conditions and mappings meant for agents, bind agents and people by
-  `attribute.policy` (policy names are unique across agents and people), and never bind
-  `principalSet://…/*` (all identities in the pool). A mapping for both kinds uses conditional expressions, for
-  example `attribute.policy=assertion.subject_type == 'person' ? assertion.idjag_policy : assertion.wag_policy`.
-  Agents' JWTs carry `subject_type: agent`.
 - **Federated tokens for people** (`gcp_person_federated_token: "true"` on a `return_federated_token` backend) act as
   the person's federated principal everywhere that principal has access, as for agents. Bind by `attribute.policy`.
+
+#### One pool for agents and people (`shared_with_agents`)
+
+With separate pools (above), a person's JWT can't even be exchanged at the agents' provider: its audience is the people
+provider. The gateway refuses a pool that serves both unless every gcp backend on it sets `shared_with_agents: true`.
+Before setting it:
+
+- add `assertion.subject_type == 'agent'` or `== 'person'` to each provider's attribute condition, so each provider
+  admits one kind (Agents' JWTs carry `subject_type: agent`);
+- if one provider must admit both, map attributes with conditional expressions, for example
+  `attribute.policy=assertion.subject_type == 'person' ? assertion.idjag_policy : assertion.wag_policy`, and map
+  `attribute.subject_type`;
+- bind agents and people only by `attribute.policy` (policy names are unique across agents and people), never by
+  `principalSet://…/*` (all identities in the pool), which admits both kinds.
 
 ### Audit
 
 The gateway's `audit` log line names the person and the client (`person alice via client desk-agent`) with the policy
-and resource, never a token. On Google's side, with Data Access audit logs on for the IAM Credentials API, the
-`generateAccessToken` entry names the caller's federated principal (`principalSubject`,
-`principal://…/subject/person@corp:alice`), and calls made with the service account's token record it under
-`serviceAccountDelegationInfo`. The service account's token itself carries no person: `generateAccessToken` has no
-field for one. Give each policy for people its own service account if Google-side logs must tell policies apart.
+and resource, and a `principal` attribute with what Google sees: `serviceAccount:<service account> via
+principal://iam.googleapis.com/<pool>/subject/<google.subject>` when impersonating, or the federated principal alone.
+It never contains a token.
+
+On Google's side, with Data Access audit logs on for the IAM Credentials API, the `generateAccessToken` entry names the
+caller's federated principal (`principalSubject`, `principal://…/subject/person@corp:alice`), and calls made with the
+service account's token record it under `serviceAccountDelegationInfo`. With `google_subject_claim: wag_subject_hash`
+that subject is the hex hash, not the person: find the gateway's audit line with the same `principal` to see who it
+was. The service account's token itself carries no person: `generateAccessToken` has no field for one. Give each policy
+for people its own service account if Google-side logs must tell policies apart.
 
 ## Errors
 

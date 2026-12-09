@@ -398,6 +398,93 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 			return fmt.Errorf("config: policy %q: a policy for people on backend %q must set params.%s, so people never get the agents' default", r.Name, r.Backend, pp.PeopleParam())
 		}
 	}
+	return id.checkGCPPeople(e, backends)
+}
+
+// gcpPeople is what checkGCPPeople needs of a gcp backend.
+type gcpPeople interface {
+	Pool() string
+	SharesPoolWithAgents() bool
+	DefaultServiceAccount() string
+	AgentServiceAccount(params map[string]string) string
+	PersonServiceAccount(params map[string]string) string
+	CheckPersonSubject(idp, user string) error
+}
+
+// checkGCPPeople keeps agents and people apart on Google Cloud: a workload
+// identity pool serves one kind unless every backend on it opts in with
+// shared_with_agents, no policy for people impersonates a service account
+// agents use, and every person a policy can admit has a subject that fits
+// google.subject (checked here, before any ID-JAG is consumed).
+func (id *idjagParts) checkGCPPeople(e *policy.Engine, backends map[string]backend.Backend) error {
+	type poolUse struct {
+		agents, people bool
+		backends       map[string]bool
+	}
+	pools := map[string]*poolUse{}
+	agentSAs := map[string]string{} // lower-case service account -> where agents use it
+	for name, b := range backends {
+		if g, ok := b.(gcpPeople); ok {
+			if sa := g.DefaultServiceAccount(); sa != "" {
+				agentSAs[strings.ToLower(sa)] = "the service_account of backend " + name
+			}
+		}
+	}
+	for _, r := range e.Rules() {
+		g, ok := backends[r.Backend].(gcpPeople)
+		if !ok {
+			continue
+		}
+		u := pools[g.Pool()]
+		if u == nil {
+			u = &poolUse{backends: map[string]bool{}}
+			pools[g.Pool()] = u
+		}
+		u.backends[r.Backend] = true
+		if r.IsPerson() {
+			u.people = true
+		} else {
+			u.agents = true
+			if sa := g.AgentServiceAccount(r.Params); sa != "" {
+				agentSAs[strings.ToLower(sa)] = "the service account of policy " + r.Name
+			}
+		}
+	}
+	for pool, u := range pools {
+		if !u.agents || !u.people {
+			continue
+		}
+		for name := range u.backends {
+			if !backends[name].(gcpPeople).SharesPoolWithAgents() {
+				return fmt.Errorf("config: workload identity pool %s serves policies for agents and for people (backend %q); give people their own pool, or set shared_with_agents: true on every gcp backend of the pool after hardening it (see the gcp backend's docs)", pool, name)
+			}
+		}
+	}
+	for _, r := range e.Rules() {
+		g, ok := backends[r.Backend].(gcpPeople)
+		if !ok || !r.IsPerson() {
+			continue
+		}
+		if sa := g.PersonServiceAccount(r.Params); sa != "" {
+			if where, dup := agentSAs[strings.ToLower(sa)]; dup {
+				return fmt.Errorf("config: policy %q: gcp_person_service_account %s is %s; people need a service account of their own", r.Name, sa, where)
+			}
+		}
+		users := r.Match.Users
+		if r.Match.AllUsers {
+			users = nil
+			for n := range id.people.Names() {
+				if u, _ := id.people.User(n); u != nil && slices.ContainsFunc(u.Links, func(l people.Link) bool { return l.IdentityProvider == r.IdentityProvider }) {
+					users = append(users, n)
+				}
+			}
+		}
+		for _, user := range users {
+			if err := g.CheckPersonSubject(r.IdentityProvider, user); err != nil {
+				return fmt.Errorf("config: policy %q: user %q: %w", r.Name, user, err)
+			}
+		}
+	}
 	return nil
 }
 
