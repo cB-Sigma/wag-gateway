@@ -156,26 +156,58 @@ func TestPolicyServiceAccountAndScopes(t *testing.T) {
 	}
 }
 
-func TestFederatedTokenLifetime(t *testing.T) {
-	// Google says one hour, the policy five minutes: refused unless accepted.
-	g := &google{}
-	b := setup(t, Config{}, g)
-	if _, err := b.Issue(context.Background(), req()); err == nil {
+func TestFederatedToken(t *testing.T) {
+	// Google gives the federated token the JWT's expiry; the JWT follows the policy TTL.
+	g := &google{stsLife: 600}
+	b := setup(t, Config{ReturnFederatedToken: true}, g)
+	tok, err := b.Issue(context.Background(), req())
+	if err != nil || tok.AccessToken != "federated-token" || tok.ExpiresIn != 10*time.Minute || len(g.iamPaths) != 0 {
+		t.Fatalf("%+v %v", tok, err)
+	}
+	if c := verify(t, g.ks, g.stsBodies[0]["subjectToken"]); c["exp"].(float64)-c["iat"].(float64) != 600 || c["wag_policy"] != "p" {
+		t.Fatalf("direct mode JWT: %v", c)
+	}
+	// A federated token outliving the request is refused.
+	g2 := &google{stsLife: 3600}
+	b2 := setup(t, Config{ReturnFederatedToken: true}, g2)
+	if _, err := b2.Issue(context.Background(), req()); err == nil {
 		t.Fatal("a federated token outliving the policy must be refused")
 	}
-	if life := verify(t, g.ks, g.stsBodies[0]["subjectToken"]); life["exp"].(float64)-life["iat"].(float64) != 600 {
-		t.Fatalf("direct mode JWT lifetime should follow the policy TTL: %v", life)
+}
+
+func TestFederatedModeIsExplicitAndExclusive(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	if _, err := New("gcp", Config{WorkloadIdentityProvider: provider, ReturnFederatedToken: true, ServiceAccount: sa},
+		"https://wag.example.com", ks); err == nil {
+		t.Fatal("return_federated_token with a service_account accepted")
 	}
-	g2 := &google{}
-	b2 := setup(t, Config{AcceptDownstreamLifetime: true}, g2)
-	tok, err := b2.Issue(context.Background(), req())
-	if err != nil || !tok.LifetimeSetDownstream || tok.AccessToken != "federated-token" {
-		t.Fatalf("%+v %v", tok, err)
+	fed, _ := New("gcp", Config{WorkloadIdentityProvider: provider, ReturnFederatedToken: true}, "https://wag.example.com", ks)
+	if err := fed.CheckPolicy("p", time.Hour, map[string]string{"gcp_service_account": sa}); err == nil {
+		t.Fatal("impersonation on a federated-token backend accepted")
 	}
-	g3 := &google{stsLife: 300}
-	b3 := setup(t, Config{}, g3)
-	if tok, err := b3.Issue(context.Background(), req()); err != nil || tok.LifetimeSetDownstream {
-		t.Fatalf("%+v %v", tok, err)
+	if err := fed.CheckPolicy("p", 2*time.Hour, nil); err == nil {
+		t.Fatal("a federated token cannot live beyond 1h")
+	}
+	plain, _ := New("gcp", Config{WorkloadIdentityProvider: provider}, "https://wag.example.com", ks)
+	if err := plain.CheckPolicy("p", time.Hour, nil); err == nil {
+		t.Fatal("without a service account or return_federated_token there is nothing to issue")
+	}
+	if err := plain.CheckPolicy("p", 2*time.Hour, map[string]string{"gcp_service_account": sa}); err == nil {
+		t.Fatal("over 1h needs allow_lifetime_extension")
+	}
+	ext, _ := New("gcp", Config{WorkloadIdentityProvider: provider, AllowLifetimeExtension: true}, "https://wag.example.com", ks)
+	if err := ext.CheckPolicy("p", 2*time.Hour, map[string]string{"gcp_service_account": sa}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLongSubjectRefused(t *testing.T) {
+	g := &google{}
+	b := setup(t, Config{ServiceAccount: sa}, g)
+	r := req()
+	r.Agent.Subject = "wimse://" + strings.Repeat("x", 120)
+	if _, err := b.Issue(context.Background(), r); err == nil || len(g.stsBodies) != 0 {
+		t.Fatal("a subject beyond google.subject's 127 bytes must be refused before calling Google")
 	}
 }
 
@@ -201,6 +233,11 @@ func TestErrors(t *testing.T) {
 	if _, err = b3.Issue(context.Background(), req()); !errors.As(err, &be) || !be.Temporary {
 		t.Fatalf("5xx: %v", err)
 	}
+	g5 := &google{iamStatus: 404}
+	b5 := setup(t, Config{ServiceAccount: sa}, g5)
+	if _, err = b5.Issue(context.Background(), req()); err == nil || errors.As(err, &be) {
+		t.Fatalf("an unknown service account is a configuration error, not a refusal of the agent: %v", err)
+	}
 	g4 := &google{iamExpires: 2 * time.Hour}
 	b4 := setup(t, Config{ServiceAccount: sa}, g4)
 	if _, err = b4.Issue(context.Background(), req()); err == nil {
@@ -221,23 +258,33 @@ func TestConfigAndPolicyValidation(t *testing.T) {
 			t.Errorf("accepted %+v", c)
 		}
 	}
-	b, err := New("gcp", Config{WorkloadIdentityProvider: provider}, "https://wag.example.com", ks)
+	b, err := New("gcp", Config{WorkloadIdentityProvider: provider, ServiceAccount: sa}, "https://wag.example.com", ks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := b.ReservedAudiences(); r[0] != "https://iam.googleapis.com/"+provider || r[1] != "//iam.googleapis.com/"+provider {
+	if r := b.ReservedAudiences(); len(r) != 2 || r[0] != "https://iam.googleapis.com/"+provider || r[1] != "//iam.googleapis.com/"+provider {
 		t.Fatal(r)
+	}
+	custom, _ := New("gcp", Config{WorkloadIdentityProvider: provider, ServiceAccount: sa, Audience: "my-aud"}, "https://wag.example.com", ks)
+	if r := custom.ReservedAudiences(); len(r) != 3 || r[2] != "my-aud" {
+		t.Fatal("the default audience forms stay reserved with a custom audience:", r)
+	}
+	for _, ok := range []string{"123-compute@developer.gserviceaccount.com", "my-proj@appspot.gserviceaccount.com"} {
+		if err := b.CheckPolicy("p", time.Hour, map[string]string{"gcp_service_account": ok}); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
 	}
 	for _, p := range []map[string]string{
 		{"gcp_service_account": "x"},
 		{"gcp_scopes": "openid"},
 		{"gcp_scope": cloudPlatform},
+		{"service_account": sa}, // typo: must not fall back
 	} {
 		if err := b.CheckPolicy("p", time.Hour, p); err == nil {
 			t.Errorf("accepted %v", p)
 		}
 	}
-	if err := b.CheckPolicy("p", 13*time.Hour, nil); err == nil {
+	if err := b.CheckPolicy("p", 13*time.Hour, map[string]string{"gcp_service_account": sa}); err == nil {
 		t.Error("accepted 13h")
 	}
 }

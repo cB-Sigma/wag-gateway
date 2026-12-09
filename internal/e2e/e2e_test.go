@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cB-Sigma/wag-gateway/config"
 	"github.com/cB-Sigma/wag-gateway/mockissuer"
@@ -421,6 +422,145 @@ policies:
 		}
 		if _, err := config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), "impersonate") {
 			t.Errorf("reserved audience accepted: %v", err)
+		}
+	}
+}
+
+// fakeSTS answers AssumeRoleWithWebIdentity with fixed credentials.
+func fakeSTS(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.PostForm.Get("Action") != "AssumeRoleWithWebIdentity" || r.PostForm.Get("WebIdentityToken") == "" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		exp := time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339)
+		_, _ = w.Write([]byte(`<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials>
+<AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>session</SessionToken>
+<Expiration>` + exp + `</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestAWSCredentialsResponse(t *testing.T) {
+	sts := fakeSTS(t)
+	e := setup(t, `
+  - name: aws-readers
+    issuer: acme
+    match: {workspace: [wrkspc_1]}
+    resources: [https://aws.example.test]
+    backend: aws
+    token_ttl: 15m
+max_token_ttl: 15m
+backends:
+  - name: default
+    type: jwt
+  - name: aws
+    type: aws
+    config:
+      sts_endpoint: `+sts.URL+`
+      role_arn: arn:aws:iam::123456789012:role/agents
+`)
+	status, body, _ := e.post(form(e.grant(nil), "resource", "https://aws.example.test"))
+	if status != 200 {
+		t.Fatalf("status %d %v", status, body)
+	}
+	c, _ := body["aws_credentials"].(map[string]any)
+	if body["token_type"] != "N_A" || body["issued_token_type"] != "urn:wag-gateway:token-type:aws-credentials" ||
+		body["access_token"] != "session" || body["expires_in"].(float64) > 900 || c["Version"] != float64(1) ||
+		c["AccessKeyId"] != "ASIAEXAMPLE" || body["aws_role_arn"] != "arn:aws:iam::123456789012:role/agents" {
+		t.Fatalf("response %v", body)
+	}
+	// The jwt backend's responses keep their shape: no issued_token_type, no extras.
+	status, body, _ = e.post(form(e.grant(nil), "resource", mcp))
+	if status != 200 || body["issued_token_type"] != nil || len(body) != 4 {
+		t.Fatalf("jwt response changed: %v", body)
+	}
+}
+
+func TestConfigFederationChecks(t *testing.T) {
+	wip, err := mockissuer.New(wipIss, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := filepath.Join(t.TempDir(), "wip.jwks")
+	if err := os.WriteFile(jwks, wip.JWKS(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := `
+issuer: https://wag.example.com
+insecure_dev: true
+signing: {generate: true}
+max_token_ttl: 1h
+issuers:
+  - name: acme
+    issuer: https://identity.example.com/issuers/x
+    keys: {jwks_file: ` + jwks + `}
+`
+	gcp := `
+  - name: gcp
+    type: gcp
+    config:
+      workload_identity_provider: projects/1/locations/global/workloadIdentityPools/agents/providers/wag-gateway
+      service_account: agents@proj-1.iam.gserviceaccount.com
+`
+	cases := map[string]string{
+		"audience of a backend's own credential": `
+backends:
+  - name: default
+    type: jwt` + gcp + `
+policies:
+  - name: p
+    issuer: acme
+    match: {workspace: [w]}
+    resources: [https://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/agents/providers/wag-gateway]
+`,
+		"below STS's minimum session": `
+backends:
+  - name: aws
+    type: aws
+    config: {role_arn: "arn:aws:iam::123456789012:role/agents"}
+policies:
+  - name: p
+    issuer: acme
+    match: {workspace: [w]}
+    resources: [https://aws.example.test]
+    backend: aws
+    token_ttl: 5m
+`,
+		"both use the audience": `
+backends:` + gcp + `
+  - name: aws
+    type: aws
+    config:
+      role_arn: "arn:aws:iam::123456789012:role/agents"
+      audience: https://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/agents/providers/wag-gateway
+`,
+		`unknown param "role_arn"`: `
+backends:
+  - name: aws
+    type: aws
+    config: {role_arn: "arn:aws:iam::123456789012:role/agents"}
+policies:
+  - name: p
+    issuer: acme
+    match: {workspace: [w]}
+    resources: [https://aws.example.test]
+    backend: aws
+    token_ttl: 30m
+    params: {role_arn: "arn:aws:iam::123456789012:role/admin"}
+`,
+	}
+	for name, yml := range cases {
+		f, err := config.Parse([]byte(base + yml))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, err = config.Build(context.Background(), f, nil)
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("want an error about %s, got %v", name, err)
 		}
 	}
 }

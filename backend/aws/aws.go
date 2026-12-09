@@ -13,9 +13,12 @@
 //	aud  the configured audience (default "sts.amazonaws.com")
 //	exp  at most 5 minutes after iat
 //
-// plus the wag_* claims describing the agent, and, if session_tags is set, the
-// "https://aws.amazon.com/tags" claim with principal tags taken from the
-// agent's claims.
+// plus the wag_* claims describing the agent, AWS's role-binding claims
+// ("https://aws.amazon.com/roles" = [the policy's role], so STS refuses the
+// token for any other role, and "https://aws.amazon.com/session_duration" =
+// the policy's TTL, which can shorten a session but never lengthen it), and,
+// if session_tags is set, "https://aws.amazon.com/tags" with principal tags
+// taken from the agent's claims.
 package aws
 
 import (
@@ -35,6 +38,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	jose "github.com/go-jose/go-jose/v4"
 
@@ -58,6 +62,8 @@ const (
 	// Lifetime of the web identity token the gateway signs for its own STS call.
 	webIdentityLifetime = 5 * time.Minute
 	tagsClaim           = "https://aws.amazon.com/tags"
+	rolesClaim          = "https://aws.amazon.com/roles"
+	durationClaim       = "https://aws.amazon.com/session_duration"
 	maxSessionPolicy    = 2048
 )
 
@@ -120,6 +126,9 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 		cfg.STSEndpoint = "https://sts.amazonaws.com"
 		if cfg.Region != "" {
 			cfg.STSEndpoint = "https://sts." + cfg.Region + ".amazonaws.com"
+			if strings.HasPrefix(cfg.Region, "cn-") {
+				cfg.STSEndpoint += ".cn"
+			}
 		}
 	}
 	u, err := url.Parse(cfg.STSEndpoint)
@@ -163,11 +172,14 @@ func (b *Backend) ReservedAudiences() []string { return []string{b.cfg.Audience}
 func (b *Backend) CheckPolicy(_ string, ttl time.Duration, params map[string]string) error {
 	for k := range params {
 		switch k {
-		case "aws_role_arn", "aws_session_policy", "aws_policy_arns":
-		default:
-			if strings.HasPrefix(k, "aws_") {
-				return fmt.Errorf("aws: unknown param %q", k)
+		case "aws_role_arn":
+		case "aws_session_policy", "aws_policy_arns":
+			if b.cfg.Output == OutputWebIdentityToken {
+				// The agent calls STS itself and could simply leave them out.
+				return fmt.Errorf("aws: %s cannot be enforced with output: web_identity_token; use output: credentials", k)
 			}
+		default:
+			return fmt.Errorf("aws: unknown param %q (known: aws_role_arn, aws_session_policy, aws_policy_arns)", k)
 		}
 	}
 	role := b.cfg.RoleARN
@@ -181,15 +193,16 @@ func (b *Backend) CheckPolicy(_ string, ttl time.Duration, params map[string]str
 		return errors.New("aws: no role: set role_arn on the backend or params.aws_role_arn on the policy")
 	}
 	if p, ok := params["aws_session_policy"]; ok {
-		if len(p) > maxSessionPolicy || !json.Valid([]byte(p)) {
-			return errors.New("aws: aws_session_policy must be a JSON policy document of at most 2048 bytes")
+		if len(p) > maxSessionPolicy || !json.Valid([]byte(p)) || !strings.HasPrefix(strings.TrimSpace(p), "{") {
+			return errors.New("aws: aws_session_policy must be a JSON policy document (an object) of at most 2048 bytes")
 		}
 	}
 	if _, err := policyARNs(params["aws_policy_arns"]); err != nil {
 		return err
 	}
-	if b.cfg.Output == OutputCredentials && ttl < minDuration {
-		return fmt.Errorf("aws: token_ttl %s is below STS's minimum session of 15m; raise token_ttl (and max_token_ttl) or use output: web_identity_token", ttl)
+	// Both modes yield STS sessions, which last at least 15 minutes.
+	if ttl < minDuration {
+		return fmt.Errorf("aws: token_ttl %s is below STS's minimum session of 15m; raise token_ttl (and max_token_ttl)", ttl)
 	}
 	if ttl > maxDuration {
 		return errors.New("aws: token_ttl above STS's maximum of 12h")
@@ -225,8 +238,11 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		role = r
 	}
 	if b.cfg.Output == OutputWebIdentityToken {
+		// The token itself lives at most 5 minutes; sessions the agent
+		// creates with it are bound to the role and the policy's TTL by the
+		// role and session_duration claims.
 		life := min(req.TTL, webIdentityLifetime)
-		tok, err := b.webIdentityToken(req, life)
+		tok, err := b.webIdentityToken(req, role, life)
 		if err != nil {
 			return nil, err
 		}
@@ -234,7 +250,7 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 			IssuedTokenType: tokenTypeJWT, Extra: map[string]any{"aws_role_arn": role}}, nil
 	}
 
-	tok, err := b.webIdentityToken(req, webIdentityLifetime)
+	tok, err := b.webIdentityToken(req, role, webIdentityLifetime)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +279,8 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		return nil, fmt.Errorf("aws: STS returned credentials expiring at %s, outside the requested %s", creds.Expiration.Format(time.RFC3339), duration)
 	}
 	return &backend.Token{
-		AccessToken: creds.SessionToken, TokenType: "N_A", ExpiresIn: exp, Scopes: []string{},
+		// STS's clock may run ahead of ours; never report beyond what was asked.
+		AccessToken: creds.SessionToken, TokenType: "N_A", ExpiresIn: min(exp, duration), Scopes: []string{},
 		IssuedTokenType: IssuedTokenTypeCredentials,
 		Extra: map[string]any{
 			// The credential_process format of the AWS SDKs and CLI.
@@ -276,50 +293,61 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	}, nil
 }
 
-// SessionName derives RoleSessionName from the agent: the agent_id claim when
-// it fits STS's character set, else a hash of the subject, prefixed by the
-// registration. It appears in CloudTrail and the assumed-role ARN.
+// SessionName derives RoleSessionName from the agent:
+// "<registration>@<agent_id>.<hash>", where the hash covers the registration
+// and the full subject, so two agents never share a session name however the
+// parts are shortened. The agent_id part (dropped if it has characters STS
+// does not allow) only makes CloudTrail easier to read.
 func SessionName(req *backend.Request) string {
+	h := sha256.Sum256([]byte(backend.AgentSubject(req)))
+	sum := hex.EncodeToString(h[:8])
+	reg := sessionChar.ReplaceAllString(req.Registration, "-")
+	if len(reg) > 20 {
+		reg = reg[:20]
+	}
 	id := req.Grant.AgentID
-	if id == "" || sessionChar.MatchString(id) {
-		h := sha256.Sum256([]byte(req.Agent.Subject))
-		id = hex.EncodeToString(h[:8])
+	if sessionChar.MatchString(id) {
+		id = ""
 	}
-	n := sessionChar.ReplaceAllString(req.Registration, "-") + "@" + id
-	if len(n) > 64 {
-		n = n[:64]
+	if len(id) > 24 {
+		id = id[:24]
 	}
-	if len(n) < 2 {
-		n += "--"
+	if id != "" {
+		id += "."
 	}
-	return n
+	return reg + "@" + id + sum // at most 20+1+25+16 = 62 characters
 }
 
-func (b *Backend) webIdentityToken(req *backend.Request, life time.Duration) (string, error) {
+func (b *Backend) webIdentityToken(req *backend.Request, role string, life time.Duration) (string, error) {
 	now := b.now()
 	c := backend.AgentClaims(req)
 	c["iss"], c["sub"], c["aud"] = b.issuer, backend.AgentSubject(req), b.cfg.Audience
 	c["iat"], c["nbf"], c["exp"], c["jti"] = now.Unix(), now.Unix(), now.Add(life).Unix(), randomID()
+	c[rolesClaim] = []string{role}
+	c[durationClaim] = int64(min(max(req.TTL, minDuration), maxDuration) / time.Second)
 	if len(b.cfg.SessionTags) > 0 {
 		tags := map[string][]string{}
-		var keys []string
+		keys := []string{}
 		for _, t := range b.cfg.SessionTags {
 			v, _ := c[tagSources[t]].(string)
 			if v == "" {
 				continue
 			}
-			v = tagValue.ReplaceAllString(v, "_")
-			if len(v) > 256 {
-				v = v[:256]
+			// Never rewrite a value: two different workspaces must not end
+			// up with the same tag. Refuse what AWS cannot carry instead.
+			if tagValue.MatchString(v) || utf8.RuneCountInString(v) > 256 {
+				return "", fmt.Errorf("aws: the agent's %s cannot be a session tag value (characters or length); remove it from session_tags", t)
 			}
 			tags["wag_"+t] = []string{v}
 			keys = append(keys, "wag_"+t)
 		}
-		tc := map[string]any{"principal_tags": tags}
-		if b.cfg.TransitiveTags {
-			tc["transitive_tag_keys"] = keys
+		if len(keys) > 0 {
+			tc := map[string]any{"principal_tags": tags}
+			if b.cfg.TransitiveTags {
+				tc["transitive_tag_keys"] = keys
+			}
+			c[tagsClaim] = tc
 		}
-		c[tagsClaim] = tc
 	}
 	return b.keys.Sign("JWT", c)
 }
@@ -356,14 +384,21 @@ func (b *Backend) assume(ctx context.Context, form url.Values) (*credentials, er
 		_ = xml.Unmarshal(body, &e)
 		err := fmt.Errorf("aws: sts: status %d %s: %s", resp.StatusCode, e.Error.Code, firstLine(e.Error.Message))
 		switch {
-		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || e.Error.Code == "IDPCommunicationError" ||
-			e.Error.Code == "Throttling":
+		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 			return nil, backend.Temporary(err)
-		case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden:
-			return nil, backend.Refused(err)
-		default:
-			return nil, err
 		}
+		switch e.Error.Code {
+		case "IDPCommunicationError", "Throttling", "InvalidIdentityToken", "ExpiredTokenException":
+			// STS could not fetch or check the gateway's keys, or the clocks
+			// disagree: the gateway's side, not the agent's.
+			return nil, backend.Temporary(err)
+		case "ValidationError", "MalformedPolicyDocument", "PackedPolicyTooLarge", "RegionDisabledException":
+			return nil, err // configuration: server_error
+		}
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
+			return nil, backend.Refused(err) // AccessDenied, IDPRejectedClaim: the trust policy refused this agent
+		}
+		return nil, err
 	}
 	var out struct {
 		Result struct {

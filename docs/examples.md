@@ -13,6 +13,9 @@ every pull request. The [demo videos](demos.md) walk through three of them.
 | [keycloak](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/keycloak) | Grant → Keycloak token for the user linked to the agent, through Keycloak's JWT authorization grant. |
 | [hydra](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/hydra) | Grant → Ory Hydra token whose subject is the agent, through the jwt-bearer grant. |
 | [mcp-server](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/mcp-server) | Grant → gateway-signed access token → call to a protected MCP-style server. |
+| [aws](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/aws) | Grant → STS AssumeRoleWithWebIdentity → temporary credentials. STS is **emulated by moto**, which doesn't check the token or the trust policy. |
+| [kubernetes](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/kubernetes) | Grant → gateway token → a real kube-apiserver authenticates the agent; RBAC decides. |
+| [gcp](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/gcp) | Google Cloud Workload Identity Federation. Configuration only, because it needs a real project. |
 | [entra](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/entra) | Microsoft Entra ID in app mode and Agent ID mode. Configuration only, because it needs a real tenant. |
 
 !!! note "Where the grants come from"

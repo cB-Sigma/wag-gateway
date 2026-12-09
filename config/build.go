@@ -266,10 +266,25 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	// Every per-agent JWT the gateway signs for a downstream system shares
+	// the issuer, the key and the "<registration>:<agent sub>" subject; only
+	// the audience tells them apart. So no two backends of different types
+	// may claim the same audience (a Vault login JWT must not be an AWS web
+	// identity token), and no gateway access token may be issued for one.
 	var reserved []string
-	for _, b := range backends {
-		if ar, ok := b.(backend.AudienceReserver); ok {
-			reserved = append(reserved, ar.ReservedAudiences()...)
+	owner := map[string]string{}
+	for _, bc := range f.Backends {
+		ar, ok := backends[bc.Name].(backend.AudienceReserver)
+		if !ok {
+			continue
+		}
+		for _, a := range ar.ReservedAudiences() {
+			k := strings.ToLower(strings.TrimSuffix(a, "/"))
+			if prev, dup := owner[k]; dup && prev != bc.Type {
+				return nil, fmt.Errorf("config: backends of types %s and %s both use the audience %q; give each its own", prev, bc.Type, a)
+			}
+			owner[k] = bc.Type
+			reserved = append(reserved, a)
 		}
 	}
 	for _, r := range engine.Rules() {

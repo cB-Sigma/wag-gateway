@@ -7,6 +7,14 @@
 // IAM Credentials generateAccessToken, which returns an access token whose
 // lifetime is exactly the policy's token_ttl.
 //
+// Returning the federated token is an explicit choice
+// (return_federated_token: true), and such a backend cannot impersonate:
+// the federated token is a credential for the agent's federated principal
+// everywhere that principal has access, including generateAccessToken on any
+// service account it may impersonate, with the lifetime and scopes the agent
+// picks. Bind federated principals by policy (principalSet with
+// attribute.wag_policy) so each policy's grants stay separate.
+//
 // The JWT:
 //
 //	iss  the gateway's issuer
@@ -64,13 +72,17 @@ type Config struct {
 	// ServiceAccount to impersonate by default; a policy may set
 	// params.gcp_service_account. Without one, the federated token is returned.
 	ServiceAccount string `yaml:"service_account"`
+	// ReturnFederatedToken returns Google's federated access token instead
+	// of impersonating a service account. Its lifetime follows the gateway's
+	// JWT, which is bounded by the policy's token_ttl.
+	ReturnFederatedToken bool `yaml:"return_federated_token"`
+	// AllowLifetimeExtension permits token_ttl above 1h for impersonation;
+	// Google allows it only with the organization policy
+	// constraints/iam.allowServiceAccountCredentialLifetimeExtension.
+	AllowLifetimeExtension bool `yaml:"allow_lifetime_extension"`
 	// Scopes for the token. Default cloud-platform; params.gcp_scopes
 	// (space-separated) overrides.
 	Scopes []string `yaml:"scopes"`
-	// AcceptDownstreamLifetime returns federated tokens whose lifetime
-	// Google sets beyond the policy's token_ttl (logged; capped by
-	// max_downstream_token_ttl). Without it they are refused.
-	AcceptDownstreamLifetime bool `yaml:"accept_downstream_lifetime"`
 	// Endpoint overrides (tests). Defaults: https://sts.googleapis.com/v1/token
 	// and https://iamcredentials.googleapis.com.
 	STSEndpoint            string `yaml:"sts_endpoint"`
@@ -91,7 +103,7 @@ type Backend struct {
 
 var (
 	providerName   = regexp.MustCompile(`^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}$`)
-	serviceAccount = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z0-9.-]+\.iam\.gserviceaccount\.com$`)
+	serviceAccount = regexp.MustCompile(`^([a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z0-9.-]+\.iam|[0-9]+-compute@developer|[a-z0-9.-]+@appspot)\.gserviceaccount\.com$`)
 	scopeURL       = regexp.MustCompile(`^https://www\.googleapis\.com/auth/[a-z0-9._/-]+$`)
 )
 
@@ -112,6 +124,9 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 	}
 	if cfg.ServiceAccount != "" && !serviceAccount.MatchString(cfg.ServiceAccount) {
 		return nil, fmt.Errorf("gcp: invalid service_account %q", cfg.ServiceAccount)
+	}
+	if cfg.ReturnFederatedToken && cfg.ServiceAccount != "" {
+		return nil, errors.New("gcp: return_federated_token and service_account exclude each other; use two backends")
 	}
 	if len(cfg.Scopes) == 0 {
 		cfg.Scopes = []string{cloudPlatform}
@@ -147,25 +162,40 @@ func (b *Backend) Name() string { return b.name }
 // ReservedAudiences implements backend.AudienceReserver: a gateway access
 // token for the provider's audience would be exchangeable at Google's STS.
 func (b *Backend) ReservedAudiences() []string {
-	return []string{b.cfg.Audience, "//iam.googleapis.com/" + b.cfg.WorkloadIdentityProvider}
+	r := []string{"https://iam.googleapis.com/" + b.cfg.WorkloadIdentityProvider, "//iam.googleapis.com/" + b.cfg.WorkloadIdentityProvider}
+	if b.cfg.Audience != r[0] {
+		r = append(r, b.cfg.Audience)
+	}
+	return r
 }
 
 // CheckPolicy implements backend.PolicyChecker.
 func (b *Backend) CheckPolicy(_ string, ttl time.Duration, params map[string]string) error {
 	for k := range params {
-		if strings.HasPrefix(k, "gcp_") && k != "gcp_service_account" && k != "gcp_scopes" {
-			return fmt.Errorf("gcp: unknown param %q", k)
+		if k != "gcp_service_account" && k != "gcp_scopes" {
+			return fmt.Errorf("gcp: unknown param %q (known: gcp_service_account, gcp_scopes)", k)
 		}
 	}
-	if sa, ok := params["gcp_service_account"]; ok && !serviceAccount.MatchString(sa) {
+	sa, set := params["gcp_service_account"]
+	switch {
+	case set && b.cfg.ReturnFederatedToken:
+		return errors.New("gcp: gcp_service_account on a backend with return_federated_token; use a separate backend")
+	case set && !serviceAccount.MatchString(sa):
 		return fmt.Errorf("gcp: invalid gcp_service_account %q", sa)
+	case !set && b.cfg.ServiceAccount == "" && !b.cfg.ReturnFederatedToken:
+		return errors.New("gcp: no service account: set service_account, params.gcp_service_account, or return_federated_token: true")
 	}
 	if s, ok := params["gcp_scopes"]; ok {
 		if _, err := scopes(s); err != nil {
 			return err
 		}
 	}
-	if ttl > maxImpersonation {
+	switch {
+	case b.cfg.ReturnFederatedToken && ttl > time.Hour:
+		return errors.New("gcp: token_ttl above 1h; Google's federated tokens follow the gateway's JWT, which lives at most 1h")
+	case !b.cfg.ReturnFederatedToken && ttl > time.Hour && !b.cfg.AllowLifetimeExtension:
+		return errors.New("gcp: token_ttl above 1h needs allow_lifetime_extension (and Google's organization policy for it)")
+	case ttl > maxImpersonation:
 		return errors.New("gcp: token_ttl above Google's 12h maximum")
 	}
 	return nil
@@ -197,9 +227,14 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	if s := req.Params["gcp_service_account"]; s != "" {
 		sa = s
 	}
+	if sub := backend.AgentSubject(req); len(sub) > 127 {
+		// Google's google.subject holds at most 127 bytes; never truncate (collisions).
+		return nil, fmt.Errorf("gcp: the agent's subject (%d bytes) exceeds google.subject's 127; map google.subject from a shorter claim", len(sub))
+	}
 	life := exchangeJWTLifetime
-	if sa == "" {
-		// The federated token is returned: keep the JWT within the policy TTL.
+	if b.cfg.ReturnFederatedToken {
+		// Google gives the federated token the expiry of the JWT: keep it
+		// within the policy TTL.
 		life = min(req.TTL, time.Hour)
 	}
 	jwt, err := b.jwt(req, life)
@@ -210,16 +245,12 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	if err != nil {
 		return nil, err
 	}
-	if sa == "" {
-		tok := &backend.Token{AccessToken: fed, TokenType: "Bearer", ExpiresIn: fedLife, Scopes: []string{},
-			IssuedTokenType: tokenTypeAccess, Extra: map[string]any{"gcp_scopes": strings.Join(sc, " ")}}
-		if fedLife > req.TTL+5*time.Second {
-			if !b.cfg.AcceptDownstreamLifetime {
-				return nil, fmt.Errorf("gcp: Google's federated token lives %s, beyond the policy's %s; impersonate a service account or set accept_downstream_lifetime", fedLife, req.TTL)
-			}
-			tok.LifetimeSetDownstream = true
+	if b.cfg.ReturnFederatedToken {
+		if fedLife > life+5*time.Second {
+			return nil, fmt.Errorf("gcp: Google's federated token lives %s, beyond the %s requested", fedLife, life)
 		}
-		return tok, nil
+		return &backend.Token{AccessToken: fed, TokenType: "Bearer", ExpiresIn: min(fedLife, life), Scopes: []string{},
+			IssuedTokenType: tokenTypeAccess, Extra: map[string]any{"gcp_scopes": strings.Join(sc, " ")}}, nil
 	}
 	at, exp, err := b.impersonate(ctx, fed, sa, sc, req.TTL)
 	if err != nil {
@@ -253,7 +284,7 @@ func (b *Backend) exchange(ctx context.Context, jwt string, sc []string) (string
 		TokenType   string `json:"token_type"`
 		ExpiresIn   int64  `json:"expires_in"`
 	}
-	if err := b.post(ctx, b.cfg.STSEndpoint, "", body, &out); err != nil {
+	if err := b.post(ctx, b.cfg.STSEndpoint, "", body, &out, true); err != nil {
 		return "", 0, err
 	}
 	if out.AccessToken == "" || out.ExpiresIn <= 0 || out.ExpiresIn > backend.MaxDownstreamExpiresIn ||
@@ -271,7 +302,7 @@ func (b *Backend) impersonate(ctx context.Context, fed, sa string, sc []string, 
 		ExpireTime  time.Time `json:"expireTime"`
 	}
 	endpoint := b.cfg.IAMCredentialsEndpoint + "/v1/projects/-/serviceAccounts/" + url.PathEscape(sa) + ":generateAccessToken"
-	if err := b.post(ctx, endpoint, fed, body, &out); err != nil {
+	if err := b.post(ctx, endpoint, fed, body, &out, false); err != nil {
 		return "", 0, err
 	}
 	exp := out.ExpireTime.Sub(b.now())
@@ -282,7 +313,11 @@ func (b *Backend) impersonate(ctx context.Context, fed, sa string, sc []string, 
 	return out.AccessToken, min(exp, ttl), nil
 }
 
-func (b *Backend) post(ctx context.Context, endpoint, bearer string, body []byte, out any) error {
+// post calls a Google API. sts selects the error mapping: Google's STS
+// refuses agents with 400/401/403 (attribute conditions, audiences); IAM
+// Credentials answers 403 when the principal may not impersonate and 400/404
+// for configuration problems (lifetime, unknown service account).
+func (b *Backend) post(ctx context.Context, endpoint, bearer string, body []byte, out any, sts bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -311,20 +346,23 @@ func (b *Backend) post(ctx context.Context, endpoint, bearer string, body []byte
 		_ = json.Unmarshal(raw, &e)
 		msg := e.Description
 		var code string
-		if json.Unmarshal(e.Error, &code) != nil {
+		if len(e.Error) > 0 && json.Unmarshal(e.Error, &code) != nil {
 			var g struct {
 				Message string `json:"message"`
 				Status  string `json:"status"`
 			}
-			_ = json.Unmarshal(e.Error, &g)
-			code, msg = g.Status, g.Message
+			if json.Unmarshal(e.Error, &g) == nil {
+				code, msg = g.Status, g.Message
+			}
 		}
 		err := fmt.Errorf("gcp: %s: status %d %s: %s", req.URL.Host, resp.StatusCode, code, firstLine(msg))
 		switch {
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests:
 			return backend.Temporary(err)
-		case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized ||
-			resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
+		case sts && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized ||
+			resp.StatusCode == http.StatusForbidden):
+			return backend.Refused(err)
+		case !sts && resp.StatusCode == http.StatusForbidden:
 			return backend.Refused(err)
 		default:
 			return err

@@ -1,0 +1,48 @@
+# wag-gateway in front of Google Cloud Workload Identity Federation. Replace
+# the project number, pool, provider and service accounts; see README.md.
+# Google must reach this gateway's issuer over HTTPS (or upload its JWKS).
+issuer: https://wag.example.com
+listen: ":8080"
+signing:
+  key_file: /run/secrets/wag-signing-key.pem   # ES256; Google accepts RS256 and ES256, not EdDSA
+
+issuers:
+  - name: acme
+    issuer: https://identity.anthropic.com/issuers/iss_REPLACE_ME
+    keys:
+      jwks_uri: https://identity.anthropic.com/issuers/iss_REPLACE_ME/jwks.json
+
+backends:
+  - name: default
+    type: jwt
+
+  # Impersonates a service account: the token lives exactly token_ttl.
+  - name: gcp
+    type: gcp
+    config:
+      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/agents/providers/wag-gateway
+      service_account: agents-reader@my-project.iam.gserviceaccount.com
+
+  # Returns Google's federated token for the agent's principal (direct resource access).
+  - name: gcp-direct
+    type: gcp
+    config:
+      workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/agents/providers/wag-gateway
+      return_federated_token: true
+
+policies:
+  - name: bucket-readers
+    issuer: acme
+    match: {workspace: [wrkspc_REPLACE_ME]}
+    resources: [https://gcp.example.com/bucket-readers]
+    backend: gcp
+    token_ttl: 10m
+    params:
+      gcp_service_account: bucket-reader@my-project.iam.gserviceaccount.com
+      gcp_scopes: https://www.googleapis.com/auth/devstorage.read_only
+  - name: bigquery-direct
+    issuer: acme
+    match: {workspace: [wrkspc_REPLACE_ME]}
+    resources: [https://gcp.example.com/bigquery]
+    backend: gcp-direct
+    token_ttl: 15m

@@ -98,7 +98,7 @@ func TestCredentials(t *testing.T) {
 	}
 	f := (*got)[0]
 	if f.Get("Action") != "AssumeRoleWithWebIdentity" || f.Get("RoleArn") != role || f.Get("DurationSeconds") != "900" ||
-		f.Get("RoleSessionName") != "acme@agent_011" || f.Get("Policy") == "" ||
+		f.Get("RoleSessionName") != SessionName(r) || f.Get("Policy") == "" ||
 		f.Get("PolicyArns.member.1.arn") != "arn:aws:iam::aws:policy/ReadOnlyAccess" {
 		t.Fatalf("STS request: %v", f)
 	}
@@ -109,6 +109,9 @@ func TestCredentials(t *testing.T) {
 	}
 	if life := c["exp"].(float64) - c["iat"].(float64); life > 300 {
 		t.Fatalf("web identity token lives %vs", life)
+	}
+	if fmt.Sprint(c[rolesClaim]) != "["+role+"]" || c[durationClaim] != float64(900) {
+		t.Fatalf("role binding claims: %v %v", c[rolesClaim], c[durationClaim])
 	}
 	tags := c[tagsClaim].(map[string]any)["principal_tags"].(map[string]any)
 	if fmt.Sprint(tags["wag_workspace"]) != "[wrkspc_1]" || fmt.Sprint(tags["wag_agent_id"]) != "[agent_011]" {
@@ -152,17 +155,27 @@ func TestCredentialsOutlivingRequestRefused(t *testing.T) {
 func TestWebIdentityTokenOutput(t *testing.T) {
 	b, ks := newBackend(t, Config{RoleARN: role, Output: OutputWebIdentityToken, Audience: "my-client"}, nil)
 	r := req()
-	r.TTL = 2 * time.Minute
+	r.TTL = 20 * time.Minute
+	r.Params["aws_role_arn"] = "arn:aws:iam::123456789012:role/narrow"
 	tok, err := b.Issue(context.Background(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := claims(t, ks, tok.AccessToken)
-	if c["aud"] != "my-client" || tok.ExpiresIn != 2*time.Minute || tok.IssuedTokenType != tokenTypeJWT || tok.Extra["aws_role_arn"] != role {
+	if c["aud"] != "my-client" || tok.ExpiresIn != 5*time.Minute || tok.IssuedTokenType != tokenTypeJWT {
 		t.Fatalf("token %+v claims %v", tok, c)
 	}
-	if life := c["exp"].(float64) - c["iat"].(float64); life != 120 {
+	if life := c["exp"].(float64) - c["iat"].(float64); life != 300 {
 		t.Fatalf("lifetime %v", life)
+	}
+	// The agent calls STS itself: the token must name the one role and cap the session.
+	if fmt.Sprint(c[rolesClaim]) != "[arn:aws:iam::123456789012:role/narrow]" || c[durationClaim] != float64(1200) {
+		t.Fatalf("binding claims %v %v", c[rolesClaim], c[durationClaim])
+	}
+	for _, k := range []string{"aws_session_policy", "aws_policy_arns"} {
+		if err := b.CheckPolicy("p", time.Hour, map[string]string{k: `{"Version":"2012-10-17","Statement":[]}`}); err == nil {
+			t.Errorf("%s accepted in web_identity_token mode, where it cannot be enforced", k)
+		}
 	}
 	if got := b.ReservedAudiences(); len(got) != 1 || got[0] != "my-client" {
 		t.Fatalf("reserved %v", got)
@@ -176,7 +189,9 @@ func TestSTSErrors(t *testing.T) {
 		check  func(*backend.Error) bool
 	}{
 		{403, "AccessDenied", func(e *backend.Error) bool { return e.Refused }},
-		{400, "InvalidIdentityToken", func(e *backend.Error) bool { return e.Refused }},
+		{403, "IDPRejectedClaim", func(e *backend.Error) bool { return e.Refused }},
+		{400, "InvalidIdentityToken", func(e *backend.Error) bool { return e.Temporary }},
+		{400, "ValidationError", func(e *backend.Error) bool { return !e.Refused && !e.Temporary }},
 		{400, "IDPCommunicationError", func(e *backend.Error) bool { return e.Temporary }},
 		{503, "ServiceUnavailable", func(e *backend.Error) bool { return e.Temporary }},
 	}
@@ -186,6 +201,12 @@ func TestSTSErrors(t *testing.T) {
 		b, _ := newBackend(t, Config{RoleARN: role}, srv)
 		_, err := b.Issue(context.Background(), req())
 		var be *backend.Error
+		if c.code == "ValidationError" {
+			if err == nil || errors.As(err, &be) {
+				t.Errorf("%s: want a plain server error, got %v", c.code, err)
+			}
+			continue
+		}
 		if !errors.As(err, &be) || !c.check(be) {
 			t.Errorf("%s: got %v", c.code, err)
 		}
@@ -217,13 +238,15 @@ func TestCheckPolicy(t *testing.T) {
 		{time.Hour, map[string]string{"aws_session_policy": `{"a":"` + strings.Repeat("x", 3000) + `"}`}},
 		{time.Hour, map[string]string{"aws_policy_arns": "arn:aws:iam::aws:policy/A,nope"}},
 		{time.Hour, map[string]string{"aws_roel_arn": role}},
+		{time.Hour, map[string]string{"role_arn": role}}, // typo of a param: must not fall back to the default role
+		{time.Hour, map[string]string{"aws_session_policy": "[]"}},
 	}
 	for i, c := range bad {
 		if err := b.CheckPolicy("p", c.ttl, c.params); err == nil {
 			t.Errorf("case %d accepted", i)
 		}
 	}
-	if err := b.CheckPolicy("p", time.Hour, map[string]string{"aws_role_arn": role, "other": "x"}); err != nil {
+	if err := b.CheckPolicy("p", time.Hour, map[string]string{"aws_role_arn": role}); err != nil {
 		t.Fatal(err)
 	}
 	noRole, _ := newBackend(t, Config{}, nil)
@@ -231,8 +254,8 @@ func TestCheckPolicy(t *testing.T) {
 		t.Fatal("a policy without any role must be refused")
 	}
 	wit, _ := newBackend(t, Config{RoleARN: role, Output: OutputWebIdentityToken}, nil)
-	if err := wit.CheckPolicy("p", 2*time.Minute, nil); err != nil {
-		t.Fatalf("web identity tokens may be short: %v", err)
+	if err := wit.CheckPolicy("p", 2*time.Minute, nil); err == nil {
+		t.Fatal("sessions made with a web identity token last at least 15m too")
 	}
 }
 
@@ -261,22 +284,67 @@ func TestNewValidation(t *testing.T) {
 
 func TestSessionName(t *testing.T) {
 	r := req()
-	if n := SessionName(r); n != "acme@agent_011" {
+	n := SessionName(r)
+	if !strings.HasPrefix(n, "acme@agent_011.") || len(n) != len("acme@agent_011.")+16 {
 		t.Fatal(n)
 	}
-	r.Grant.AgentID = "agent with spaces"
-	if n := SessionName(r); !strings.HasPrefix(n, "acme@") || len(n) != len("acme@")+16 {
-		t.Fatal(n)
+	// Different subjects never share a name, whatever their agent_id or registration length.
+	seen := map[string]string{} // name -> agent
+	for _, reg := range []string{"acme", strings.Repeat("r", 64)} {
+		for _, sub := range []string{"a", "b", "victim"} {
+			for _, id := range []string{"", "agent_1", "agent with spaces", strings.Repeat("x", 80)} {
+				r := req()
+				r.Registration, r.Agent.Subject, r.Grant.AgentID = reg, sub, id
+				n := SessionName(r)
+				key := reg + "|" + sub
+				if len(n) > 64 || len(n) < 2 || sessionChar.MatchString(n) {
+					t.Fatalf("invalid session name %q", n)
+				}
+				if other, ok := seen[n]; ok && other != key {
+					t.Fatalf("agents %s and %s share %q", other, key, n)
+				}
+				seen[n] = key
+			}
+		}
 	}
-	r.Registration = strings.Repeat("r", 80)
-	if n := SessionName(r); len(n) != 64 {
-		t.Fatal(len(n))
+	a, b := req(), req()
+	b.Agent.Subject = "other"
+	if SessionName(a) == SessionName(b) {
+		t.Fatal("two agents with the same agent_id share a session name")
 	}
 }
 
-func TestEdDSAKeyRefused(t *testing.T) {
-	ks, _ := signing.Generate("EdDSA")
-	if _, err := New("aws", Config{RoleARN: role}, "https://wag.example.com", ks); err == nil {
-		t.Fatal("STS does not accept EdDSA; the backend must refuse the configuration")
+func TestSessionTagsFailClosed(t *testing.T) {
+	b, _ := newBackend(t, Config{RoleARN: role, SessionTags: []string{"workspace"}}, nil)
+	r := req()
+	r.Grant.Workspace = "ws!"
+	if _, err := b.webIdentityToken(r, role, time.Minute); err == nil {
+		t.Fatal("a workspace AWS cannot carry must be refused, not rewritten")
+	}
+	r.Grant.Workspace = strings.Repeat("é", 257)
+	if _, err := b.webIdentityToken(r, role, time.Minute); err == nil {
+		t.Fatal("over 256 characters must be refused")
+	}
+	r.Grant.Workspace = strings.Repeat("é", 256)
+	if _, err := b.webIdentityToken(r, role, time.Minute); err != nil {
+		t.Fatalf("256 characters are allowed: %v", err)
+	}
+}
+
+func TestExpiresInClampedToRequest(t *testing.T) {
+	// STS's clock 30s ahead: report the requested duration, not more.
+	srv, _ := fakeSTS(t, 200, okBody(time.Now().Add(15*time.Minute+30*time.Second)))
+	b, _ := newBackend(t, Config{RoleARN: role}, srv)
+	tok, err := b.Issue(context.Background(), req())
+	if err != nil || tok.ExpiresIn != 15*time.Minute {
+		t.Fatalf("%v %v", tok, err)
+	}
+}
+
+func TestChinaRegionEndpoint(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	b, err := New("aws", Config{Region: "cn-north-1"}, "https://wag.example.com", ks)
+	if err != nil || b.cfg.STSEndpoint != "https://sts.cn-north-1.amazonaws.com.cn" {
+		t.Fatal(b.cfg.STSEndpoint, err)
 	}
 }
