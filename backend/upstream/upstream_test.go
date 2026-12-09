@@ -364,3 +364,59 @@ func TestCheckPolicy(t *testing.T) {
 		t.Fatal("unknown param accepted")
 	}
 }
+
+// Keycloak adds the client's default client scopes to every token: accepted
+// (and reported as returned) only when listed in extra_scopes_allowed.
+func TestExtraScopesAllowed(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	for _, tc := range []struct {
+		extra []string
+		ok    bool
+	}{{nil, false}, {[]string{"email"}, false}, {[]string{"email", "profile"}, true}} {
+		srv, got := server(t, 200, map[string]any{"access_token": "x", "expires_in": 60, "scope": "email profile"})
+		b, err := New("kc", Config{TokenEndpoint: srv.URL, ClientID: "gw", ClientAuth: AuthNone, ExtraScopesAllowed: tc.extra}, "https://wag.example.com", ks, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.http.Transport = srv.Client().Transport
+		tok, err := b.Issue(context.Background(), personReq(map[string]string{"upstream_scope": "email"}))
+		if (err == nil) != tc.ok {
+			t.Fatalf("extra %v: %v", tc.extra, err)
+		}
+		if (*got)[0].form.Get("scope") != "email" {
+			t.Fatalf("sent %q", (*got)[0].form.Get("scope"))
+		}
+		if tc.ok && strings.Join(tok.Scopes, " ") != "email profile" {
+			t.Fatalf("reported %v", tok.Scopes)
+		}
+	}
+	if _, err := New("kc", Config{TokenEndpoint: "https://kc/t", ClientID: "gw", ClientAuth: AuthNone, ExtraScopesAllowed: []string{"a b"}}, "https://wag.example.com", ks, false); err == nil {
+		t.Fatal("bad extra_scopes_allowed accepted")
+	}
+}
+
+// Nothing granted (a policy without default scopes) is the administrator's
+// to fix; a requested scope outside upstream_scope is the client's.
+func TestEmptyIntersectionActor(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	b, _ := New("kc", Config{TokenEndpoint: "https://kc/t", ClientID: "gw", ClientAuth: AuthNone}, "https://wag.example.com", ks, false)
+	r := personReq(map[string]string{"upstream_scope": "profile"})
+	r.Scopes = []string{"read"}
+	if e := backend.ToOAuth(func() error { _, err := b.Issue(context.Background(), r); return err }()); e.Code != wag.CodeInvalidScope || e.Actor != wag.ActorClient {
+		t.Fatalf("%+v", e)
+	}
+	r.Scopes = nil
+	if e := backend.ToOAuth(func() error { _, err := b.Issue(context.Background(), r); return err }()); e.Code != wag.CodeInvalidScope || e.Actor != wag.ActorAdministrator {
+		t.Fatalf("%+v", e)
+	}
+}
+
+func TestDefaultsOverlap(t *testing.T) {
+	p := map[string]string{"upstream_scope": "a b"}
+	if DefaultsOverlap(p, []string{"c", "b"}) != nil || DefaultsOverlap(p, nil) != nil || DefaultsOverlap(nil, []string{"c"}) != nil {
+		t.Fatal("overlap refused")
+	}
+	if DefaultsOverlap(p, []string{"c"}) == nil {
+		t.Fatal("disjoint defaults accepted")
+	}
+}

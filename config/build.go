@@ -371,6 +371,9 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		// An agents' policy may only narrow the backend's own scope.
 		if ub, ok := backends[r.Backend].(*upstream.Backend); ok {
 			err := upstream.ScopeWithin(r.Params, r.Scopes.Allowed, "the policy's scopes.allowed")
+			if err == nil {
+				err = upstream.DefaultsOverlap(r.Params, r.Scopes.Default)
+			}
 			if cs := ub.ConfigScope(); err == nil && cs != nil && !r.IsPerson() {
 				err = upstream.ScopeWithin(r.Params, cs, "the backend's scope")
 			}

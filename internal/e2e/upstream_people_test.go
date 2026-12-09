@@ -26,6 +26,9 @@ type fakeKeycloak struct {
 	linked map[string]string // assertion sub -> local user
 	seen   []map[string]any
 	scopes []string
+	// addScope, if set, is added to the response's scope, as Keycloak adds
+	// the client's default client scopes.
+	addScope string
 }
 
 func (k *fakeKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,12 +51,16 @@ func (k *fakeKeycloak) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "kc-token-for-" + user, "token_type": "Bearer", "expires_in": 300})
+	resp := map[string]any{"access_token": "kc-token-for-" + user, "token_type": "Bearer", "expires_in": 300}
+	if k.addScope != "" {
+		resp["scope"] = r.PostForm.Get("scope") + " " + k.addScope
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 const kcAPI = "https://kc-api.example.com"
 
-func setupUpstreamPeople(t *testing.T) (*idjagEnv, *fakeKeycloak) {
+func setupUpstreamPeople(t *testing.T, backendExtra ...string) (*idjagEnv, *fakeKeycloak) {
 	t.Helper()
 	kc := &fakeKeycloak{linked: map[string]string{"person@corp:alice": "alice"}}
 	srv := httptest.NewServer(kc)
@@ -84,7 +91,7 @@ func setupUpstreamPeople(t *testing.T) (*idjagEnv, *fakeKeycloak) {
       scope: agents-default
       assertion:
         audience: https://kc.example.com/realms/r
-`)
+`+strings.Join(backendExtra, ""))
 	return e, kc
 }
 
@@ -193,4 +200,21 @@ func tryBuild(t *testing.T, extra string) error {
 		rt.Close()
 	}
 	return err
+}
+
+// The upstream adds a default scope (as Keycloak does): refused unless the
+// backend lists it in extra_scopes_allowed, then reported as returned.
+func TestUpstreamPersonExtraScope(t *testing.T) {
+	e, kc := setupUpstreamPeople(t)
+	kc.addScope = "profile"
+	status, body, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, map[string]any{"resource": kcAPI})))
+	if status != 500 || body["error"] != "server_error" {
+		t.Fatalf("extra scope without the option: %d %v", status, body)
+	}
+	e, kc = setupUpstreamPeople(t, "      extra_scopes_allowed: [profile]\n")
+	kc.addScope = "profile"
+	status, body, _ = e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, map[string]any{"resource": kcAPI})))
+	if status != 200 || body["scope"] != "docs:read profile" || kc.scopes[0] != "docs:read" {
+		t.Fatalf("with extra_scopes_allowed: %d %v (sent %v)", status, body, kc.scopes)
+	}
 }

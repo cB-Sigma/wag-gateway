@@ -20,6 +20,7 @@ backends:
         lifetime: 60s
       send_resource: false
       # audience: my-api            # Keycloak's audience parameter
+      # extra_scopes_allowed: [profile, email]   # scopes the upstream may add (see below)
 ```
 
 Re-signed assertion: `iss` = gateway issuer, `sub` = `<registration>:<agent sub>`, `aud` as configured, 60 s
@@ -32,10 +33,12 @@ The scope sent upstream is the backend's `scope`, or else the scopes the policy 
 
 | Param | Meaning |
 | --- | --- |
-| `upstream_scope` | space-separated ceiling: the granted scopes within it are sent upstream (instead of `scope` or all granted scopes), and the request is refused with `invalid_scope` if none are. Must be within the policy's `scopes.allowed` and, for agents' policies, within the backend's `scope` when that is set. Required for people. |
+| `upstream_scope` | space-separated ceiling: the granted scopes within it are sent upstream (instead of `scope` or all granted scopes), and the request is refused with `invalid_scope` if none are. Must be within the policy's `scopes.allowed`, share a scope with its `scopes.default` (when set) and, for agents' policies, be within the backend's `scope` when that is set. Required for people. |
 
-With `upstream_scope`, the token response reports exactly the scope sent upstream, or the upstream's own `scope` if it
-returns one; an upstream token with a scope that wasn't requested is refused.
+With `upstream_scope`, the token response reports the scope the upstream returned, or exactly the scope sent upstream
+if it returns none. An upstream token with a scope that was neither requested nor listed in the backend's
+`extra_scopes_allowed` is refused (`server_error`). Keycloak adds scopes on its own; see
+[Default client scopes](#default-client-scopes).
 
 !!! note "Changed with people support"
     Earlier versions ignored `params` on this backend. Now an unknown key (a typo such as `upstream_scopes`) fails the
@@ -150,6 +153,17 @@ only by the people policies. Then add client policies, each with a client condit
 - `downscope-assertion-grant-enforcer`, which refuses a requested scope that isn't in the assertion's `scope`.
 
 Turn on the identity provider's "Limit access token expiration" if tokens should not outlive the assertion.
+
+#### Default client scopes
+
+Keycloak adds the client's **default** client scopes that have "Include in token scope" on (for example `profile` and
+`email`) to every token's scope, whatever was requested. With `upstream_scope`, the gateway then sees scopes it didn't
+request and refuses the token. Either:
+
+- **(recommended)** make those client scopes **optional** on the gateway's Keycloak client (Client scopes tab), so
+  Keycloak adds them only when requested; or
+- list them in the backend's `extra_scopes_allowed`. Every token from this backend, for people too, then carries them,
+  and the gateway reports them in the token response.
 
 ### Ory Hydra
 

@@ -47,7 +47,11 @@ Keycloak 26.6 has this built in. Nothing is enabled with feature flags.
   `client_secret_basic` (a random secret that `../common/setup.sh` writes to `../common/desk-agent-secret`; not committed). The identity provider is a mock:
   `wag mint-idjag` signs its ID-JAGs, with keys from `../common/setup.sh`.
 - The client's default scopes are `basic` and `profile`. The policy allows `profile`, so the gateway doesn't warn
-  about scopes it didn't grant.
+  about scopes it didn't grant. Keycloak adds default client scopes (those with "Include in token scope" on, such as
+  `profile` or `email`) to every token. A policy with `upstream_scope` refuses a token with a scope it didn't request,
+  so in your own realm either make such scopes optional on the gateway's client (recommended), or list them in the
+  backend's `extra_scopes_allowed`, knowing every token, for people too, will carry them. Here the people policy
+  requests `profile` itself, so neither is needed.
 
 `client_credentials` (one shared identity for every agent) also works: set `grant: client_credentials` and enable
 service accounts on the client. See [docs/backends/upstream.md](../../docs/backends/upstream.md).

@@ -98,6 +98,12 @@ type Config struct {
 	// Default false: configure the upstream client's token lifespan to at
 	// most the policy's token_ttl, or such tokens are refused.
 	AcceptDownstreamLifetime bool `yaml:"accept_downstream_lifetime"`
+	// ExtraScopesAllowed are scopes the upstream may add to a request
+	// capped by upstream_scope (Keycloak adds the client's default client
+	// scopes, such as profile and email, to every token). Any other scope
+	// not requested is refused. The token reports what the upstream
+	// returned.
+	ExtraScopesAllowed []string `yaml:"extra_scopes_allowed"`
 }
 
 // Assertion configures re-signed assertions.
@@ -180,6 +186,11 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset, insecureH
 	if a.Typ == "" {
 		a.Typ = "JWT"
 	}
+	for _, sc := range cfg.ExtraScopesAllowed {
+		if v, err := wag.ParseScope(sc); err != nil || len(v) != 1 {
+			return nil, fmt.Errorf("upstream: extra_scopes_allowed: %q is not one scope", sc)
+		}
+	}
 	return b, nil
 }
 
@@ -232,6 +243,22 @@ func ScopeWithin(params map[string]string, list []string, what string) error {
 	return nil
 }
 
+// DefaultsOverlap reports an error when a policy's non-empty default
+// scopes share nothing with its upstream_scope: every request without a
+// scope parameter would then be refused.
+func DefaultsOverlap(params map[string]string, defaults []string) error {
+	ceiling := wag.SplitScope(params[ParamScope])
+	if len(ceiling) == 0 || len(defaults) == 0 {
+		return nil
+	}
+	for _, d := range defaults {
+		if slices.Contains(ceiling, d) {
+			return nil
+		}
+	}
+	return fmt.Errorf("upstream: params.%s shares no scope with the policy's scopes.default", ParamScope)
+}
+
 // scopeToSend returns the scopes to request upstream and whether they are
 // capped by upstream_scope (the token then reports exactly these, unless
 // the upstream returns a subset).
@@ -246,7 +273,14 @@ func (b *Backend) scopeToSend(req *backend.Request) ([]string, bool, error) {
 			}
 		}
 		if len(sent) == 0 {
-			return nil, true, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: wag.ActorClient,
+			// Configuration makes the policy's default scopes overlap
+			// upstream_scope, so this is the client's request, unless
+			// nothing was granted at all (a policy with no default scope).
+			actor := wag.ActorClient
+			if len(req.Scopes) == 0 {
+				actor = wag.ActorAdministrator
+			}
+			return nil, true, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: actor,
 				Description: "none of the granted scopes may be requested from the downstream identity system",
 				Err:         fmt.Errorf("upstream: policy %q: granted %v, upstream_scope %v", req.Policy, req.Scopes, ceiling)}
 		}
@@ -373,13 +407,15 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		t.Scopes = strings.Fields(out.Scope)
 	}
 	if capped {
-		// Report exactly what was requested, and never a token with more.
+		// Report what the upstream returned (or, when it says nothing,
+		// exactly what was sent), and never a token with a scope that was
+		// neither requested nor configured as an accepted extra.
 		if t.Scopes == nil {
 			t.Scopes = sent
 		}
 		for _, sc := range t.Scopes {
-			if !slices.Contains(sent, sc) {
-				return nil, fmt.Errorf("upstream: %s returned scope %q, which was not requested", hreq.URL.Host, sc)
+			if !slices.Contains(sent, sc) && !slices.Contains(b.cfg.ExtraScopesAllowed, sc) {
+				return nil, fmt.Errorf("upstream: %s returned scope %q, which was neither requested nor in extra_scopes_allowed", hreq.URL.Host, sc)
 			}
 		}
 	}
