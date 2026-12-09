@@ -2,15 +2,18 @@ package e2e
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cB-Sigma/wag-gateway/config"
 	"github.com/cB-Sigma/wag-gateway/mockissuer"
@@ -78,6 +81,12 @@ users:
 
 func setupIDJAG(t *testing.T, extra string, tail ...string) *idjagEnv {
 	t.Helper()
+	return setupIDJAGYAML(t, idjagYAML(extra)+strings.Join(tail, ""))
+}
+
+// setupIDJAGYAML is setupIDJAG with the whole appended YAML given.
+func setupIDJAGYAML(t *testing.T, yml string) *idjagEnv {
+	t.Helper()
 	idp, err := mockissuer.New(idpIss, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +104,7 @@ func setupIDJAG(t *testing.T, extra string, tail ...string) *idjagEnv {
 	t.Setenv("IDP_JWKS", filepath.Join(dir, "idp.jwks"))
 	t.Setenv("CLIENT_JWKS", filepath.Join(dir, "client.jwks"))
 	t.Setenv("CLIENT_SECRET", filepath.Join(dir, "secret"))
-	return &idjagEnv{env: setup(t, idjagYAML(extra)+strings.Join(tail, "")), idp: idp, client: cl}
+	return &idjagEnv{env: setup(t, yml), idp: idp, client: cl}
 }
 
 func (e *idjagEnv) idjag(sub, client string, overrides map[string]any) string {
@@ -360,30 +369,36 @@ func TestIDJAGConfigErrors(t *testing.T) {
 	base := "issuer: " + gwIssuer + "\ninsecure_dev: true\nsigning:\n  generate: true\nissuers:\n  - name: acme\n    issuer: " + wipIss +
 		"\n    keys:\n      jwks_file: ${WIP_JWKS}\npolicies:\n  - name: triage\n    issuer: acme\n    match:\n      workspace: [w]\n    resources: [" + mcp + "]\n"
 	for name, tc := range map[string]struct{ yml, want string }{
-		"unknown user in policy":                     {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice, carol]", 1), `user "carol" is not in users`},
-		"identity provider named like an issuer":     {strings.Replace(idjagYAML(""), "name: corp", "name: acme", 1), "unique across issuers"},
-		"short secret":                               {strings.Replace(idjagYAML(""), "${CLIENT_SECRET}", filepath.Join(dir, "short"), 1), "at least 32"},
-		"agent matcher in a person policy":           {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice]\n      workspace: [w]", 1), "not agent matchers"},
-		"original-subject jwt backend":               {idjagYAML("") + "backends:\n  - name: default\n    type: jwt\n    config:\n      subject: original\n", "cannot tell users from agents"},
-		"email link without trust_email":             {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: false", 1), "does not set trust_email"},
-		"no clients":                                 {"\nidentity_providers:\n  - name: corp\n    issuer: " + idpIss + "\n    keys:\n      jwks_file: ${IDP_JWKS}\n", "need clients"},
-		"same issuer as a WAG issuer":                {strings.Replace(idjagYAML(""), "issuer: "+idpIss, "issuer: "+wipIss, 1), "either a workload identity provider or"},
-		"client id reserved for agents":              {strings.Replace(idjagYAML(""), "client_id: "+secretID, "client_id: wag:acme", 1), "reserved"},
-		"client id is an issuer":                     {strings.Replace(idjagYAML(""), "client_id: "+keyClient, "client_id: "+idpIss, 1), "is the issuer of"},
-		"null clients on a provider":                 {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    clients:", 1), "is empty"},
-		"policy scope outside provider":              {strings.Replace(idjagYAML(""), "allowed: [docs:read]\n      default: [docs:read]\n      mode: subset", "allowed: [docs:read, docs:admin]\n      default: [docs:read]\n      mode: subset", 1), "not in identity provider"},
-		"client assertion lifetime cap":              {idjagYAML("") + "id_jag:\n  max_client_assertion_lifetime: 24h\n", "at most"},
-		"vault policy for people without vault_role": {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: vault\n", 1) + "backends:\n  - name: default\n    type: jwt\n  - name: vault\n    type: vault\n    config:\n      address: https://vault.example.com:8200\n      mode: token\n      auth:\n        method: jwt\n        mount: jwt\n        role: wag-agents\n        audience: vault\n", "must set params.vault_role"},
-		"person policy without users":                {strings.Replace(idjagYAML(""), "users: [alice, bob]", "all_users: false", 1), "list users"},
-		"ID-JAG lifetime cap":                        {idjagYAML("") + "id_jag:\n  max_assertion_lifetime: 8760h\n", "max_assertion_lifetime must be between"},
-		"provider lifetime cap":                      {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    max_assertion_lifetime: 720h", 1), "max_assertion_lifetime must be between"},
-		"cimd without allowed_hosts":                 {idjagYAML("") + "cimd:\n  enabled: true\n", "allowed_hosts is required"},
-		"http identity provider off loopback":        {strings.Replace(idjagYAML(""), "issuer: "+idpIss, "issuer: http://idp.example.com", 1), "issuer_invalid"},
-		"http jwks_uri off loopback":                 {strings.Replace(idjagYAML(""), "jwks_file: ${IDP_JWKS}", "jwks_uri: http://idp.example.net/jwks", 1), "scheme must be https"},
-		"cimd bad denied client":                     {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [agents.example.com]\n  denied_clients: [\"agents.example.com/x\"]\n", "denied_clients"},
-		"cimd wildcard TLD":                          {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [\"*.com\"]\n", "two labels"},
-		"cimd settings while disabled":               {idjagYAML("") + "cimd:\n  allowed_hosts: [agents.example.com]\n", "cimd.enabled is false"},
-		"registered client inside cimd hosts":        {strings.ReplaceAll(idjagYAML(""), keyClient, keyClient+"/app.json") + "cimd:\n  enabled: true\n  allowed_hosts: [client.example.com]\n", "may not be a client_id URL"},
+		"unknown user in policy":                                 {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice, carol]", 1), `user "carol" is not in users`},
+		"identity provider named like an issuer":                 {strings.Replace(idjagYAML(""), "name: corp", "name: acme", 1), "unique across issuers"},
+		"short secret":                                           {strings.Replace(idjagYAML(""), "${CLIENT_SECRET}", filepath.Join(dir, "short"), 1), "at least 32"},
+		"agent matcher in a person policy":                       {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice]\n      workspace: [w]", 1), "not agent matchers"},
+		"original-subject jwt backend":                           {idjagYAML("") + "backends:\n  - name: default\n    type: jwt\n    config:\n      subject: original\n", "cannot tell users from agents"},
+		"email link without trust_email":                         {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: false", 1), "does not set trust_email"},
+		"no clients":                                             {"\nidentity_providers:\n  - name: corp\n    issuer: " + idpIss + "\n    keys:\n      jwks_file: ${IDP_JWKS}\n", "need clients"},
+		"same issuer as a WAG issuer":                            {strings.Replace(idjagYAML(""), "issuer: "+idpIss, "issuer: "+wipIss, 1), "either a workload identity provider or"},
+		"client id reserved for agents":                          {strings.Replace(idjagYAML(""), "client_id: "+secretID, "client_id: wag:acme", 1), "reserved"},
+		"client id is an issuer":                                 {strings.Replace(idjagYAML(""), "client_id: "+keyClient, "client_id: "+idpIss, 1), "is the issuer of"},
+		"null clients on a provider":                             {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    clients:", 1), "is empty"},
+		"policy scope outside provider":                          {strings.Replace(idjagYAML(""), "allowed: [docs:read]\n      default: [docs:read]\n      mode: subset", "allowed: [docs:read, docs:admin]\n      default: [docs:read]\n      mode: subset", 1), "not in identity provider"},
+		"client assertion lifetime cap":                          {idjagYAML("") + "id_jag:\n  max_client_assertion_lifetime: 24h\n", "at most"},
+		"vault policy for people without vault_role":             {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: vault\n", 1) + "backends:\n  - name: default\n    type: jwt\n  - name: vault\n    type: vault\n    config:\n      address: https://vault.example.com:8200\n      mode: token\n      auth:\n        method: jwt\n        mount: jwt\n        role: wag-agents\n        audience: vault\n", "must set params.vault_role"},
+		"gcp policy for people without its service account":      {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: gcp\n", 1) + gcpBackends(false), "must set params.gcp_person_service_account"},
+		"gcp policy for people with the agents' service account": {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: gcp\n    params:\n      gcp_service_account: other@proj-1.iam.gserviceaccount.com\n", 1) + gcpBackends(false), "must set params.gcp_person_service_account"},
+		"gcp federated policy for people without opt-in":         {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: gcp\n", 1) + gcpBackends(true), "must set params.gcp_person_federated_token"},
+		"gcp person service account on an agent policy":          {idjagYAML("  - name: agents-gcp\n    issuer: acme\n    match:\n      workspace: [w]\n    resources: [https://gcp.example.com]\n    backend: gcp\n    params:\n      gcp_person_service_account: alice@proj-1.iam.gserviceaccount.com\n") + gcpBackends(false), "params.gcp_person_service_account is for policies for people"},
+		"gcp people federated and impersonating in one pool": {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: gcp\n    params:\n      gcp_person_federated_token: \"true\"\n", 1) + gcpBackends(true) +
+			"  - name: gcp-imp\n    type: gcp\n    config:\n      workload_identity_provider: projects/1/locations/global/workloadIdentityPools/people/providers/other\n      service_account: agents@proj-1.iam.gserviceaccount.com\n", "both return federated tokens and impersonate"},
+		"person policy without users":         {strings.Replace(idjagYAML(""), "users: [alice, bob]", "all_users: false", 1), "list users"},
+		"ID-JAG lifetime cap":                 {idjagYAML("") + "id_jag:\n  max_assertion_lifetime: 8760h\n", "max_assertion_lifetime must be between"},
+		"provider lifetime cap":               {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    max_assertion_lifetime: 720h", 1), "max_assertion_lifetime must be between"},
+		"cimd without allowed_hosts":          {idjagYAML("") + "cimd:\n  enabled: true\n", "allowed_hosts is required"},
+		"http identity provider off loopback": {strings.Replace(idjagYAML(""), "issuer: "+idpIss, "issuer: http://idp.example.com", 1), "issuer_invalid"},
+		"http jwks_uri off loopback":          {strings.Replace(idjagYAML(""), "jwks_file: ${IDP_JWKS}", "jwks_uri: http://idp.example.net/jwks", 1), "scheme must be https"},
+		"cimd bad denied client":              {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [agents.example.com]\n  denied_clients: [\"agents.example.com/x\"]\n", "denied_clients"},
+		"cimd wildcard TLD":                   {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [\"*.com\"]\n", "two labels"},
+		"cimd settings while disabled":        {idjagYAML("") + "cimd:\n  allowed_hosts: [agents.example.com]\n", "cimd.enabled is false"},
+		"registered client inside cimd hosts": {strings.ReplaceAll(idjagYAML(""), keyClient, keyClient+"/app.json") + "cimd:\n  enabled: true\n  allowed_hosts: [client.example.com]\n", "may not be a client_id URL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := config.Parse([]byte(base + tc.yml))
@@ -411,5 +426,59 @@ func TestIDJAGGatewayBounds(t *testing.T) {
 		if !filtered && (status != 400 || body["error"] != "invalid_grant") {
 			t.Errorf("%s: %d %v", name, status, body)
 		}
+	}
+}
+
+// gcpBackends is a backends section with a default jwt backend and a gcp
+// backend in pool "people" (federated: returning federated tokens).
+func gcpBackends(federated bool) string {
+	mode := "      service_account: agents@proj-1.iam.gserviceaccount.com\n"
+	if federated {
+		mode = "      return_federated_token: true\n"
+	}
+	return "backends:\n  - name: default\n    type: jwt\n  - name: gcp\n    type: gcp\n    config:\n" +
+		"      workload_identity_provider: projects/1/locations/global/workloadIdentityPools/people/providers/wag-gateway\n" + mode
+}
+
+// TestIDJAGGCP issues a person's Google Cloud token through fakes of STS and
+// IAM Credentials: the subject token names the person and the client, and
+// the person's own service account is impersonated.
+func TestIDJAGGCP(t *testing.T) {
+	var subjectToken, iamPath string
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/token" {
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			subjectToken = body["subjectToken"]
+			_, _ = w.Write([]byte(`{"access_token":"federated","token_type":"Bearer","expires_in":3600}`))
+			return
+		}
+		iamPath = r.URL.Path
+		_ = json.NewEncoder(w).Encode(map[string]any{"accessToken": "sa-token", "expireTime": time.Now().Add(5 * time.Minute).UTC().Format(time.RFC3339)})
+	}))
+	defer google.Close()
+	const aliceSA = "alice-docs@proj-1.iam.gserviceaccount.com"
+	yml := strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: gcp\n    token_ttl: 5m\n    params:\n      gcp_person_service_account: "+aliceSA+"\n", 1) +
+		gcpBackends(false) + "      sts_endpoint: " + google.URL + "/v1/token\n      iam_credentials_endpoint: " + google.URL + "\n"
+	e := setupIDJAGYAML(t, yml)
+	status, body, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, map[string]any{"scope": "docs:read", "resource": docs})))
+	if status != 200 || body["access_token"] != "sa-token" || body["gcp_service_account"] != aliceSA {
+		t.Fatalf("status %d %v", status, body)
+	}
+	if !strings.HasSuffix(iamPath, "/serviceAccounts/"+aliceSA+":generateAccessToken") {
+		t.Fatalf("impersonated %q", iamPath)
+	}
+	parts := strings.Split(subjectToken, ".")
+	if len(parts) != 3 {
+		t.Fatalf("subject token %q", subjectToken)
+	}
+	raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var c map[string]any
+	_ = json.Unmarshal(raw, &c)
+	act, _ := c["act"].(map[string]any)
+	if c["sub"] != "person@corp:alice" || c["subject_type"] != "person" || c["client_id"] != secretID || act["sub"] != secretID ||
+		c["idjag_user"] != "alice" || c["idjag_policy"] != "people-docs" || c["iss"] != gwIssuer {
+		t.Fatalf("subject token claims %v", c)
 	}
 }

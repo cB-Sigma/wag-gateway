@@ -356,6 +356,15 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.Backend) error {
 	for _, r := range e.Rules() {
 		if !r.IsPerson() {
+			// Params only for people (e.g. a person's service account)
+			// must not end up on a policy for agents.
+			if po, ok := backends[r.Backend].(interface{ PeopleOnlyParams() []string }); ok {
+				for _, k := range po.PeopleOnlyParams() {
+					if _, set := r.Params[k]; set {
+						return fmt.Errorf("config: policy %q: params.%s is for policies for people (identity_provider) only", r.Name, k)
+					}
+				}
+			}
 			continue
 		}
 		for _, c := range r.Match.Clients {

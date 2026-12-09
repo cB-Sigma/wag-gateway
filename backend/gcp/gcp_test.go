@@ -340,3 +340,255 @@ func TestEdDSAKeyRefused(t *testing.T) {
 		t.Fatal("Google Cloud does not accept EdDSA; the backend must refuse the configuration")
 	}
 }
+
+const personSA = "alice-docs@proj-1.iam.gserviceaccount.com"
+
+func personReq() *backend.Request {
+	return &backend.Request{Person: &backend.Person{User: "alice", IdentityProvider: "corp", Issuer: "https://idp.example.com",
+		Subject: "00u-alice", ClientID: "desk-agent", EmailLink: "el-1"},
+		Policy: "people-docs", Resource: "https://gcp.example", TTL: 10 * time.Minute,
+		Params: map[string]string{"gcp_person_service_account": personSA}}
+}
+
+func TestPersonImpersonation(t *testing.T) {
+	g := &google{}
+	b := setup(t, Config{ServiceAccount: sa}, g)
+	if !backend.SupportsPeople(b) || b.PeopleParam() != "gcp_person_service_account" {
+		t.Fatal("an impersonating backend supports people through gcp_person_service_account")
+	}
+	tok, err := b.Issue(context.Background(), personReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := verify(t, g.ks, g.stsBodies[0]["subjectToken"])
+	act, _ := c["act"].(map[string]any)
+	if c["sub"] != "person@corp:alice" || c["subject_type"] != "person" || c["client_id"] != "desk-agent" || act["sub"] != "desk-agent" ||
+		c["idjag_user"] != "alice" || c["idjag_identity_provider"] != "corp" || c["idjag_sub"] != "00u-alice" ||
+		c["idjag_iss"] != "https://idp.example.com" || c["idjag_policy"] != "people-docs" || c["idjag_resource"] != "https://gcp.example" ||
+		c["idjag_email_link"] != "el-1" || c["aud"] != "https://iam.googleapis.com/"+provider {
+		t.Fatalf("person claims %v", c)
+	}
+	for k := range c {
+		if strings.HasPrefix(k, "wag_") && k != "wag_subject_hash" {
+			t.Fatalf("a person's JWT carries agent claim %s", k)
+		}
+	}
+	if _, ok := c["idjag_tenant"]; ok {
+		t.Fatal("empty tenant must be omitted")
+	}
+	if life := c["exp"].(float64) - c["iat"].(float64); life > 300 {
+		t.Fatalf("exchange JWT lives %vs", life)
+	}
+	// The person's own service account, never the agents' default.
+	if !strings.HasSuffix(g.iamPaths[0], "/serviceAccounts/"+personSA+":generateAccessToken") || g.iamBodies[0]["lifetime"] != "600s" ||
+		tok.Extra["gcp_service_account"] != personSA || tok.ExpiresIn > 10*time.Minute {
+		t.Fatalf("iam %v %v token %+v", g.iamPaths, g.iamBodies, tok)
+	}
+}
+
+func TestAgentClaimsUnchanged(t *testing.T) {
+	g := &google{}
+	b := setup(t, Config{ServiceAccount: sa}, g)
+	if _, err := b.Issue(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	c := verify(t, g.ks, g.stsBodies[0]["subjectToken"])
+	if c["sub"] != "acme:wimse://wip/agent/agent_011" || c["subject_type"] != "agent" || c["wag_registration"] != "acme" ||
+		c["client_id"] != nil || c["act"] != nil || c["idjag_user"] != nil {
+		t.Fatalf("agent claims %v", c)
+	}
+	if !strings.HasSuffix(g.iamPaths[0], "/serviceAccounts/"+sa+":generateAccessToken") {
+		t.Fatal(g.iamPaths)
+	}
+}
+
+func TestPersonNeverGetsAgentDefault(t *testing.T) {
+	g := &google{}
+	b := setup(t, Config{ServiceAccount: sa}, g)
+	for name, params := range map[string]map[string]string{
+		"no params":                                    {},
+		"only the agents' param":                       {"gcp_service_account": sa},
+		"both service account params":                  {"gcp_service_account": sa, "gcp_person_service_account": personSA},
+		"federated opt-in on an impersonating backend": {"gcp_person_federated_token": "true"},
+		"invalid person service account":               {"gcp_person_service_account": "me@gmail.com"},
+	} {
+		r := personReq()
+		r.Params = params
+		if _, err := b.Issue(context.Background(), r); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Params for people on an agent's request are refused, not ignored.
+	r := req()
+	r.Params = map[string]string{"gcp_person_service_account": personSA}
+	if _, err := b.Issue(context.Background(), r); err == nil {
+		t.Error("a person's service account on an agent policy accepted")
+	}
+	// A request names exactly one agent or person.
+	both := personReq()
+	both.Grant, both.Agent, both.Registration = req().Grant, req().Agent, "acme"
+	if _, err := b.Issue(context.Background(), both); err == nil {
+		t.Error("a request naming an agent and a person accepted")
+	}
+	if _, err := b.Issue(context.Background(), &backend.Request{TTL: time.Minute, Params: map[string]string{}}); err == nil {
+		t.Error("a request naming nobody accepted")
+	}
+	noClient := personReq()
+	noClient.Person.ClientID = ""
+	if _, err := b.Issue(context.Background(), noClient); err == nil {
+		t.Error("a person request without a client accepted")
+	}
+	if len(g.stsBodies) != 0 || len(g.iamPaths) != 0 {
+		t.Fatal("refused requests must not reach Google")
+	}
+	// A policy for people works without any default service account.
+	plain := setup(t, Config{}, &google{})
+	if err := plain.CheckPolicy("p", time.Hour, map[string]string{"gcp_person_service_account": personSA}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.Issue(context.Background(), personReq()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPersonFederatedToken(t *testing.T) {
+	g := &google{stsLife: 600}
+	b := setup(t, Config{ReturnFederatedToken: true}, g)
+	if b.PeopleParam() != "gcp_person_federated_token" {
+		t.Fatal(b.PeopleParam())
+	}
+	r := personReq()
+	r.Params = map[string]string{"gcp_person_federated_token": "true"}
+	tok, err := b.Issue(context.Background(), r)
+	if err != nil || tok.AccessToken != "federated-token" || tok.ExpiresIn != 10*time.Minute || len(g.iamPaths) != 0 {
+		t.Fatalf("%+v %v", tok, err)
+	}
+	if c := verify(t, g.ks, g.stsBodies[0]["subjectToken"]); c["sub"] != "person@corp:alice" || c["exp"].(float64)-c["iat"].(float64) != 600 {
+		t.Fatalf("claims %v", c)
+	}
+	for name, params := range map[string]map[string]string{
+		"no opt-in":                    {},
+		"opt-in not true":              {"gcp_person_federated_token": "yes"},
+		"service account on federated": {"gcp_person_service_account": personSA},
+	} {
+		r := personReq()
+		r.Params = params
+		if _, err := b.Issue(context.Background(), r); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Lifetime caps as for agents.
+	if err := b.CheckPolicy("p", 2*time.Hour, map[string]string{"gcp_person_federated_token": "true"}); err == nil {
+		t.Fatal("a person's federated token beyond 1h accepted")
+	}
+	g2 := &google{stsLife: 3600}
+	b2 := setup(t, Config{ReturnFederatedToken: true}, g2)
+	if _, err := b2.Issue(context.Background(), r); err == nil {
+		t.Fatal("a federated token outliving the policy must be refused")
+	}
+}
+
+func TestPersonLifetimeCaps(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	plain, _ := New("gcp", Config{WorkloadIdentityProvider: provider}, "https://wag.example.com", ks)
+	p := map[string]string{"gcp_person_service_account": personSA}
+	if err := plain.CheckPolicy("p", 2*time.Hour, p); err == nil {
+		t.Fatal("over 1h needs allow_lifetime_extension")
+	}
+	ext, _ := New("gcp", Config{WorkloadIdentityProvider: provider, AllowLifetimeExtension: true}, "https://wag.example.com", ks)
+	if err := ext.CheckPolicy("p", 2*time.Hour, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.CheckPolicy("p", 13*time.Hour, p); err == nil {
+		t.Fatal("accepted 13h")
+	}
+	g := &google{iamExpires: 2 * time.Hour}
+	b := setup(t, Config{}, g)
+	if _, err := b.Issue(context.Background(), personReq()); err == nil {
+		t.Fatal("a token outliving the requested lifetime must be refused")
+	}
+}
+
+func TestPersonSubjectLength(t *testing.T) {
+	long := personReq()
+	long.Person.IdentityProvider = strings.Repeat("i", 64)
+	long.Person.User = strings.Repeat("u", 60)
+	if n := len(PersonSubject(long.Person)); n <= 127 {
+		t.Fatalf("test subject is %d bytes", n)
+	}
+	g := &google{}
+	b := setup(t, Config{}, g)
+	if _, err := b.Issue(context.Background(), long); err == nil || !strings.Contains(err.Error(), "google_subject_claim") || len(g.stsBodies) != 0 {
+		t.Fatalf("a person subject beyond 127 bytes must be refused before calling Google: %v", err)
+	}
+	// Exactly 127 bytes is fine.
+	edge := personReq()
+	edge.Person.User = strings.Repeat("u", 127-len("person@corp:"))
+	if _, err := b.Issue(context.Background(), edge); err != nil {
+		t.Fatal(err)
+	}
+	gh := &google{}
+	bh := setup(t, Config{GoogleSubjectClaim: "wag_subject_hash"}, gh)
+	if _, err := bh.Issue(context.Background(), long); err != nil {
+		t.Fatal(err)
+	}
+	c := verify(t, gh.ks, gh.stsBodies[0]["subjectToken"])
+	h, _ := c["wag_subject_hash"].(string)
+	if len(h) != 32 || c["sub"] != PersonSubject(long.Person) {
+		t.Fatalf("claims %v", c)
+	}
+}
+
+func TestPersonSubjectsDoNotCollide(t *testing.T) {
+	// An agent subject is "<registration>:<sub>"; registrations cannot
+	// contain '@', so no agent subject starts with "person@".
+	a := req()
+	a.Registration, a.Agent.Subject = "person", "corp:alice"
+	if backend.AgentSubject(a) == PersonSubject(personReq().Person) {
+		t.Fatal("collision")
+	}
+	if PersonSubject(&backend.Person{IdentityProvider: "a.b", User: "c"}) == PersonSubject(&backend.Person{IdentityProvider: "a", User: "b.c"}) {
+		t.Fatal("people collide")
+	}
+}
+
+func TestPersonRefusals(t *testing.T) {
+	g := &google{stsStatus: 403}
+	b := setup(t, Config{}, g)
+	_, err := b.Issue(context.Background(), personReq())
+	var be *backend.Error
+	if !errors.As(err, &be) || !be.Refused {
+		t.Fatalf("sts refusal (attribute condition): %v", err)
+	}
+	g2 := &google{iamStatus: 403}
+	b2 := setup(t, Config{}, g2)
+	_, err = b2.Issue(context.Background(), personReq())
+	if !errors.As(err, &be) || !be.Refused || strings.Contains(err.Error(), "federated-token") {
+		t.Fatalf("iam refusal: %v", err)
+	}
+}
+
+func TestPersonParamValidation(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	imp, _ := New("gcp", Config{WorkloadIdentityProvider: provider, ServiceAccount: sa}, "https://wag.example.com", ks)
+	fed, _ := New("gcp", Config{WorkloadIdentityProvider: provider, ReturnFederatedToken: true}, "https://wag.example.com", ks)
+	for _, tc := range []struct {
+		b  *Backend
+		p  map[string]string
+		ok bool
+	}{
+		{imp, map[string]string{"gcp_person_service_account": personSA}, true},
+		{imp, map[string]string{"gcp_person_service_account": personSA, "gcp_scopes": "https://www.googleapis.com/auth/devstorage.read_only"}, true},
+		{imp, map[string]string{"gcp_person_service_account": personSA, "gcp_service_account": sa}, false},
+		{imp, map[string]string{"gcp_person_service_account": "x"}, false},
+		{imp, map[string]string{"gcp_person_federated_token": "true"}, false},
+		{fed, map[string]string{"gcp_person_federated_token": "true"}, true},
+		{fed, map[string]string{"gcp_person_federated_token": "false"}, false},
+		{fed, map[string]string{"gcp_person_service_account": personSA}, false},
+		{fed, map[string]string{"gcp_person_federated_token": "true", "gcp_scopes": "https://www.googleapis.com/auth/bigquery.readonly"}, false},
+	} {
+		if err := tc.b.CheckPolicy("p", time.Hour, tc.p); (err == nil) != tc.ok {
+			t.Errorf("%v on federated=%v: %v", tc.p, tc.b.ReturnsFederatedToken(), err)
+		}
+	}
+}
