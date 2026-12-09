@@ -175,7 +175,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		if !validName(ic.Name) || ic.Name == "wag" {
 			return nil, fmt.Errorf("config: issuer name %q: use letters, digits, '.', '_' or '-' (and not wag)", ic.Name)
 		}
-		src, err := keySource(ic, f.InsecureDev)
+		src, err := keySource(ic.Issuer, ic.Keys, f.InsecureDev)
 		if err != nil {
 			return nil, fmt.Errorf("config: issuer %q: %w", ic.Name, err)
 		}
@@ -252,19 +252,26 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	rules := make([]policy.Rule, 0, len(f.Policies))
 	for _, pc := range f.Policies {
 		rules = append(rules, policy.Rule{
-			Name: pc.Name, Registration: pc.Issuer, Resources: pc.Resources, TokenTTL: pc.TokenTTL,
+			Name: pc.Name, Registration: pc.Issuer, IdentityProvider: pc.IdentityProvider, Resources: pc.Resources, TokenTTL: pc.TokenTTL,
 			Backend: pc.Backend, Params: pc.Params,
 			Match: policy.Match{
 				Workspace: pc.Match.Workspace, AgentID: pc.Match.AgentID, Subject: pc.Match.Sub,
 				SubPrefix: pc.Match.SubPrefix, AudTenant: pc.Match.AudTenant, Claims: pc.Match.Claims,
-				AllAgents: pc.Match.AllAgents,
+				AllAgents: pc.Match.AllAgents, Users: pc.Match.Users, Clients: pc.Match.Clients, AllUsers: pc.Match.AllUsers,
 			},
 			Scopes: policy.Scopes{Allowed: pc.Scopes.Allowed, Default: pc.Scopes.Default, Mode: pc.Scopes.Mode},
 		})
 	}
-	engine, err = policy.New(rules, regNames, backendNames, f.MaxTokenTTL)
+	id, err := buildIDJAG(f, cache, regNames, logger)
+	if err != nil {
+		return nil, err
+	}
+	engine, err = policy.NewEngine(rules, policy.Known{Registrations: regNames, IdentityProviders: id.idpNames, Backends: backendNames}, f.MaxTokenTTL)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	if err := id.checkRules(engine, backends); err != nil {
+		return nil, err
 	}
 	// A session policy narrows a role only if no other gateway policy reaches
 	// the same role without it: the agent could simply ask for the other
@@ -369,6 +376,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		DefaultResource: defaultResource, JWKS: ks.JWKS, RateLimit: f.RateLimit.PerSecond, RateBurst: f.RateLimit.Burst,
 		Ready: ready, Logger: logger, Extra: extra, InsecureHTTPIssuer: f.InsecureDev,
 		MaxDownstreamTTL: f.MaxDownstreamTokenTTL,
+		IDJAG:            id.verifier, Clients: id.clients, People: id.people, IDJAGDefaultResource: id.defaultResource,
 	})
 	if err != nil {
 		closeAll()
@@ -377,7 +385,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 
 	// Warm remote key sources so misconfiguration shows at startup. Failures
 	// are logged, not fatal: the issuer may come up later.
-	for _, r := range regs {
+	for _, r := range append(regs, id.keySources...) {
 		if rem, ok := r.Keys.(*keys.Remote); ok {
 			if err := rem.Refresh(ctx); err != nil {
 				logger.Warn("could not fetch issuer keys at startup", "issuer", r.Name, "err", err)
@@ -417,8 +425,7 @@ func knownTypes() string {
 	return strings.Join(t, ", ")
 }
 
-func keySource(ic Issuer, insecure bool) (keys.Source, error) {
-	k := ic.Keys
+func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {
 	n := 0
 	for _, set := range []bool{k.Discovery, k.JWKSURI != "", k.JWKSFile != "", k.JWKS.Kind != 0} {
 		if set {
@@ -447,7 +454,7 @@ func keySource(ic Issuer, insecure bool) (keys.Source, error) {
 		return keys.NewStatic(b)
 	}
 	return keys.NewRemote(keys.RemoteOptions{
-		Issuer: ic.Issuer, Discovery: k.Discovery, JWKSURI: k.JWKSURI,
+		Issuer: issuer, Discovery: k.Discovery, JWKSURI: k.JWKSURI,
 		RefreshInterval: k.RefreshInterval, MinRefetchInterval: k.MinRefetchInterval, MaxStale: k.MaxStale,
 		AllowHTTP: insecure,
 	})

@@ -201,6 +201,18 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 		r := regs[i]
 		r.Algorithms = slices.Clone(r.Algorithms)
 		r.AudTenants = slices.Clone(r.AudTenants)
+		// A list that is present but empty would refuse everyone (or, in a
+		// careless port, allow everyone): the contract makes it an error.
+		emptyList := r.Policy.Clients != nil && len(r.Policy.Clients) == 0 ||
+			r.Policy.Subjects != nil && len(r.Policy.Subjects) == 0 ||
+			r.Policy.Scopes != nil && len(r.Policy.Scopes) == 0 ||
+			r.Policy.SubjectPrefix != nil && *r.Policy.SubjectPrefix == ""
+		for _, vs := range r.Policy.Claims {
+			emptyList = emptyList || len(vs) == 0
+		}
+		if emptyList {
+			return nil, fmt.Errorf("policy_invalid: registration %q: a policy list (or prefix) is present but empty", r.Name)
+		}
 		r.Policy.Clients = slices.Clone(r.Policy.Clients)
 		r.Policy.Subjects = slices.Clone(r.Policy.Subjects)
 		r.Policy.Scopes = slices.Clone(r.Policy.Scopes)
@@ -246,8 +258,8 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 		if r.MaxAssertionLifetime == 0 && opt.MaxAssertionLifetime > 0 {
 			r.MaxAssertionLifetime = opt.MaxAssertionLifetime // an invalid verifier value is reported below
 		}
-		if r.MaxAssertionLifetime < 0 {
-			return nil, fmt.Errorf("policy_invalid: registration %q: max lifetime must be positive", r.Name)
+		if r.MaxAssertionLifetime < 0 || r.MaxAssertionLifetime > maxAssertionLifetimeCap {
+			return nil, fmt.Errorf("policy_invalid: registration %q: max lifetime must be between 0 (the default) and %s", r.Name, maxAssertionLifetimeCap)
 		}
 		for name := range r.Policy.Claims {
 			if name == "email_verified" {
@@ -319,8 +331,8 @@ func checkIDJAGOptions(opt *IDJAGOptions) error {
 	if opt.ClockSkew < 0 || opt.ClockSkew > MaxClockSkew {
 		return fmt.Errorf("verifier_invalid: clock skew must be between 0 and %s", MaxClockSkew)
 	}
-	if opt.MaxAssertionLifetime < 0 {
-		return errors.New("verifier_invalid: max lifetime must be positive")
+	if opt.MaxAssertionLifetime < 0 || opt.MaxAssertionLifetime > maxAssertionLifetimeCap {
+		return fmt.Errorf("verifier_invalid: max lifetime must be between 0 (the default) and %s", maxAssertionLifetimeCap)
 	}
 	if opt.Replay == nil && !opt.MultiUse {
 		return errors.New("verifier_invalid: single use needs a replay cache")

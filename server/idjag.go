@@ -1,0 +1,178 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/cB-Sigma/wag-gateway/backend"
+	"github.com/cB-Sigma/wag-gateway/people"
+	"github.com/cB-Sigma/wag-gateway/wag"
+)
+
+// tokenIDJAG serves an ID-JAG: a client acting for a person. Order: client
+// authentication; the ID-JAG checks (which refuse a missing client before
+// reading the assertion); rate limit; the person's link to a local user;
+// resource; gateway policy; then the grant's jti is spent and the backend
+// issues the token.
+func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Values, log *slog.Logger, start time.Time) {
+	refuse := func(e *wag.Error, basic bool) {
+		if e.Code == wag.CodeInvalidClient && basic {
+			w.Header().Set("WWW-Authenticate", `Basic realm="token"`)
+		}
+		s.refuse(w, log, e, start)
+	}
+	if s.cfg.IDJAG == nil {
+		refuse(&wag.Error{Code: wag.CodeInvalidGrant, Reason: wag.ReasonTypInvalid, Actor: wag.ActorPlatform,
+			Description: "this authorization server does not accept identity assertion grants (ID-JAG)"}, false)
+		return
+	}
+	auth, werr := s.cfg.Clients.Authenticate(r.Context(), r, form)
+	if werr != nil {
+		refuse(werr, auth.basic)
+		return
+	}
+	req := wag.IDJAGRequest{
+		ClientID:   auth.clientID,
+		Resource:   form.Get("resource"),
+		ActorToken: form.Has("actor_token") || form.Has("actor_token_type"),
+		DPoP:       r.Header.Get("DPoP") != "",
+	}
+	if len(wag.SplitScope(form.Get("scope"))) > 0 {
+		sc := form.Get("scope")
+		req.Scope = &sc
+	}
+	// One description for every "this person may not" refusal, so a client
+	// cannot learn whether a person is linked or which policies exist; the
+	// reason stays in the log.
+	denied := func(e *wag.Error) *wag.Error {
+		if e.Code == wag.CodeAccessDenied || e.Code == wag.CodeInvalidTarget && e.Actor == wag.ActorAdministrator {
+			if e.Err != nil {
+				e.Err = fmt.Errorf("%s: %w", e.Description, e.Err)
+			} else {
+				e.Err = errors.New(e.Description)
+			}
+			e.Code, e.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
+			e.Description = "this person may not obtain this token with this client"
+		}
+		return e
+	}
+	res, err := s.cfg.IDJAG.Check(r.Context(), form.Get("assertion"), req)
+	if err != nil {
+		refuse(denied(wag.AsError(err)), auth.basic)
+		return
+	}
+	log = log.With("identity_provider", res.Registration, "client", res.ClientID, "jti_sha256", hashJTI(res.JTI()))
+
+	if !s.allow("idjag:" + res.Registration) {
+		w.Header().Set("Retry-After", "1")
+		refuse(&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal,
+			Description: "too many token requests for this identity provider; retry later"}, false)
+		return
+	}
+
+	// The resource is chosen before the person is looked up, so these
+	// refusals read the same whether or not the person is linked.
+	var resource string
+	switch len(res.Resources) {
+	case 1:
+		resource = res.Resources[0]
+	case 0:
+		resource = s.cfg.IDJAGDefaultResource[res.Registration]
+	default:
+		refuse(&wag.Error{Code: wag.CodeInvalidTarget, Reason: wag.ReasonResourceMissing, Actor: wag.ActorClient,
+			Description: "the grant names several resources; send the resource parameter to choose one"}, false)
+		return
+	}
+	if resource == "" {
+		refuse(&wag.Error{Code: wag.CodeInvalidTarget, Reason: wag.ReasonResourceMissing, Actor: wag.ActorClient,
+			Description: "the resource parameter is required"}, false)
+		return
+	}
+
+	user, err := s.cfg.People.Resolve(res)
+	if err != nil {
+		refuse(denied(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonUserUnknown, Actor: wag.ActorAdministrator,
+			Description: "the person is not linked to a local user"}), false)
+		return
+	}
+	log = log.With("user", user.Name)
+
+	dec, err := s.cfg.Policy.DecidePerson(res.Registration, user.Name, res.ClientID, resource, wag.SplitScope(res.Scope), req.Scope != nil)
+	if err != nil {
+		// Every policy refusal (scope included) reads like an unlinked
+		// person's, so a client cannot tell who is linked.
+		e := wag.AsError(err)
+		if e.Code == wag.CodeInvalidScope || e.Code == wag.CodeInvalidTarget {
+			e.Code, e.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
+		}
+		refuse(denied(e), false)
+		return
+	}
+	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)
+
+	if err := s.cfg.IDJAG.Consume(r.Context(), res); err != nil {
+		refuse(wag.AsError(err), false)
+		return
+	}
+	b := s.cfg.Backends[dec.Rule.Backend]
+	if !backend.SupportsPeople(b) { // configuration prevents this
+		refuse(&wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
+			Err: fmt.Errorf("backend %s does not issue tokens for people", dec.Rule.Backend)}, false)
+		return
+	}
+	bctx, cancel := context.WithTimeout(r.Context(), s.cfg.BackendTimeout)
+	defer cancel()
+	tok, err := b.Issue(bctx, &backend.Request{
+		Person:   personOf(res, user),
+		Policy:   dec.Rule.Name,
+		Resource: dec.Resource, Scopes: dec.Scopes, TTL: dec.TTL, Params: dec.Rule.Params,
+	})
+	if err != nil {
+		refuse(backend.ToOAuth(err), false)
+		return
+	}
+	resp, werr := s.response(log, tok, dec.TTL, dec.Scopes)
+	if werr != nil {
+		refuse(werr, false)
+		return
+	}
+	log.Info("token issued", "audit", fmt.Sprintf("person %s via client %s", user.Name, res.ClientID),
+		"scope", resp.Scope, "expires_in", resp.ExpiresIn, "duration", time.Since(start))
+	writeJSON(w, http.StatusOK, resp, "no-store")
+}
+
+func personOf(res *wag.IDJAGResult, u *people.User) *backend.Person {
+	return &backend.Person{
+		User: u.Name, IdentityProvider: res.Registration, Issuer: res.User.Issuer, Tenant: res.User.Tenant,
+		Subject: res.User.Subject, ClientID: res.ClientID, SSHPrincipals: slices.Clone(u.SSHPrincipals),
+	}
+}
+
+// grantProfiles lists the grant profiles this server accepts.
+func (s *Server) grantProfiles() []string {
+	p := []string{wag.GrantWAG}
+	if s.cfg.IDJAG != nil {
+		p = append(p, wag.GrantIDJAG)
+	}
+	return p
+}
+
+// authMetadata adds the client authentication members for ID-JAG clients.
+func (s *Server) authMetadata(m map[string]any) map[string]any {
+	if s.cfg.IDJAG == nil || s.cfg.Clients == nil {
+		return m
+	}
+	methods := s.cfg.Clients.Methods()
+	auth, _ := m["token_endpoint_auth_methods_supported"].([]string)
+	m["token_endpoint_auth_methods_supported"] = append(slices.Clone(auth), methods...)
+	if algs := s.cfg.Clients.Algorithms(); len(algs) > 0 {
+		m["token_endpoint_auth_signing_alg_values_supported"] = algs
+	}
+	return m
+}

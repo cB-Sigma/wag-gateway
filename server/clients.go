@@ -1,0 +1,241 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/cB-Sigma/wag-gateway/wag"
+)
+
+// Client authentication methods.
+const (
+	AuthClientSecretBasic = "client_secret_basic"
+	AuthPrivateKeyJWT     = "private_key_jwt"
+)
+
+// MinClientSecretLength is the shortest accepted client secret. Secrets are
+// compared as SHA-256 digests, which is sound only for high-entropy values.
+const MinClientSecretLength = 32
+
+// Client is a registered OAuth client that may present ID-JAGs.
+type Client struct {
+	ID     string
+	Method string // AuthClientSecretBasic or AuthPrivateKeyJWT
+	// Secret (client_secret_basic) is kept only as its SHA-256 digest.
+	secretHash [32]byte
+	// Keys verify private_key_jwt assertions.
+	Keys wag.ClientKeys
+	// Replay, if set, holds this client's assertion jtis instead of the
+	// shared store.
+	Replay wag.ReplayCache
+}
+
+// NewSecretClient registers a client_secret_basic client.
+func NewSecretClient(id, secret string) (*Client, error) {
+	if len(secret) < MinClientSecretLength {
+		return nil, errors.New("client secrets must be at least 32 characters (generate them with openssl rand -hex 32; hex needs no form-encoding in HTTP Basic)")
+	}
+	return &Client{ID: id, Method: AuthClientSecretBasic, secretHash: sha256.Sum256([]byte(secret))}, nil
+}
+
+// NewKeyClient registers a private_key_jwt client.
+func NewKeyClient(id string, k wag.ClientKeys) (*Client, error) {
+	if k.Keys == nil || len(k.Algorithms) == 0 {
+		return nil, errors.New("private_key_jwt clients need keys and algorithms")
+	}
+	return &Client{ID: id, Method: AuthPrivateKeyJWT, Keys: k}, nil
+}
+
+// Clients authenticates clients at the token endpoint.
+type Clients struct {
+	byID map[string]*Client
+	opt  wag.ClientAssertionOptions
+}
+
+// NewClients builds a client store. opt configures private_key_jwt.
+func NewClients(list []*Client, opt wag.ClientAssertionOptions) (*Clients, error) {
+	c := &Clients{byID: map[string]*Client{}, opt: opt}
+	for _, cl := range list {
+		if cl.ID == "" || c.byID[cl.ID] != nil {
+			return nil, errors.New("client ids must be unique and non-empty")
+		}
+		if strings.ContainsAny(cl.ID, ":") && cl.Method == AuthClientSecretBasic {
+			// RFC 6749 2.3.1 form-encodes the id, so ":" is possible, but
+			// ids with colons are easy to mis-encode; keep them out.
+			return nil, errors.New("client_secret_basic client ids must not contain ':'")
+		}
+		c.byID[cl.ID] = cl
+	}
+	return c, nil
+}
+
+// Methods returns the authentication methods in use, for metadata.
+func (c *Clients) Methods() []string {
+	var basic, pk bool
+	for _, cl := range c.byID {
+		basic = basic || cl.Method == AuthClientSecretBasic
+		pk = pk || cl.Method == AuthPrivateKeyJWT
+	}
+	var out []string
+	if basic {
+		out = append(out, AuthClientSecretBasic)
+	}
+	if pk {
+		out = append(out, AuthPrivateKeyJWT)
+	}
+	return out
+}
+
+// Algorithms returns the private_key_jwt signing algorithms in use.
+func (c *Clients) Algorithms() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, cl := range c.byID {
+		for _, a := range cl.Keys.Algorithms {
+			if !seen[a] {
+				seen[a] = true
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+// Has reports whether id is a registered client.
+func (c *Clients) Has(id string) bool { return c != nil && c.byID[id] != nil }
+
+// AuthResult is the outcome of client authentication.
+type AuthResult struct {
+	clientID *string // nil: the request carried no client authentication
+	basic    bool    // HTTP Basic was used (for the 401 challenge)
+}
+
+// ClientID returns the authenticated client, or nil without client
+// authentication.
+func (a AuthResult) ClientID() *string { return a.clientID }
+
+var dummyHash = sha256.Sum256([]byte("wag-gateway: no such client"))
+
+// Authenticate applies RFC 6749 section 2.3: at most one method per
+// request; client_secret_basic (Authorization: Basic) or private_key_jwt
+// (client_assertion). client_secret_post is not supported. A client_id form
+// parameter, if also sent, must name the same client. A request with no
+// client authentication returns a nil clientID and no error.
+func (c *Clients) Authenticate(ctx context.Context, r *http.Request, form url.Values) (AuthResult, *wag.Error) {
+	var res AuthResult
+	fail := func(desc string, err error) (AuthResult, *wag.Error) {
+		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
+			Description: desc, Err: err}
+	}
+	for _, p := range []string{"client_id", "client_secret", "client_assertion", "client_assertion_type"} {
+		if len(form[p]) > 1 {
+			return res, &wag.Error{Code: wag.CodeInvalidRequest, Reason: wag.ReasonMalformed, Actor: wag.ActorClient,
+				Description: p + " is repeated"}
+		}
+	}
+	formID := form.Get("client_id")
+	authz := r.Header.Get("Authorization")
+	scheme, cred, _ := strings.Cut(authz, " ")
+	basic := authz != "" && strings.EqualFold(scheme, "Basic")
+	_, hasAssertion := form["client_assertion"]
+	_, hasAssertionType := form["client_assertion_type"]
+	jwt := hasAssertion || hasAssertionType
+	switch {
+	case authz != "" && !basic:
+		return fail("only HTTP Basic client authentication is accepted in the Authorization header", nil)
+	case form.Has("client_secret"):
+		return fail("client_secret_post is not supported; use client_secret_basic or private_key_jwt", nil)
+	case basic && jwt:
+		return res, &wag.Error{Code: wag.CodeInvalidRequest, Reason: wag.ReasonMalformed, Actor: wag.ActorClient,
+			Description: "use exactly one client authentication method"}
+	}
+	res.basic = basic
+	var id string
+	switch {
+	case basic:
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cred))
+		if err != nil {
+			return fail("malformed HTTP Basic credentials", err)
+		}
+		u, p, ok := strings.Cut(string(raw), ":")
+		if !ok {
+			return fail("malformed HTTP Basic credentials", nil)
+		}
+		// RFC 6749 2.3.1: both parts are application/x-www-form-urlencoded.
+		uid, err1 := url.QueryUnescape(u)
+		secret, err2 := url.QueryUnescape(p)
+		if err1 != nil || err2 != nil || uid == "" {
+			return fail("malformed HTTP Basic credentials", errors.Join(err1, err2))
+		}
+		cl := c.byID[uid]
+		want := dummyHash
+		if cl != nil && cl.Method == AuthClientSecretBasic {
+			want = cl.secretHash
+		}
+		got := sha256.Sum256([]byte(secret))
+		if subtle.ConstantTimeCompare(got[:], want[:]) != 1 || cl == nil || cl.Method != AuthClientSecretBasic {
+			return fail("client authentication failed", nil)
+		}
+		id = uid
+	case jwt:
+		if form.Get("client_assertion_type") != wag.ClientAssertionType || form.Get("client_assertion") == "" {
+			return fail("client_assertion_type must be "+wag.ClientAssertionType+" with a client_assertion", nil)
+		}
+		// The client is named by the assertion's iss; client_id is optional.
+		uid := formID
+		if uid == "" {
+			uid = unverifiedIssuer(form.Get("client_assertion"))
+		}
+		cl := c.byID[uid]
+		if cl == nil || cl.Method != AuthPrivateKeyJWT {
+			return fail("client authentication failed", nil)
+		}
+		opt := c.opt
+		if cl.Replay != nil {
+			opt.Replay = cl.Replay
+		}
+		if err := wag.VerifyClientAssertion(ctx, form.Get("client_assertion"), uid, cl.Keys, opt); err != nil {
+			we := wag.AsError(err)
+			if we.Code != wag.CodeInvalidClient {
+				return res, we
+			}
+			return fail("client authentication failed", err)
+		}
+		id = uid
+	default:
+		return res, nil
+	}
+	if formID != "" && formID != id {
+		return fail("client_id does not match the authenticated client", nil)
+	}
+	res.clientID = &id
+	return res, nil
+}
+
+// unverifiedIssuer reads iss from a JWT without verifying it, only to look
+// up the client whose keys then verify the whole assertion (which must
+// carry the same iss).
+func unverifiedIssuer(jwt string) string {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 || len(jwt) > wag.MaxAssertionBytes {
+		return ""
+	}
+	b, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var c struct {
+		Iss string `json:"iss"`
+	}
+	if json.Unmarshal(b, &c) != nil {
+		return ""
+	}
+	return c.Iss
+}

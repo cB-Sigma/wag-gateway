@@ -30,6 +30,11 @@ one-element array), treats Claude Tag's token format as an opt-in profile, and i
 
 It works standalone with safe defaults. Every integration only narrows access, and every failure refuses.
 
+**People too.** The same token endpoint also accepts Identity Assertion JWT Authorization Grants (ID-JAG): an
+enterprise identity provider such as Okta or Entra ID vouches that a client may act for a signed-in person
+(MCP Enterprise-Managed Authorization). The client authenticates, the person must be linked to a local user, and the
+token says who the person is and which client acts for them ([People (ID-JAG)](https://cb-sigma.github.io/wag-gateway/guides/id-jag/)).
+
 <p align="center">
   <img src="docs/media/overview.png" width="900"
        alt="An AI agent, working on its own or acting for a signed-in person, gets a signed ID that lasts minutes from its platform or identity provider (Claude, Okta, Entra or your own) and shows it to wag-gateway, which runs in your network. The gateway checks the ID is genuine and not reused, applies your rules about which agent or person may get what, gets a short-lived credential from your system and logs who got what. The agent gets an SSH certificate (Vault or OpenBao), AWS or Google Cloud credentials, a token for your MCP servers and APIs, or a Keycloak or Entra token, and uses it with your servers and APIs; it expires in minutes. Without it, long-lived API keys are copied into every agent; with it, there is nothing lasting to steal.">
