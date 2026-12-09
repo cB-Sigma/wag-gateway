@@ -1,7 +1,95 @@
 # wag-gateway
 
-A small, self-hosted OAuth authorization server that accepts **Workload Authorization Grants (WAG)** from AI-agent platforms and exchanges them, after policy, for a token from the identity system you already run.
+**Accept AI agents' Workload Authorization Grants (WAG) in front of the identity you already run.**
 
-Work in progress. See `docs/design.md` once it lands.
+[![CI](https://github.com/cB-Sigma/wag-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/cB-Sigma/wag-gateway/actions/workflows/ci.yml)
+[![Docs](https://github.com/cB-Sigma/wag-gateway/actions/workflows/docs.yml/badge.svg)](https://cb-sigma.github.io/wag-gateway/)
+[![Go Reference](https://pkg.go.dev/badge/github.com/cB-Sigma/wag-gateway/wag.svg)](https://pkg.go.dev/github.com/cB-Sigma/wag-gateway/wag)
+[![License](https://img.shields.io/github/license/cB-Sigma/wag-gateway)](LICENSE)
 
-Licensed under the Apache License, Version 2.0.
+AI-agent platforms such as Claude Managed Agents and Claude Tag give every agent a short-lived signed JWT, a
+**Workload Authorization Grant (WAG)**
+([draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant)),
+and the agent presents it at an OAuth token endpoint instead of holding a secret. wag-gateway is a small, self-hosted
+OAuth authorization server that accepts those grants. It validates each one, applies your policy per agent, and
+returns a token from what you already run: its own short-lived JWT, a scoped Vault or OpenBao token, an SSH
+certificate, a Microsoft Entra token, or a Keycloak or Ory Hydra token.
+
+It works standalone with safe defaults. Every integration only narrows access, and every failure refuses.
+
+```
+agent platform ──WAG──▶ agent ──POST /token (jwt-bearer, WAG, resource)──▶ wag-gateway ──▶ own JWT | Vault | SSH cert | Entra | Keycloak | Hydra
+                                                                            validate · policy · single use
+```
+
+## What it does
+
+- **Validates grants strictly**: `typ: oauth-wag+jwt`; allow-listed asymmetric algorithms (never `none` or HMAC);
+  exactly one administrator-registered issuer (with a pinned tenant for shared issuers); keys only from that issuer's
+  discovery document or JWKS, with rotation; `aud`, `exp`, `nbf`, `iat`, bounded lifetime and skew; no `cnf`;
+  `aud_tenant`; single use by `jti` (memory or Redis).
+- **Policy per agent, not per issuer**: match by workspace, agent id, subject, `aud_tenant` or any claim; per resource
+  and scope. Issuer-wide rules need an explicit `all_agents: true`.
+- **Backends**: [own RFC 9068 JWT](https://cb-sigma.github.io/wag-gateway/backends/jwt/) (default),
+  [Vault / OpenBao](https://cb-sigma.github.io/wag-gateway/backends/vault/),
+  [SSH certificates](https://cb-sigma.github.io/wag-gateway/backends/ssh/) via `POST /ssh/sign`,
+  [Microsoft Entra ID](https://cb-sigma.github.io/wag-gateway/backends/entra/) (shared app identity, or per-agent
+  Entra Agent ID, experimental), [Keycloak / Ory Hydra](https://cb-sigma.github.io/wag-gateway/backends/upstream/).
+  The raw grant is never forwarded.
+- **Metadata**: RFC 8414 with `urn:ietf:params:oauth:grant-profile:wag`, OpenID discovery and JWKS, and an RFC 9728
+  helper for MCP servers in Go.
+- **Claude Tag** as an explicit compatibility profile (shared issuer, tenant pin, 10-minute tokens).
+- **A conformance suite** (`wag-conformance`) you can run against any authorization server, and an importable Go
+  validator (`github.com/cB-Sigma/wag-gateway/wag`).
+
+## Quick start
+
+```sh
+make build
+./bin/wag-gateway keygen > signing.pem
+./bin/wag-gateway check -config examples/config.yaml
+./bin/wag-gateway serve -config examples/config.yaml
+```
+
+Or the container `ghcr.io/cb-sigma/wag-gateway` (distroless, non-root), published by the release workflow. The
+[quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) walks through a full local run with the mock issuer.
+
+## What is missing, and who does it better
+
+Be clear-eyed before you adopt it:
+
+- **The standard is an exploratory individual draft.** It will change, and so will this.
+- **Bearer only.** Proof of possession is unspecified; grants with `cnf` are refused.
+- **No admin UI or API.** Issuers and policies live in a YAML file; a change needs a restart.
+- **No RS256 access tokens** (ES256 and EdDSA only).
+- **Entra Agent ID support follows a preview product** and is marked experimental.
+- **Not yet released.** No tagged version or published image yet; build from source.
+- A `wag` command-line tool (decode, verify, mint, redeem, lint metadata) and an in-browser decoder are planned.
+
+Alternatives:
+
+- **[ToolHive](https://github.com/stacklok/toolhive)**: if you run its Kubernetes operator, its embedded authorization
+  server validates WAGs well. It issues only its own tokens.
+- **Keycloak 26.6+** supports the jwt-bearer grant, but only for confidential clients, so agents cannot present a WAG
+  to it directly. wag-gateway can front it.
+- **Ory Hydra** trusts static keys per issuer for jwt-bearer and cannot follow a platform's key rotation. wag-gateway
+  can front it.
+- **Microsoft Entra ID** cannot accept WAGs at all today. wag-gateway can front it.
+- **[oauth-wag](https://github.com/cB-Sigma/oauth-wag)**: WAG libraries for Python, TypeScript and Rust, if you want to
+  accept grants inside your own server instead of running a gateway.
+
+## Documentation
+
+**<https://cb-sigma.github.io/wag-gateway/>**: what a WAG is, the quick start, every configuration setting, Claude
+Managed Agents, Claude Tag and MCP setup, each backend, the security model and the conformance suite. The same pages
+are in [docs/](docs/); the design and its decision log are in [docs/design.md](docs/design.md).
+
+## Security
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). The validator, key fetching, replay
+cache, token endpoint, policy and every backend were reviewed independently; findings and fixes are in the pull
+requests.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
