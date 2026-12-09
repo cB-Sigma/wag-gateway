@@ -14,9 +14,9 @@ one, applies your policy per agent, and returns a token from what you already ru
 Vault or OpenBao token, an SSH certificate, a Microsoft Entra token, or a Keycloak or Ory Hydra token.
 
 **WAG is live in Claude today**: a public beta in Claude Tag and a private beta in Claude Managed Agents (by request,
-<https://claude.com/form/workload-authorization-grants>). It is being standardised at the IETF as
-[draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant), co-authored by engineers from Anthropic, Defakto, Okta, OpenAI and
-Ping Identity ([Anthropic's announcement](https://claude.com/resources/articles/workload-authorization-grant)).
+<https://claude.com/form/workload-authorization-grants>). It is described in an individual Internet-Draft at the IETF,
+[draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant), co-authored by people from Anthropic, OpenAI, Okta, Ping Identity
+and Defakto ([Anthropic's announcement](https://claude.com/resources/articles/workload-authorization-grant)). The draft itself says it has no formal standing in the IETF.
 
 WAGs come from agent platforms such as Claude Managed Agents and Claude Tag, and from agentic identity providers such as
 Defakto, which supports WAG today ([source](https://claude.com/resources/articles/workload-authorization-grant)). Whether an issuer attests the workload before it signs is that issuer's
@@ -92,7 +92,7 @@ documented format, not from Anthropic.
 
 Be clear-eyed before you adopt it:
 
-- **The standard is still moving.** WAG is in beta in Claude and in IETF standardisation; details may change, and
+- **The standard is still moving.** WAG is in beta in Claude and described in an individual Internet-Draft; details may change, and
   wag-gateway will follow (see Compatibility above).
 - **Bearer only.** Proof of possession is unspecified; grants with `cnf` are refused.
 - **No admin UI or API.** Issuers and policies live in a YAML file; a change needs a restart.
