@@ -12,5 +12,6 @@ allow if {
 	input.subject.type == "agent"
 	input.subject.properties.agent_id == "agent_011demo"
 	input.resource.id == "https://reports.example.test"
+	count(input.context.scopes) > 0
 	every s in input.context.scopes { s == "reports:read" }
 }

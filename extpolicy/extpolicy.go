@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -122,11 +123,12 @@ func New(opt Options) (*Client, error) {
 		return nil, fmt.Errorf("external policy %q: type must be %s or %s", opt.Name, KindAuthZEN, KindOPA)
 	}
 	u, err := url.Parse(opt.URL)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" ||
+	if err != nil || u.Host == "" || u.User != nil || strings.ContainsAny(opt.URL, "?#") ||
 		(u.Scheme != "https" && (!opt.AllowHTTP || u.Scheme != "http")) {
 		return nil, fmt.Errorf("external policy %q: url must be an https URL without userinfo, query or fragment", opt.Name)
 	}
-	if opt.Kind == KindOPA && !strings.HasPrefix(u.Path, "/v1/data/") {
+	if opt.Kind == KindOPA && (!strings.HasPrefix(u.Path, "/v1/data/") || path.Clean(u.Path) != u.Path ||
+		strings.TrimPrefix(u.Path, "/v1/data/") == "") {
 		return nil, fmt.Errorf("external policy %q: an OPA url names a rule: https://host/v1/data/<package path>/<rule>", opt.Name)
 	}
 	if opt.Timeout == 0 {
@@ -138,15 +140,17 @@ func New(opt Options) (*Client, error) {
 	if opt.CacheTTL < 0 || opt.CacheTTL > MaxCacheTTL {
 		return nil, fmt.Errorf("external policy %q: cache_ttl must be at most %s", opt.Name, MaxCacheTTL)
 	}
-	if strings.ContainsAny(opt.BearerToken, "\r\n") {
-		return nil, fmt.Errorf("external policy %q: the bearer token contains a line break", opt.Name)
+	for _, r := range opt.BearerToken {
+		if r < 0x20 || r == 0x7f {
+			return nil, fmt.Errorf("external policy %q: the bearer token contains a control character", opt.Name)
+		}
 	}
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
-	c := &Client{opt: opt, url: strings.TrimSuffix(opt.URL, "/"), cache: map[string]time.Time{}}
+	c := &Client{opt: opt, url: u.String(), cache: map[string]time.Time{}}
 	if opt.Kind == KindAuthZEN {
-		c.url += "/access/v1/evaluation"
+		c.url = u.JoinPath("access/v1/evaluation").String()
 	}
 	c.http = opt.HTTPClient
 	if c.http == nil {
@@ -223,6 +227,7 @@ func (c *Client) Decide(ctx context.Context, req *Request) Decision {
 	hreq.Header.Set("Accept", "application/json")
 	rid := newRequestID()
 	hreq.Header.Set("X-Request-ID", rid)
+	sent := c.opt.Now() // a cached allow lasts cache_ttl from when it was asked
 	if c.opt.BearerToken != "" {
 		hreq.Header.Set("Authorization", "Bearer "+c.opt.BearerToken)
 	}
@@ -237,10 +242,10 @@ func (c *Client) Decide(ctx context.Context, req *Request) Decision {
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
 	if err != nil {
-		return Decision{Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
+		return Decision{RequestID: rid, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
 	}
 	if len(raw) > MaxResponseSize {
-		return Decision{Err: fmt.Errorf("external policy %s: response larger than %d bytes", c.opt.Name, MaxResponseSize)}
+		return Decision{RequestID: rid, Err: fmt.Errorf("external policy %s: response larger than %d bytes", c.opt.Name, MaxResponseSize)}
 	}
 	allowed, err := c.parse(raw)
 	if err != nil {
@@ -251,7 +256,7 @@ func (c *Client) Decide(ctx context.Context, req *Request) Decision {
 		if len(c.cache) >= maxCacheEntries {
 			c.cache = map[string]time.Time{} // simple bound: start over
 		}
-		c.cache[key] = c.opt.Now().Add(c.opt.CacheTTL)
+		c.cache[key] = sent.Add(c.opt.CacheTTL)
 		c.mu.Unlock()
 	}
 	return Decision{Allowed: allowed, RequestID: rid}
@@ -268,6 +273,9 @@ func newRequestID() string {
 // Anything else, including a missing or non-boolean decision (OPA's
 // undefined rule omits "result"), is an error.
 func (c *Client) parse(raw []byte) (bool, error) {
+	if err := noDuplicates(raw); err != nil {
+		return false, err
+	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
 		return false, errors.New("response is not a JSON object")
@@ -327,4 +335,56 @@ func cacheKey(req *Request) string {
 	b, _ := json.Marshal(r)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// noDuplicates refuses JSON with a repeated member name in any object, so a
+// response cannot say both false and true (encoding/json keeps the last).
+func noDuplicates(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	type frame struct {
+		obj   bool
+		key   bool // the next token in this object is a member name
+		names map[string]bool
+	}
+	var stack []*frame
+	for {
+		t, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return errors.New("response is not valid JSON")
+		}
+		var top *frame
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if top != nil && top.obj && top.key {
+			if d, ok := t.(json.Delim); ok && d == '}' {
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			name, _ := t.(string)
+			if top.names[name] {
+				return fmt.Errorf("response repeats the member %q", name)
+			}
+			top.names[name] = true
+			top.key = false
+			continue
+		}
+		if top != nil && top.obj {
+			top.key = true // a value was read; a name comes next
+		}
+		switch t {
+		case json.Delim('{'):
+			stack = append(stack, &frame{obj: true, key: true, names: map[string]bool{}})
+		case json.Delim('['):
+			stack = append(stack, &frame{})
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+			if len(stack) > 0 && stack[len(stack)-1].obj {
+				stack[len(stack)-1].key = true
+			}
+		}
+	}
 }

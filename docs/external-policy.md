@@ -9,8 +9,9 @@ external **policy decision point** (PDP), and issues the credential only if the 
 - **It fails closed.** All of these are refusals: a "no", a timeout, a connection error, any HTTP status other than
   200, a body over 64 KiB, a body that isn't JSON, or a missing or non-boolean decision.
 - **The grant is not spent** when the PDP refuses. The same grant can be presented again once the PDP allows it.
-- Agents get `invalid_grant`. A person gets `access_denied`, with the same description as every other "this person
-  may not" refusal.
+- Agents get `invalid_grant` when the PDP says no, and `temporarily_unavailable` (HTTP 503, with `Retry-After`) when
+  it can't be reached or gives an unusable answer, since the grant is still good. A person gets `access_denied`
+  either way, with the same description as every other "this person may not" refusal.
 
 Two protocols are supported:
 
@@ -44,15 +45,23 @@ policies:
     # external_policy: none           # ...or none
 ```
 
-- **The PDP URL** is taken exactly as configured. Redirects are not followed, and query strings and userinfo are
-  refused.
+- **The PDP URL** is taken exactly as configured. Redirects are not followed, and query strings, fragments and
+  userinfo are refused. The standard `HTTPS_PROXY` / `NO_PROXY` variables apply, as for the gateway's other outbound
+  calls; TLS still runs end to end with the PDP through a proxy. (With an `http://` URL under `insecure_dev`, a
+  proxy would see the request and the bearer token.)
 - **Requests carry an `X-Request-ID`.** The gateway logs it with the decision, as `external_policy`,
   `external_decision` (`allow`, `deny` or `error`) and `external_request_id`.
 - **Decisions are not cached** unless you set `cache_ttl`. Even then, the cache is keyed on the whole request except
   its timestamp, it holds only "yes", and it expires within a minute. Revoking access in the PDP therefore takes
-  effect within `cache_ttl`.
+  effect within `cache_ttl`, and a time-based rule (like the weekday rule below) may still say yes for up to
+  `cache_ttl` after its boundary. `context.time` is in UTC.
 - **SSH certificates:** the PDP is asked when the access token for the SSH resource is issued, not again at each
-  `/ssh/sign`.
+  `/ssh/sign`. Keep SSH access tokens short-lived if PDP revocations must take effect quickly.
+- **What the PDP sees:** it is asked after the gateway's rules allow the request and before the grant is spent, so
+  it may also be asked about a grant that then turns out to be already used (and is refused). The PDP's own log
+  can therefore show a "yes" for a request the gateway refused; the gateway's log is the record of what was issued.
+- **Timing:** a person who is linked and allowed by the gateway's rules takes one PDP round trip longer to refuse
+  than one who is not. Clients that hold ID-JAGs could notice. Keep the PDP fast and the `timeout` short.
 
 ## The request
 
@@ -104,10 +113,11 @@ allow if {
 	input.subject.type == "agent"
 	input.subject.properties.workspace == "wrkspc_1"
 	input.resource.id == "https://mcp.example.com/mcp"
+	count(input.context.scopes) > 0
 	every s in input.context.scopes { s in {"tickets:read", "comments:write"} }
 }
 
-# People: Alice may use desk-agent for the docs MCP server, on weekdays.
+# People: Alice may use desk-agent for the docs MCP server, on weekdays (UTC).
 allow if {
 	input.subject.type == "user"
 	input.subject.id == "alice"

@@ -22,11 +22,17 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 	pdp := s.cfg.ExternalPolicies[name]
 	var d extpolicy.Decision
 	deny := func(reason string, err error) *wag.Error {
-		log.Info("external policy refused", "external_policy", name, "external_decision", reason,
-			"external_request_id", d.RequestID, "cause", errString(err))
+		log.Debug("external policy refused", "external_policy", name, "external_decision", reason,
+			"external_request_id", d.RequestID)
 		code := wag.CodeInvalidGrant
 		if grant == "id-jag" {
+			// The same answer as any other refusal for a person, so it
+			// does not tell the client whether the person is linked.
 			code = wag.CodeAccessDenied
+		} else if reason == "error" {
+			// The grant is still good: the agent may retry it.
+			return &wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal, Actor: wag.ActorAdministrator,
+				Description: "the external policy could not be reached; retry later", Err: err}
 		}
 		return &wag.Error{Code: code, Reason: wag.ReasonAgentNotAllowed, Actor: wag.ActorAdministrator,
 			Description: "the external policy does not allow this request", Err: err}

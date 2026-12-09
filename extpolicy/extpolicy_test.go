@@ -163,10 +163,55 @@ func TestOptions(t *testing.T) {
 		"long timeout":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", Timeout: time.Hour},
 		"long cache":       {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", CacheTTL: time.Hour},
 		"newline in token": {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", BearerToken: "a\nb"},
+		"NUL in token":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", BearerToken: "a\x00b"},
+		"bare query":       {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com?"},
+		"bare fragment":    {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/x#"},
+		"OPA dot-dot":      {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/../../health"},
+		"OPA whole tree":   {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/"},
 		"cert without key": {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", CertFile: "x"},
 	} {
 		if _, err := New(o); err == nil {
 			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestDuplicateMembers(t *testing.T) {
+	for kind, bodies := range map[string][]string{
+		KindAuthZEN: {`{"decision":false,"decision":true}`, `{"decision":true,"context":{"a":1,"a":2}}`},
+		KindOPA:     {`{"result":false,"result":{"allow":true}}`, `{"result":{"allow":false,"allow":true}}`},
+	} {
+		for _, b := range bodies {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(b)) }))
+			u := srv.URL
+			if kind == KindOPA {
+				u += "/v1/data/wag/allow"
+			}
+			d := client(t, kind, u, nil).Decide(context.Background(), req())
+			srv.Close()
+			if d.Allowed || d.Err == nil {
+				t.Errorf("%s %s: %+v", kind, b, d)
+			}
+		}
+	}
+	// Repeated names in different objects are fine.
+	if err := noDuplicates([]byte(`{"decision":true,"context":{"decision":1,"x":[{"a":1},{"a":2}]}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	var got atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Store(r.URL.Path)
+		_, _ = w.Write([]byte(`{"decision":true}`))
+	}))
+	defer srv.Close()
+	for _, base := range []string{srv.URL, srv.URL + "/", srv.URL + "/pdp", srv.URL + "/pdp/"} {
+		client(t, KindAuthZEN, base, nil).Decide(context.Background(), req())
+		want := strings.TrimSuffix(strings.TrimPrefix(base, srv.URL), "/") + "/access/v1/evaluation"
+		if got.Load() != want {
+			t.Errorf("%s: posted to %v, want %s", base, got.Load(), want)
 		}
 	}
 }

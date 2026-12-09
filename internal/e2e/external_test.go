@@ -100,7 +100,12 @@ external_policies:
 			pdp.set(c.reply, c.status, c.delay)
 			g := e.grant(nil)
 			status, body, _ := e.post(form(g, "resource", mcp))
-			if status != 400 || body["error"] != "invalid_grant" {
+			// A "no" is final; a broken or unreachable PDP is a retryable 503.
+			want, code := 400, "invalid_grant"
+			if name != "deny" {
+				want, code = 503, "temporarily_unavailable"
+			}
+			if status != want || body["error"] != code {
 				t.Fatalf("%d %v", status, body)
 			}
 			// The same grant still works once the PDP allows: the refusal did
