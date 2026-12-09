@@ -1,6 +1,7 @@
-// Renders the architecture diagram twice from one description (deviceScaleFactor 2):
-//   docs/media/architecture.png           README and docs, landscape (about 16:10)
-//   docs/media/architecture-linkedin.png  social post, 4:5 portrait, larger text
+// Renders the architecture diagram (deviceScaleFactor 2):
+//   docs/media/architecture.png   README and docs, landscape (16:10)
+// With FOOTER_OUT=<path>, also writes a copy with a small
+// "github.com/cB-Sigma/wag-gateway" footer to <path> (for posting; not committed).
 //
 // What it shows: wag-gateway trades a caller's signed ID for a short-lived
 // credential from systems you already run. Each grant is one lane in its own
@@ -24,7 +25,7 @@
 // Which grants each credential source supports (docs/guides/id-jag.md, "Backends").
 const SOURCES = [
   { id: "vault", t: "HashiCorp Vault or OpenBao", d: "a token or an SSH certificate", grants: ["WAG", "ID-JAG"] },
-  { id: "cloud", t: "AWS or Google Cloud", d: "temporary cloud credentials", grants: ["WAG"] },
+  { id: "cloud", t: "AWS or Google Cloud", d: "temporary cloud credentials", grants: ["WAG", "ID-JAG"] },
   { id: "kc", t: "Keycloak or Ory Hydra", d: "a token your apps already trust", grants: ["WAG"] },
   { id: "entra", t: "Microsoft Entra ID", d: "an Entra ID token", grants: ["WAG"] },
   { id: "own", t: "or the gateway signs its own token", d: "", grants: ["WAG", "ID-JAG"], own: true },
@@ -133,7 +134,7 @@ function kit(W, H, F) {
 
 // Landscape: lanes run left to right, the gateway is a tall box in the middle,
 // the credential sources are one column on the right.
-function landscape() {
+function landscape(footer) {
   const W = 1280;
   const A = { x0: 28, x1: 232 }, B = { x0: 326, x1: 506 }, G = { x0: 628, x1: 888 }, D = { x0: 990, x1: 1252 };
   const L1 = { title: 36, y0: 150, y1: 246 }, L3 = { title: 404, y0: 462, y1: 572 };
@@ -196,75 +197,9 @@ ${lab((useX + D.x0) / 2, mid(USE3) + 6, step(5, "uses it", C.person), "c", C.per
 ${lab(gD, mid(src[0]) - PAIR - 42, step(3, "asks your<br>system", C.src), "c", C.src, "s3")}
 ${lab(gB, mid(POL) - PAIR - 24, "allowed?", "c", C.head)}
 ${lab(gB, mid(POL) + PAIR + 6, "yes / no", "c", C.head)}
-${k.legend(A.x0, LEG, W - 2 * A.x0, "row", 36)}`;
+${k.legend(A.x0, LEG, W - 2 * A.x0, "row", 36)}${footer ? `
+<div class="foot" style="right:${W - D.x1}px;top:${H - 26}px">github.com/cB-Sigma/wag-gateway</div>` : ""}`;
   return { name: "architecture.png", W, H, html: k.page(body), maxStraight: 210 };
-}
-
-// Portrait (4:5) for a social post, read like the landscape one: callers on
-// the left (WAG at the top, ID-JAG at the bottom, the policy engine between
-// them), the gateway in the middle, the credential sources on the right (step
-// 3), and where each credential is used above (WAG) and below (ID-JAG) the
-// sources, so both lanes end on the right.
-function portrait() {
-  const W = 1080, H = 1350;
-  const k = kit(W, H, { pad: 14, t: 21, d: 18, tag: 15, head: 16, lane: 20, gwPad: 22, h1: 29, p: 21, cell: 19, lbl: 18, leg: 18, foot: 16, arrow: 14, stroke: 3.5 });
-  const { P, box, source, lab, step, lane, head } = k;
-  const C0 = { x0: 40, x1: 250 }, G = { x0: 390, x1: 640 }, D = { x0: 740, x1: 1040 };
-  const PLAT = { y0: 96, y1: 196 }, AG = { y0: 270, y1: 370 };
-  const AOA = { y0: 730, y1: 830 }, IDP = { y0: 914, y1: 1054 };
-  const GW = { y0: AG.y0, y1: AOA.y1 };
-  const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 14, step1X = 80, arcX = 228, landX = (D.x0 + D.x1) / 2;
-  const USE1 = { x0: 560, x1: D.x1, y0: 24, y1: 120 }, USE3 = { x0: 560, x1: D.x1, y0: IDP.y0, y1: IDP.y0 + 104 };
-  const ARC1 = 236, ARC3 = 860;
-  const POL = { x0: C0.x0, x1: C0.x1, y0: mid(GW) - 66, y1: mid(GW) + 66 };
-  const hs = { vault: 116, cloud: 94, kc: 94, entra: 94, own: 94 };
-  const total = SOURCES.reduce((a, s) => a + hs[s.id], 0), gap = (GW.y1 - GW.y0 - total) / (SOURCES.length - 1);
-  let y = GW.y0;
-  const src = SOURCES.map((s) => { const r = { ...s, y0: y, y1: y + hs[s.id] }; y += hs[s.id] + gap; return r; });
-
-  const m1 = mid(AG), m3 = mid(AOA);
-  P(C.agent, [[step1X, PLAT.y1], [step1X, AG.y0]]);
-  P(C.agent, [[C0.x1, m1 - PAIR], [G.x0, m1 - PAIR]]);
-  P(C.agent, [[G.x0, m1 + PAIR], [C0.x1, m1 + PAIR]]);
-  P(C.agent, [[arcX, AG.y0], [arcX, ARC1], [landX, ARC1], [landX, USE1.y1]], true);
-  P(C.person, [[step1X, IDP.y0], [step1X, AOA.y1]]);
-  P(C.person, [[C0.x1, m3 - PAIR], [G.x0, m3 - PAIR]]);
-  P(C.person, [[G.x0, m3 + PAIR], [C0.x1, m3 + PAIR]]);
-  P(C.person, [[arcX, AOA.y1], [arcX, ARC3], [landX, ARC3], [landX, USE3.y0]], true);
-  for (const s of src) if (!s.own) {
-    P(C.src, [[G.x1, mid(s) - PAIR], [D.x0, mid(s) - PAIR]]);
-    P(C.src, [[D.x0, mid(s) + PAIR], [G.x1, mid(s) + PAIR]]);
-  }
-  P(C.grey, [[G.x0, mid(POL) - PAIR], [POL.x1, mid(POL) - PAIR]]);
-  P(C.grey, [[POL.x1, mid(POL) + PAIR], [G.x0, mid(POL) + PAIR]]);
-
-  const gC = (C0.x1 + G.x0) / 2, gD = (G.x1 + D.x0) / 2;
-  const body = `
-${lane(C0.x0, 24, C.agent, T.wagName, T.wagGloss)}
-${box(USE1.x0, USE1.y0, USE1.x1, USE1.y1, T.wagUse[0], T.wagUse[1])}
-${box(C0.x0, PLAT.y0, C0.x1, PLAT.y1, "Agent platform", "Claude, Defakto or your own")}
-${box(C0.x0, AG.y0, C0.x1, AG.y1, "Your agent", "acts as itself")}
-${k.gateway(G.x0, GW.y0, G.x1, GW.y1)}
-${box(POL.x0, POL.y0, POL.x1, POL.y1, "Your policy engine", "can only narrow your rules")}
-${src.map((s) => source(s, D.x0, s.y0, D.x1, s.y1)).join("\n")}
-${box(C0.x0, AOA.y0, C0.x1, AOA.y1, "Your agent or app", "acts for a signed-in person")}
-${box(C0.x0, IDP.y0, C0.x1, IDP.y1, "Your identity provider", "Okta, Entra ID or your own · the person signs in once")}
-${box(USE3.x0, USE3.y0, USE3.x1, USE3.y1, T.jagUse[0], T.jagUse[1])}
-${lane(C0.x0, IDP.y1 + 12, C.person, T.jagName, T.jagGloss)}
-${lab(step1X + 10, (PLAT.y1 + AG.y0) / 2 - 22, step(1, "signed ID", C.agent), "l", C.agent, "s1")}
-${lab(gC, m1 - PAIR - 52, step(2, "presents<br>the ID", C.agent), "c", C.agent, "s2")}
-${lab(gC, m1 + PAIR + 6, step(4, "short-lived<br>credential", C.agent), "c", C.agent, "s4")}
-${lab((arcX + landX) / 2, ARC1 - 30, step(5, "uses it", C.agent), "c", C.agent, "s5")}
-${lab(step1X + 10, AOA.y1 + 8, step(1, "signed ID<br>naming<br>the person", C.person), "l", C.person, "s1")}
-${lab(gC, m3 - PAIR - 98, step(2, "presents<br>the ID and<br>proves which<br>app it is", C.person), "c", C.person, "s2")}
-${lab(gC, m3 + PAIR + 6, step(4, "short-lived<br>credential", C.person), "c", C.person, "s4")}
-${lab((arcX + landX) / 2, ARC3 + 8, step(5, "uses it", C.person), "c", C.person, "s5")}
-${lab(gD, mid(src[0]) - PAIR - 72, step(3, "asks<br>your<br>system", C.src), "c", C.src, "s3")}
-${lab(gC, mid(POL) - PAIR - 28, "allowed?", "c", C.head)}
-${lab(gC, mid(POL) + PAIR + 6, "yes / no", "c", C.head)}
-${k.legend(C0.x0, 1172, W - 2 * C0.x0, "column", 6)}
-<div class="foot" style="right:${C0.x0}px;top:${H - 40}px">github.com/cB-Sigma/wag-gateway</div>`;
-  return { name: "architecture-linkedin.png", W, H, html: k.page(body), maxStraight: 210 };
 }
 
 function check({ W, H, maxStraight }) {
@@ -327,17 +262,20 @@ function check({ W, H, maxStraight }) {
 (async () => {
   const browser = await chromium.launch();
   let bad = 0;
-  for (const v of [landscape(), portrait()]) {
-    fs.writeFileSync(path.join(__dirname, v.name.replace(".png", ".html")), v.html);
+  const views = [landscape(false)];
+  if (process.env.FOOTER_OUT) views.push({ ...landscape(true), out: path.resolve(process.env.FOOTER_OUT) });
+  for (const v of views) {
+    if (!v.out) fs.writeFileSync(path.join(__dirname, v.name.replace(".png", ".html")), v.html);
     const page = await browser.newPage({ viewport: { width: v.W, height: v.H }, deviceScaleFactor: 2 });
     await page.setContent(v.html);
     await page.evaluate(() => document.fonts.ready);
     const problems = await page.evaluate(check, { W: v.W, H: v.H, maxStraight: v.maxStraight });
     for (const m of problems) console.log(`${v.name}: ${m}`);
     bad += problems.length;
-    await page.screenshot({ path: path.join(__dirname, "..", "..", "docs", "media", v.name) });
+    const out = v.out || path.join(__dirname, "..", "..", "docs", "media", v.name);
+    await page.screenshot({ path: out });
     await page.close();
-    console.log(`wrote docs/media/${v.name} (${v.W}x${v.H})`);
+    console.log(`wrote ${out} (${v.W}x${v.H})`);
   }
   await browser.close();
   if (bad) process.exitCode = 1;
