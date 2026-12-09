@@ -44,7 +44,7 @@ jwt:
       username:
         expression: "'wag:' + claims.sub"              # wag:acme:wimse://.../agent/agent_1
       groups:
-        expression: "(has(claims.wag.workspace) ? ['wag:workspace:' + claims.wag.workspace] : []) + ['wag:policy:' + claims.wag.policy]"
+        expression: "(has(claims.wag.workspace) ? ['wag:workspace:' + claims.wag.registration + ':' + claims.wag.workspace] : []) + ['wag:policy:' + claims.wag.policy]"
       uid:
         expression: "claims.sub"
       extra:
@@ -72,7 +72,7 @@ metadata:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: wag:workspace:wrkspc_ops          # every agent of the workspace
+    name: wag:workspace:acme:wrkspc_ops          # every agent of the workspace
   # - kind: User                            # or one agent
   #   name: wag:acme:wimse://identity.anthropic.com/issuers/iss_abc/agent/agent_1
 roleRef:

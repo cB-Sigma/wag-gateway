@@ -18,7 +18,7 @@ claims '{iss, sub, aud, wag: (.wag | {registration, policy, workspace})}'
 
 echo "== the API server authenticates the agent from the token's claims"
 ./kubectl.sh --token "$(cat token.txt)" auth whoami -o json | jq '.status.userInfo' | tee .last.json
-expect '(.username | startswith("wag:demo:wimse://")) and (.groups | index("wag:workspace:wrkspc_demo"))' "user and group mapped"
+expect '(.username | startswith("wag:demo:wimse://")) and (.groups | index("wag:workspace:demo:wrkspc_demo"))' "user and group mapped"
 
 echo "== RBAC lets it read its ConfigMap"
 ./kubectl.sh --token "$(cat token.txt)" -n agents get configmap agent-settings -o jsonpath='{.data.greeting}{"\n"}'

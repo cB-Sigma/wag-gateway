@@ -278,7 +278,8 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	byRole := map[string][]*policy.Rule{}
 	for _, r := range engine.Rules() {
 		if ab, ok := backends[r.Backend].(awsRoles); ok {
-			byRole[ab.RoleFor(r.Params)] = append(byRole[ab.RoleFor(r.Params)], r)
+			k := strings.ToLower(ab.RoleFor(r.Params)) // IAM role names are case-insensitive
+			byRole[k] = append(byRole[k], r)
 		}
 	}
 	for role, rs := range byRole {

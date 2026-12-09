@@ -11,7 +11,7 @@ agent ──grant──▶ wag-gateway ──access token (iss = https://wag-gat
 
 The API server maps the token's claims:
 - the user is `wag:` + `sub`;
-- the groups are `wag:workspace:<workspace>`;
+- the groups are `wag:workspace:<registration>:<workspace>`;
 - the extra attributes carry the policy;
 - a validation rule admits only the `demo` registration.
 
@@ -33,7 +33,7 @@ docker compose up -d
 ```
 
 `run.sh` checks:
-1. `kubectl auth whoami` with the agent's token shows `wag:demo:wimse://…/agent/agent_011demo` in group `wag:workspace:wrkspc_demo`.
+1. `kubectl auth whoami` with the agent's token shows `wag:demo:wimse://…/agent/agent_011demo` in group `wag:workspace:demo:wrkspc_demo`.
 2. The agent can read the `agent-settings` ConfigMap in namespace `agents`.
 3. Listing secrets in `kube-system` is Forbidden.
 4. A gateway token issued for a different audience is Unauthorized.

@@ -45,7 +45,7 @@ YAML
       username:
         expression: "'wag:' + claims.sub"            # wag:demo:wimse://.../agent/agent_011demo
       groups:
-        expression: "has(claims.wag.workspace) ? ['wag:workspace:' + claims.wag.workspace] : []"
+        expression: "has(claims.wag.workspace) ? ['wag:workspace:' + claims.wag.registration + ':' + claims.wag.workspace] : []"
       uid:
         expression: "claims.sub"
       extra:

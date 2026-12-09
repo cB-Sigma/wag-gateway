@@ -1,4 +1,4 @@
-# Agents of workspace wrkspc_demo (group wag:workspace:wrkspc_demo) may read
+# Agents of workspace wrkspc_demo (group wag:workspace:demo:wrkspc_demo) may read
 # ConfigMaps in the "agents" namespace, and nothing else.
 apiVersion: v1
 kind: Namespace
@@ -31,7 +31,7 @@ metadata:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: wag:workspace:wrkspc_demo
+    name: wag:workspace:demo:wrkspc_demo
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
