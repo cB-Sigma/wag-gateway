@@ -1,172 +1,285 @@
-// Renders docs/media/architecture.png (1450x680, deviceScaleFactor 2): the
-// one diagram for the README, the docs home and How it works. Two lanes,
-// plain words first and protocol second, the same six step numbers in
-// both. No protocol jargon on the image; the docs text has the details.
+// Renders docs/media/architecture.png (deviceScaleFactor 2): the one diagram
+// for the README, the docs home and How it works.
+//
+// Layout, top to bottom: the managed issuers (agent platforms, company
+// sign-in), the callers, then everything you run (self-hosted): the systems
+// the gateway asks on the left, wag-gateway in the middle, your servers and
+// APIs on the right; managed clouds at the bottom. One key path is drawn in
+// rust (Alice's app getting an SSH certificate), numbered 1 to 5; the agent
+// working on its own mirrors it in grey.
+//
+// Text only, no icons. Every position is computed here; the page checks
+// itself for text overflowing a box and for overlapping labels.
 //
 //   node scripts/diagram/render.cjs
 const fs = require("fs");
 const path = require("path");
 const { chromium } = require("playwright");
 
-const dir = __dirname;
-const icon = (name, color) => {
-  let svg = fs.readFileSync(path.join(dir, "icons", name + ".svg"), "utf8");
-  svg = svg.replace(/<title>.*?<\/title>/, "");
-  if (color) svg = svg.replace("<svg ", `<svg fill="${color}" `);
-  return `<span class="ic">${svg}</span>`;
+const C = {
+  bg: "#f7f5f2", ink: "#1f2933", sub: "#6b7280", line: "#8fa3b0", arrow: "#64748b",
+  self: "#eef3f6", pillSelf: "#4f6d86", managed: "#c2714f", managedFill: "#fbf1ec", pillManaged: "#b5532e",
+  hub: "#3b5f6b", tile: "#4d6f7a", rust: "#b5532e",
 };
-const badge = (t) => `<span class="badge">${t}</span>`;
-const n = (i) => `<span class="num">${i}</span>`;
 
-const W = 1620, H = 680;
-const laneH = 260, laneY = [20, 400];               // two lanes; the resources strip sits between them
-const strip = { x: 20, y: 296, w: 580, h: 88 };
-const iss = { x: 40, w: 192, dy: 52, h: [140, 162] };  // who issues the ID (per lane)
-const agent = { x: 344, w: 196, h: 130, dy: [86, 56] };  // who presents it (lane A lower, lane B higher)
-const gw = { x: 640, y: 30, w: 380, h: 630 };
-const sys = { x: 1350, w: 250 };
-const pdp = { x: 1100, y: 214, w: 200, h: 120 };     // your own policy engine (optional)
+// Grid
+const W = 1600;
+const R = { x0: 32, x1: 1568 };                 // region edges
+const L = { x0: 48, x1: 348 };                  // left column (systems the gateway asks)
+const HUB = { x0: 504, x1: 1096, y0: 336, y1: 806 };
+const RC = { x0: 1252, x1: 1552 };              // right column (your servers and APIs)
+const MID = (HUB.x0 + HUB.x1) / 2;              // 800: the issuer-keys line
+const TOP = { y0: 24, y1: 128 };                // managed region, top
+const ISS = { y0: 40, y1: 112 };                // issuer boxes
+const CALL = { y0: 168, y1: 240 };              // caller boxes
+const SELF = { y0: 296, y1: HUB.y1 + 24 };              // self-hosted region
+const BOT = { y0: SELF.y1 + 48, y1: SELF.y1 + 152 };              // managed region, bottom
+const CLOUD = { y0: BOT.y0 + 16, y1: BOT.y1 - 16 };
+const H = BOT.y1 + 24;
+const LEFTHALF = { x0: 48, x1: MID - 40 }, RIGHTHALF = { x0: MID + 40, x1: 1552 };
 
-const lanes = [
-  { label: `An agent working <b>on its own</b> <span class="proto">(WAG)</span>`,
-    iss: `<div class="t">Agent platform</div><div class="d">Claude Managed Agents, Claude Tag, Defakto or your own</div>`,
-    agent: `<div class="t">AI agent</div><div class="d"><b>triage-bot</b>, working on its own. No stored keys.</div>`,
-    a1: "signed ID" },
-  { label: `An agent working <b>for a person</b> <span class="proto">(ID-JAG)</span>`,
-    iss: `<div class="t">Company sign-in</div><div class="d">Okta, Entra ID or your own identity provider. Alice signs in once.</div>`,
-    agent: `<div class="t">App or agent</div><div class="d"><b>desk-agent</b>, acting for Alice. Holds none of her passwords or keys.</div>`,
-    a1: "signed note<br>naming Alice" },
+// Left column: five systems, evenly spaced over the hub's height.
+const leftBoxes = [
+  { t: "HashiCorp Vault", d: "secrets and SSH CA", key: true,
+    out: ["asks for a credential", 3], back: "token or SSH certificate" },
+  { t: "OpenBao", d: "secrets and SSH CA", out: ["asks for a credential"], back: "token or SSH certificate" },
+  { t: "Keycloak", d: "identity provider", out: ["asks for a credential"], back: "Keycloak token" },
+  { t: "Ory Hydra", d: "OAuth server", out: ["asks for a credential"], back: "Hydra token" },
+  { t: "Your policy engine:", d: "OPA, Cedar… via AuthZEN", out: ["allowed?"], back: "yes / no" },
+];
+const lbH = 76, lbGap = (HUB.y1 - HUB.y0 - 5 * lbH) / 4;
+leftBoxes.forEach((b, i) => { b.y0 = HUB.y0 + i * (lbH + lbGap); b.y1 = b.y0 + lbH; });
+
+// Right column: your servers and APIs, in a group.
+const GRP = { x0: RC.x0, x1: RC.x1, y0: HUB.y0, y1: HUB.y1 };
+const rightBoxes = [
+  { t: "SSH servers", d: "trust the Vault/OpenBao SSH CA", key: true },
+  { t: "MCP servers", d: "check its tokens", keys: true },
+  { t: "Kubernetes", d: "the API server checks its tokens", keys: true },
+  { t: "APIs", d: "check its tokens, or the cloud's", keys: true },
+];
+const rbTop = GRP.y0 + 40, rbBot = GRP.y1 - 16, rbGap = 16;
+const rbH = (rbBot - rbTop - 3 * rbGap) / 4;
+rightBoxes.forEach((b, i) => { b.y0 = rbTop + i * (rbH + rbGap); b.y1 = b.y0 + rbH; });
+
+// Bottom: managed clouds, each reached by a straight vertical pair from the hub.
+const clouds = [
+  { t: "Microsoft Entra ID", d: "through the gateway's federated credential", x0: 48, x1: 600,
+    down: [540, "its federated<br>credential"], up: [576, "Entra token"] },
+  { t: "AWS IAM (STS)", d: "temporary credentials for an IAM role", x0: 632, x1: 968,
+    down: [764, "web identity<br>token it signs"], up: [836, "temporary<br>credentials"] },
+  { t: "Google Cloud", d: "Workload Identity Federation", x0: 1000, x1: 1552,
+    down: [1032, "JWT it signs"], up: [1068, "short-lived<br>token"] },
 ];
 
-const groups = [
-  { label: "Secrets and SSH CA", items: [["HashiCorp Vault", icon("vault", "#000000")], ["OpenBao", icon("openbao", "#5C6BC0")]] },
-  { label: "Identity providers", items: [["Keycloak", icon("keycloak", "#4D4D4D")], ["Ory Hydra", icon("ory", "#5528FF")], ["Microsoft Entra ID", icon("entra")]] },
-  { label: "Clouds", items: [["AWS IAM", badge("AWS")], ["Google Cloud", icon("googlecloud", "#4285F4")]] },
+const xs = {
+  grey1: 404, rust1: 1196,                       // issuer -> caller
+  grey4: 540, grey2: 640, rust2: 960, rust4: 1060, // caller <-> hub
+  rust5: 1434,                                   // caller -> SSH servers
+};
+
+const num = (n, grey) => `<span class="num${grey ? " g" : ""}">${n}</span>`;
+const box = (x0, y0, x1, y1, t, d, cls = "") =>
+  `<div class="box ${cls}" style="left:${x0}px;top:${y0}px;width:${x1 - x0}px;height:${y1 - y0}px"><div class="t">${t}</div><div class="d">${d}</div></div>`;
+// A label anchored at (x, y): align "l" starts at x, "r" ends at x, "c" is centred on x.
+const lab = (x, y, html, align = "l", cls = "") => {
+  const pos = align === "l" ? `left:${x}px` : align === "r" ? `right:${W - x}px` : `left:${x}px;transform:translateX(-50%)`;
+  return `<div class="lbl ${cls} a${align}" style="${pos};top:${y}px">${html}</div>`;
+};
+
+const tiles = [
+  "Agent grants (WAG)", "Person grants (ID-JAG)",
+  "Client authentication", "Your rules",
+  "Replay protection", "Audit log",
+  "Own signed tokens", "SSH certificates",
+  "Cloud credentials", "Conformance suite",
 ];
-const itemH = 42, itemGap = 8, gPad = 10, gLabel = 26, gGap = 14;
-let gy = 112;
-const gboxes = groups.map((g) => {
-  const h = gLabel + gPad + g.items.length * itemH + (g.items.length - 1) * itemGap + gPad;
-  const b = { ...g, y: gy, h };
-  gy += h + gGap;
-  return b;
+const behaves = [
+  "Never forwards the grant.",
+  "Every credential is short-lived.",
+  "Your policy engine can only narrow your rules.",
+  "Fails closed on any error.",
+  "Logs which agent, or which person via which app.",
+];
+
+// Arrows (SVG). h = horizontal, v = vertical; dashed for key fetches.
+const A = [];
+const line = (x1, y1, x2, y2, kind = "g") => A.push({ x1, y1, x2, y2, kind });
+// 1: issuer -> caller
+line(xs.grey1, ISS.y1, xs.grey1, CALL.y0 - 1, "g");
+line(xs.rust1, ISS.y1, xs.rust1, CALL.y0 - 1, "r");
+// 2 / 4: caller <-> hub
+line(xs.grey2, CALL.y1, xs.grey2, HUB.y0 - 1, "g");
+line(xs.grey4, HUB.y0, xs.grey4, CALL.y1 + 1, "g");
+line(xs.rust2, CALL.y1, xs.rust2, HUB.y0 - 1, "r");
+line(xs.rust4, HUB.y0, xs.rust4, CALL.y1 + 1, "r");
+// 5: caller -> SSH servers
+line(xs.rust5, CALL.y1, xs.rust5, rightBoxes[0].y0 - 1, "r");
+// issuer public keys: one dashed line up from the hub, branching to both issuers
+const keyY = (ISS.y0 + ISS.y1) / 2;
+A.push({ path: `M${MID},${HUB.y0} V${keyY}`, kind: "d" });
+line(MID, keyY, LEFTHALF.x1 + 1, keyY, "d");
+line(MID, keyY, RIGHTHALF.x0 - 1, keyY, "d");
+// left column: out (hub -> system) and back (system -> hub)
+leftBoxes.forEach((b) => {
+  const k = b.key ? "r" : "g";
+  line(HUB.x0, b.y0 + 26, L.x1 + 1, b.y0 + 26, k);
+  line(L.x1, b.y0 + 50, HUB.x0 - 1, b.y0 + 50, k);
+});
+// right column: servers fetch the gateway's public keys
+rightBoxes.forEach((b) => { if (b.keys) line(RC.x0 + 16, (b.y0 + b.y1) / 2, HUB.x1 + 1, (b.y0 + b.y1) / 2, "d"); });
+// bottom: hub -> cloud, cloud -> hub
+clouds.forEach((c) => {
+  line(c.down[0], HUB.y1, c.down[0], CLOUD.y0 - 1, "g");
+  line(c.up[0], CLOUD.y0, c.up[0], HUB.y1 + 1, "g");
 });
 
-const resources = [
-  ["MCP servers", icon("modelcontextprotocol", "#000000")],
-  ["Kubernetes", icon("kubernetes", "#326CE5")],
-  ["SSH servers", ""],
-  ["Cloud APIs", ""],
-];
-const resW = (strip.w - 24 - 3 * 8) / 4;
-const a6x = [agent.x + 100, agent.x + 170];   // where each lane's "uses it" arrow leaves its agent
+const svg = `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    ${[["g", C.arrow], ["r", C.rust], ["d", C.arrow]].map(([id, c]) =>
+      `<marker id="m${id}" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="${c}"/></marker>`).join("")}
+  </defs>
+  ${A.map((a) => {
+    const stroke = a.kind === "r" ? C.rust : C.arrow;
+    const w = a.kind === "r" ? 2 : 1.25;
+    const dash = a.kind === "d" ? ` stroke-dasharray="5 4"` : "";
+    if (a.path) return `<path d="${a.path}" stroke="${stroke}" stroke-width="${w}" fill="none"${dash}/>`;
+    return `<line x1="${a.x1}" y1="${a.y1}" x2="${a.x2}" y2="${a.y2}" stroke="${stroke}" stroke-width="${w}"${dash} marker-end="url(#m${a.kind})"/>`;
+  }).join("\n  ")}
+</svg>`;
 
 const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; }
-  body { margin: 0; width: ${W}px; height: ${H}px; background: #fff; font-family: "DejaVu Sans", Helvetica, Arial, sans-serif; color: #1f2933; position: relative; }
-  .lane { position: absolute; left: 20px; width: 580px; border-radius: 14px; background: #f8fafc; border: 1.5px dashed #bcccdc; }
-  .lanelabel { position: absolute; left: 40px; font-size: 18px; color: #1f2933; }
-  .lanelabel .proto { color: #52606d; font-weight: 400; font-size: 15px; }
-  .box { position: absolute; border: 2px solid #9aa5b1; border-radius: 10px; background: #fff; padding: 12px 14px; }
-  .t { font-size: 17px; font-weight: 700; display: flex; align-items: center; white-space: nowrap; }
-  .d { font-size: 14.5px; color: #52606d; margin-top: 6px; line-height: 1.35; }
-  .d b { color: #1f2933; }
-  .gw { border: 3px solid #0f766e; background: #f0fdfa; padding: 18px 22px; }
-  .gw h1 { margin: 0 0 14px; font-size: 30px; color: #0f766e; }
-  .sec { background: #fff; border: 1.5px solid #5eead4; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; font-size: 16px; line-height: 1.45; }
-  .sec .h { font-weight: 700; color: #0f766e; font-size: 17px; display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
-  .log { font-family: "DejaVu Sans Mono", monospace; font-size: 14.5px; color: #0f766e; }
-  .group { position: absolute; border: 1.5px dashed #bcccdc; border-radius: 12px; background: #f8fafc; }
-  .glabel { position: absolute; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #52606d; font-weight: 700; }
-  .item { position: absolute; border: 2px solid #9aa5b1; border-radius: 8px; background: #fff; padding: 8px 12px; font-size: 15.5px; font-weight: 700; display: flex; align-items: center; }
-  .ic svg { width: 20px; height: 20px; vertical-align: middle; }
-  .ic { display: inline-block; margin-right: 8px; line-height: 0; }
-  .badge { display: inline-block; margin-right: 8px; font-weight: 800; font-size: 11px; border: 2px solid #232F3E; color: #232F3E; border-radius: 4px; padding: 1px 3px; line-height: 1.1; }
-  .num { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; border-radius: 11px; background: #0f766e; color: #fff; font-size: 12.5px; font-weight: 700; flex: none; }
-  .lbl { position: absolute; font-size: 14px; color: #323f4b; line-height: 1.3; display: flex; gap: 6px; align-items: center; justify-content: center; text-align: center; }
-  .side { position: absolute; font-size: 13px; color: #52606d; font-style: italic; }
+  body { margin: 0; width: ${W}px; height: ${H}px; background: ${C.bg}; position: relative; overflow: hidden;
+         font-family: Inter, "Helvetica Neue", Arial, sans-serif; color: ${C.ink}; -webkit-font-smoothing: antialiased; }
+  .region { position: absolute; border-radius: 12px; }
+  .self { background: ${C.self}; border: 1.5px solid ${C.line}; }
+  .managed { background: ${C.managedFill}; border: 1.5px dashed ${C.managed}; }
+  .pill { position: absolute; height: 20px; line-height: 20px; padding: 0 10px; border-radius: 10px; color: #fff;
+          font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  .box { position: absolute; background: #fff; border: 1.5px solid ${C.line}; border-radius: 6px; padding: 0 14px;
+         display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+  .box.dash { border-style: dashed; }
+  .box.key { border: 2px solid ${C.rust}; }
+  .box.key.dash { border-style: dashed; }
+  .box.solid { background: ${C.rust}; border-color: ${C.rust}; }
+  .box.solid .t, .box.solid .d { color: #fff; }
+  .t { font-size: 15px; font-weight: 700; line-height: 20px; white-space: nowrap; }
+  .d { font-size: 12px; color: ${C.sub}; line-height: 16px; margin-top: 2px; white-space: nowrap; }
+  .grp { position: absolute; background: #fbfcfd; border: 1.5px solid ${C.line}; border-radius: 8px; }
+  .cap { position: absolute; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: ${C.sub}; white-space: nowrap; }
+  .hub { position: absolute; background: ${C.hub}; border-radius: 10px; color: #fff; padding: 22px 24px; }
+  .hub h1 { margin: 0; font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -.01em; }
+  .hub .lead { font-size: 13px; line-height: 18px; color: #d7e3e7; margin-top: 2px; }
+  .hub .h { font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #b9ccd2; margin: 18px 0 8px; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { background: ${C.tile}; border-radius: 5px; height: 34px; line-height: 34px; padding: 0 12px; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; }
+  .hub ul { margin: 0; padding: 0; list-style: none; }
+  .hub li { font-size: 13px; line-height: 20px; color: #eef4f6; white-space: nowrap; }
+  .hub li::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 3px; background: #9fbcc5; margin: 0 9px 2px 1px; }
+  .lbl { position: absolute; font-size: 11.5px; line-height: 15px; color: #475569; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+  .lbl.ar { text-align: right; flex-direction: row-reverse; }
+  .lbl.r { color: ${C.rust}; font-weight: 600; }
+  .lbl .tx { display: block; }
+  .num { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 8px;
+         background: ${C.rust}; color: #fff; font-size: 10px; font-weight: 700; flex: none; }
+  .num.g { background: ${C.arrow}; }
 </style></head><body>
 
-${lanes.map((l, i) => {
-  const y = laneY[i];
-  return `<div class="lane" style="top:${y}px; height:${laneH}px"></div>
-<div class="lanelabel" style="top:${y + 14}px">${l.label}</div>
-<div class="box" style="left:${iss.x}px; top:${y + iss.dy}px; width:${iss.w}px; height:${iss.h[i]}px">${l.iss}</div>
-<div class="box" style="left:${agent.x}px; top:${y + agent.dy[i]}px; width:${agent.w}px; height:${agent.h}px">${l.agent}</div>`;
-}).join("")}
+<div class="region managed" style="left:${R.x0}px;top:${TOP.y0}px;width:${R.x1 - R.x0}px;height:${TOP.y1 - TOP.y0}px"></div>
+<div class="region self" style="left:${R.x0}px;top:${SELF.y0}px;width:${R.x1 - R.x0}px;height:${SELF.y1 - SELF.y0}px"></div>
+<div class="region managed" style="left:${R.x0}px;top:${BOT.y0}px;width:${R.x1 - R.x0}px;height:${BOT.y1 - BOT.y0}px"></div>
 
-<div class="group" style="left:${strip.x}px; top:${strip.y}px; width:${strip.w}px; height:${strip.h}px; background:#fff"></div>
-<div class="glabel" style="left:${strip.x + 12}px; top:${strip.y + 8}px">Your servers and APIs</div>
-${resources.map(([t, ic], j) => `<div class="item" style="left:${strip.x + 12 + j * (resW + 8)}px; top:${strip.y + 30}px; width:${resW}px; height:44px; font-size:13.5px; padding:6px 8px">${ic}<span>${t}</span></div>`).join("")}
+${box(LEFTHALF.x0, ISS.y0, LEFTHALF.x1, ISS.y1, "Agent platforms", "Claude Managed Agents, Claude Tag, Defakto or your own: sign a grant (WAG) naming one agent", "dash")}
+${box(RIGHTHALF.x0, ISS.y0, RIGHTHALF.x1, ISS.y1, "Company sign-in", "Okta, Entra ID or your own. Alice signs in once; it signs a grant (ID-JAG) naming her and the app", "dash key")}
+${box(LEFTHALF.x0, CALL.y0, LEFTHALF.x1, CALL.y1, "AI agent (triage-bot)", "works on its own; holds no stored keys")}
+${box(RIGHTHALF.x0, CALL.y0, RIGHTHALF.x1, CALL.y1, "App or agent (desk-agent)", "acts for Alice; authenticates as itself; holds none of her passwords or keys", "solid")}
 
-<div class="box gw" style="left:${gw.x}px; top:${gw.y}px; width:${gw.w}px; height:${gw.h}px">
+${leftBoxes.map((b) => box(L.x0, b.y0, L.x1, b.y1, b.t, b.d, b.key ? "key" : "")).join("\n")}
+
+<div class="grp" style="left:${GRP.x0}px;top:${GRP.y0}px;width:${GRP.x1 - GRP.x0}px;height:${GRP.y1 - GRP.y0}px"></div>
+<div class="cap" id="grpcap" style="left:${GRP.x0 + 16}px;top:${GRP.y0 + 14}px">Your servers and APIs</div>
+${rightBoxes.map((b) => box(RC.x0 + 16, b.y0, RC.x1 - 16, b.y1, b.t, b.d, b.key ? "key" : "")).join("\n")}
+
+<div class="hub" style="left:${HUB.x0}px;top:${HUB.y0}px;width:${HUB.x1 - HUB.x0}px;height:${HUB.y1 - HUB.y0}px">
   <h1>wag-gateway</h1>
-  <div class="sec"><div class="h">${n(3)}Checks</div>the ID is genuine, not expired, not reused; for a person, also the app</div>
-  <div class="sec"><div class="h">Your rules</div>which agent, or which person with which app, may get what; optionally also your own policy engine</div>
-  <div class="sec"><div class="h">${n(4)}Credential</div>a short-lived one from Vault, Entra, AWS and others, or its own signed token</div>
-  <div class="sec" style="margin-bottom:0"><div class="h">Audit</div><span class="log">agent triage-bot</span><br><span class="log">Alice via desk-agent</span></div>
+  <div class="lead">trades a signed ID for a short-lived credential</div>
+  <div class="h">What it does</div>
+  <div class="tiles">${tiles.map((t) => `<div class="tile">${t}</div>`).join("")}</div>
+  <div class="h">How it behaves</div>
+  <ul>${behaves.map((s) => `<li>${s}</li>`).join("")}</ul>
 </div>
 
-<div class="box" style="left:${pdp.x}px; top:${pdp.y}px; width:${pdp.w}px; height:${pdp.h}px; border-style:dashed">
-  <div class="t" style="font-size:16px">Your policy engine</div>
-  <div class="d" style="font-size:13.5px">optional; can only narrow your rules. OPA, Cedar, Cerbos… via AuthZEN</div>
-</div>
-<div class="group" style="left:${sys.x - 14}px; top:${gboxes[0].y - 42}px; width:${sys.w + 28}px; height:${gboxes[gboxes.length - 1].y + gboxes[gboxes.length - 1].h - gboxes[0].y + 56}px; background:#fff"></div>
-<div class="glabel" style="left:${sys.x}px; top:${gboxes[0].y - 30}px">Systems the gateway asks</div>
-${gboxes.map((g) => `<div class="group" style="left:${sys.x}px; top:${g.y}px; width:${sys.w}px; height:${g.h}px"></div>
-<div class="glabel" style="left:${sys.x + 12}px; top:${g.y + 9}px">${g.label}</div>
-${g.items.map(([t, ic], j) => `<div class="item" style="left:${sys.x + 12}px; top:${g.y + gLabel + gPad + j * (itemH + itemGap)}px; width:${sys.w - 24}px; height:${itemH}px">${ic}${t}</div>`).join("")}`).join("")}
+${clouds.map((c) => box(c.x0, CLOUD.y0, c.x1, CLOUD.y1, c.t, c.d, "dash")).join("\n")}
 
-<svg width="${W}" height="${H}" style="position:absolute; left:0; top:0" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3e4c59"/></marker>
-    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9aa5b1"/></marker>
-  </defs>
-  <g stroke="#3e4c59" stroke-width="2.4" fill="none">
-    ${laneY.map((y, i) => {
-      const ay = y + agent.dy[i];
-      return `
-    <line x1="${iss.x + iss.w}" y1="${ay + 50}" x2="${agent.x - 4}" y2="${ay + 50}" marker-end="url(#a)"/>
-    <line x1="${agent.x + agent.w}" y1="${ay + 34}" x2="${gw.x - 4}" y2="${ay + 34}" marker-end="url(#a)"/>
-    <line x1="${gw.x}" y1="${ay + 100}" x2="${agent.x + agent.w + 4}" y2="${ay + 100}" marker-end="url(#a)"/>
-    ${i === 0
-      ? `<line x1="${a6x[0]}" y1="${ay + agent.h}" x2="${a6x[0]}" y2="${strip.y - 4}" marker-end="url(#a)"/>`
-      : `<line x1="${a6x[1]}" y1="${ay}" x2="${a6x[1]}" y2="${strip.y + strip.h + 4}" marker-end="url(#a)"/>`}`;
-    }).join("")}
-    <line x1="${gw.x + gw.w}" y1="${pdp.y + 34}" x2="${pdp.x - 4}" y2="${pdp.y + 34}" marker-end="url(#a)"/>
-    <line x1="${pdp.x}" y1="${pdp.y + 86}" x2="${gw.x + gw.w + 4}" y2="${pdp.y + 86}" marker-end="url(#a)"/>
-    <line x1="${gw.x + gw.w}" y1="400" x2="${sys.x - 18}" y2="400" marker-end="url(#a)"/>
-    <line x1="${sys.x - 14}" y1="470" x2="${gw.x + gw.w + 4}" y2="470" marker-end="url(#a)"/>
-  </g>
-  <g stroke="#9aa5b1" stroke-width="1.8" fill="none" stroke-dasharray="6 5">
-    <line x1="${gw.x}" y1="${laneY[0] + 70}" x2="${iss.x + iss.w + 4}" y2="${laneY[0] + 70}" marker-end="url(#g)"/>
-    <line x1="${gw.x}" y1="${laneY[1] + 200}" x2="${iss.x + iss.w + 4}" y2="${laneY[1] + 200}" marker-end="url(#g)"/>
-  </g>
-</svg>
+${svg}
 
-${lanes.map((l, i) => {
-  const ay = laneY[i] + agent.dy[i];
-  return `<div class="lbl" style="left:${iss.x + iss.w}px; width:${agent.x - iss.x - iss.w}px; top:${ay + 50 - (i ? 60 : 44)}px; flex-direction:column; gap:2px; font-size:13px">${n(1)}<span>${l.a1}</span></div>
-<div class="lbl" style="left:${agent.x + agent.w}px; width:${gw.x - agent.x - agent.w}px; top:${ay + 8}px">${n(2)}<span>shows it</span></div>
-<div class="lbl" style="left:${agent.x + agent.w}px; width:${gw.x - agent.x - agent.w}px; top:${ay + 106}px">${n(5)}<span>credential</span></div>`;
-}).join("")}
-<div class="side" style="left:${agent.x - 70}px; top:${laneY[0] + 48}px">the gateway fetches the issuer's public keys</div>
-<div class="side" style="left:${agent.x - 70}px; top:${laneY[1] + 206}px">the gateway fetches the issuer's public keys</div>
-<div class="lbl" style="left:${a6x[0] + 8}px; top:${laneY[0] + agent.dy[0] + agent.h + 8}px">${n(6)}<span>uses it</span></div>
-<div class="lbl" style="left:${a6x[1] - 96}px; top:${strip.y + strip.h + 14}px">${n(6)}<span>uses it</span></div>
-<div class="lbl" style="left:${gw.x + gw.w}px; width:${pdp.x - gw.x - gw.w}px; top:${pdp.y + 6}px; font-size:13px">allowed?</div>
-<div class="lbl" style="left:${gw.x + gw.w}px; width:${pdp.x - gw.x - gw.w}px; top:${pdp.y + 92}px; font-size:13px">yes / no</div>
-<div class="lbl" style="left:${gw.x + gw.w}px; width:${sys.x - 14 - gw.x - gw.w}px; top:372px">${n(4)}<span>asks for a credential</span></div>
-<div class="lbl" style="left:${gw.x + gw.w}px; width:${sys.x - 14 - gw.x - gw.w}px; top:478px; font-size:13px">SSH certificate, cloud<br>credentials or a token</div>
+<div class="pill" id="pilltop" style="right:${W - R.x1 + 16}px;top:${TOP.y0 - 10}px;background:${C.pillManaged}">Managed</div>
+<div class="pill" id="pillself" style="right:${W - R.x1 + 16}px;top:${SELF.y0 - 10}px;background:${C.pillSelf}">Self-hosted</div>
+<div class="pill" id="pillbot" style="right:${W - R.x1 + 16}px;top:${BOT.y0 - 10}px;background:${C.pillManaged}">Managed</div>
+
+${lab(xs.grey1 + 8, 137, `${num(1, 1)}<span class="tx">signed ID</span>`)}
+${lab(xs.rust1 + 8, 137, `${num(1)}<span class="tx">signed ID naming Alice</span>`, "l", "r")}
+${lab(MID + 8, 137, `<span class="tx">fetches issuer public keys</span>`)}
+
+${lab(xs.grey4 - 8, 254, `<span class="tx">credential<br>back</span>${num(4, 1)}`, "r")}
+${lab(xs.grey2 + 8, 254, `${num(2, 1)}<span class="tx">presents it</span>`)}
+${lab(xs.rust2 - 8, 254, `<span class="tx">presents it, then<br>its SSH public key</span>${num(2)}`, "r", "r")}
+${lab(xs.rust4 + 8, 254, `${num(4)}<span class="tx">credential back</span>`, "l", "r")}
+${lab(xs.rust5 - 8, 254, `<span class="tx">uses it</span>${num(5)}`, "r", "r")}
+
+${leftBoxes.map((b) => {
+  const k = b.key ? "r" : "";
+  const [o, n] = b.out;
+  return lab((L.x1 + HUB.x0) / 2, b.y0 + 7, `${n ? num(n) : ""}<span class="tx">${o}</span>`, "c", k) +
+    lab((L.x1 + HUB.x0) / 2, b.y0 + 54, `<span class="tx">${b.back}</span>`, "c", k);
+}).join("\n")}
+
+${rightBoxes.filter((b) => b.keys).map((b) =>
+  lab((HUB.x1 + RC.x0) / 2, (b.y0 + b.y1) / 2 - 19, `<span class="tx">fetch its public keys</span>`, "c")).join("\n")}
+
+${clouds.map((c) =>
+  lab(c.down[0] - 8, SELF.y1 + 5, `<span class="tx">${c.down[1]}</span>`, "r") +
+  lab(c.up[0] + 8, SELF.y1 + 5, `<span class="tx">${c.up[1]}</span>`, "l")).join("\n")}
 </body></html>`;
 
 (async () => {
-  const out = path.join(dir, "..", "..", "docs", "media");
-  fs.writeFileSync(path.join(dir, "architecture.html"), html);
+  const out = path.join(dir(), "..", "..", "docs", "media", "architecture.png");
+  fs.writeFileSync(path.join(dir(), "architecture.html"), html);
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 2 });
   await page.setContent(html);
-  await page.screenshot({ path: path.join(out, "architecture.png") });
+  await page.evaluate(() => document.fonts.ready);
+  // Self-check: no text overflowing a box, no label overlapping a box or another label.
+  const problems = await page.evaluate(() => {
+    const p = [];
+    const r = (e) => e.getBoundingClientRect();
+    const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    for (const e of document.querySelectorAll(".box, .tile, .hub, .hub li")) {
+      if (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1) p.push("overflow: " + e.textContent.trim().slice(0, 40));
+    }
+    for (const b of document.querySelectorAll(".box")) {
+      for (const c of b.children) if (r(c).right > r(b).right - 10) p.push("tight: " + c.textContent.slice(0, 40));
+    }
+    const lbls = [...document.querySelectorAll(".lbl, .pill, .cap")];
+    const solids = [...document.querySelectorAll(".box, .hub, .pill, .cap")];
+    lbls.forEach((a, i) => {
+      for (const b of lbls.slice(i + 1)) if (hit(r(a), r(b))) p.push("labels overlap: " + a.textContent + " / " + b.textContent);
+      if (a.classList.contains("lbl")) for (const b of solids) if (hit(r(a), r(b))) p.push("label on box: " + a.textContent + " / " + b.textContent.slice(0, 30));
+    });
+    // Labels must not sit on an arrow line.
+    for (const l of document.querySelectorAll("svg > line, svg > path")) {
+      const lb = r(l);
+      for (const a of document.querySelectorAll(".lbl")) if (hit(r(a), { left: lb.left - 2, right: lb.right + 2, top: lb.top - 2, bottom: lb.bottom + 2 })) p.push("label on arrow: " + a.textContent);
+    }
+    const cap = r(document.getElementById("grpcap")), pill = r(document.getElementById("pillself"));
+    p.push(`info: group caption ends at ${Math.round(cap.right)}, self-hosted pill starts at ${Math.round(pill.left)}`);
+    return p;
+  });
+  for (const m of problems) console.log(m);
+  await page.screenshot({ path: out });
   await browser.close();
   console.log("wrote docs/media/architecture.png");
 })();
+
+function dir() { return __dirname; }

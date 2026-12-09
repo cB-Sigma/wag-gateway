@@ -1,100 +1,136 @@
 <!doctype html><html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; }
-  body { margin: 0; width: 1620px; height: 680px; background: #fff; font-family: "DejaVu Sans", Helvetica, Arial, sans-serif; color: #1f2933; position: relative; }
-  .lane { position: absolute; left: 20px; width: 580px; border-radius: 14px; background: #f8fafc; border: 1.5px dashed #bcccdc; }
-  .lanelabel { position: absolute; left: 40px; font-size: 18px; color: #1f2933; }
-  .lanelabel .proto { color: #52606d; font-weight: 400; font-size: 15px; }
-  .box { position: absolute; border: 2px solid #9aa5b1; border-radius: 10px; background: #fff; padding: 12px 14px; }
-  .t { font-size: 17px; font-weight: 700; display: flex; align-items: center; white-space: nowrap; }
-  .d { font-size: 14.5px; color: #52606d; margin-top: 6px; line-height: 1.35; }
-  .d b { color: #1f2933; }
-  .gw { border: 3px solid #0f766e; background: #f0fdfa; padding: 18px 22px; }
-  .gw h1 { margin: 0 0 14px; font-size: 30px; color: #0f766e; }
-  .sec { background: #fff; border: 1.5px solid #5eead4; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; font-size: 16px; line-height: 1.45; }
-  .sec .h { font-weight: 700; color: #0f766e; font-size: 17px; display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
-  .log { font-family: "DejaVu Sans Mono", monospace; font-size: 14.5px; color: #0f766e; }
-  .group { position: absolute; border: 1.5px dashed #bcccdc; border-radius: 12px; background: #f8fafc; }
-  .glabel { position: absolute; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #52606d; font-weight: 700; }
-  .item { position: absolute; border: 2px solid #9aa5b1; border-radius: 8px; background: #fff; padding: 8px 12px; font-size: 15.5px; font-weight: 700; display: flex; align-items: center; }
-  .ic svg { width: 20px; height: 20px; vertical-align: middle; }
-  .ic { display: inline-block; margin-right: 8px; line-height: 0; }
-  .badge { display: inline-block; margin-right: 8px; font-weight: 800; font-size: 11px; border: 2px solid #232F3E; color: #232F3E; border-radius: 4px; padding: 1px 3px; line-height: 1.1; }
-  .num { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; border-radius: 11px; background: #0f766e; color: #fff; font-size: 12.5px; font-weight: 700; flex: none; }
-  .lbl { position: absolute; font-size: 14px; color: #323f4b; line-height: 1.3; display: flex; gap: 6px; align-items: center; justify-content: center; text-align: center; }
-  .side { position: absolute; font-size: 13px; color: #52606d; font-style: italic; }
+  body { margin: 0; width: 1600px; height: 1006px; background: #f7f5f2; position: relative; overflow: hidden;
+         font-family: Inter, "Helvetica Neue", Arial, sans-serif; color: #1f2933; -webkit-font-smoothing: antialiased; }
+  .region { position: absolute; border-radius: 12px; }
+  .self { background: #eef3f6; border: 1.5px solid #8fa3b0; }
+  .managed { background: #fbf1ec; border: 1.5px dashed #c2714f; }
+  .pill { position: absolute; height: 20px; line-height: 20px; padding: 0 10px; border-radius: 10px; color: #fff;
+          font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  .box { position: absolute; background: #fff; border: 1.5px solid #8fa3b0; border-radius: 6px; padding: 0 14px;
+         display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+  .box.dash { border-style: dashed; }
+  .box.key { border: 2px solid #b5532e; }
+  .box.key.dash { border-style: dashed; }
+  .box.solid { background: #b5532e; border-color: #b5532e; }
+  .box.solid .t, .box.solid .d { color: #fff; }
+  .t { font-size: 15px; font-weight: 700; line-height: 20px; white-space: nowrap; }
+  .d { font-size: 12px; color: #6b7280; line-height: 16px; margin-top: 2px; white-space: nowrap; }
+  .grp { position: absolute; background: #fbfcfd; border: 1.5px solid #8fa3b0; border-radius: 8px; }
+  .cap { position: absolute; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #6b7280; white-space: nowrap; }
+  .hub { position: absolute; background: #3b5f6b; border-radius: 10px; color: #fff; padding: 22px 24px; }
+  .hub h1 { margin: 0; font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -.01em; }
+  .hub .lead { font-size: 13px; line-height: 18px; color: #d7e3e7; margin-top: 2px; }
+  .hub .h { font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #b9ccd2; margin: 18px 0 8px; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { background: #4d6f7a; border-radius: 5px; height: 34px; line-height: 34px; padding: 0 12px; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; }
+  .hub ul { margin: 0; padding: 0; list-style: none; }
+  .hub li { font-size: 13px; line-height: 20px; color: #eef4f6; white-space: nowrap; }
+  .hub li::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 3px; background: #9fbcc5; margin: 0 9px 2px 1px; }
+  .lbl { position: absolute; font-size: 11.5px; line-height: 15px; color: #475569; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+  .lbl.ar { text-align: right; flex-direction: row-reverse; }
+  .lbl.r { color: #b5532e; font-weight: 600; }
+  .lbl .tx { display: block; }
+  .num { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 8px;
+         background: #b5532e; color: #fff; font-size: 10px; font-weight: 700; flex: none; }
+  .num.g { background: #64748b; }
 </style></head><body>
 
-<div class="lane" style="top:20px; height:260px"></div>
-<div class="lanelabel" style="top:34px">An agent working <b>on its own</b> <span class="proto">(WAG)</span></div>
-<div class="box" style="left:40px; top:72px; width:192px; height:140px"><div class="t">Agent platform</div><div class="d">Claude Managed Agents, Claude Tag, Defakto or your own</div></div>
-<div class="box" style="left:344px; top:106px; width:196px; height:130px"><div class="t">AI agent</div><div class="d"><b>triage-bot</b>, working on its own. No stored keys.</div></div><div class="lane" style="top:400px; height:260px"></div>
-<div class="lanelabel" style="top:414px">An agent working <b>for a person</b> <span class="proto">(ID-JAG)</span></div>
-<div class="box" style="left:40px; top:452px; width:192px; height:162px"><div class="t">Company sign-in</div><div class="d">Okta, Entra ID or your own identity provider. Alice signs in once.</div></div>
-<div class="box" style="left:344px; top:456px; width:196px; height:130px"><div class="t">App or agent</div><div class="d"><b>desk-agent</b>, acting for Alice. Holds none of her passwords or keys.</div></div>
+<div class="region managed" style="left:32px;top:24px;width:1536px;height:104px"></div>
+<div class="region self" style="left:32px;top:296px;width:1536px;height:534px"></div>
+<div class="region managed" style="left:32px;top:878px;width:1536px;height:104px"></div>
 
-<div class="group" style="left:20px; top:296px; width:580px; height:88px; background:#fff"></div>
-<div class="glabel" style="left:32px; top:304px">Your servers and APIs</div>
-<div class="item" style="left:32px; top:326px; width:133px; height:44px; font-size:13.5px; padding:6px 8px"><span class="ic"><svg fill="#000000" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M13.85 0a4.16 4.16 0 0 0-2.95 1.217L1.456 10.66a.835.835 0 0 0 0 1.18.835.835 0 0 0 1.18 0l9.442-9.442a2.49 2.49 0 0 1 3.541 0 2.49 2.49 0 0 1 0 3.541L8.59 12.97l-.1.1a.835.835 0 0 0 0 1.18.835.835 0 0 0 1.18 0l.1-.098 7.03-7.034a2.49 2.49 0 0 1 3.542 0l.049.05a2.49 2.49 0 0 1 0 3.54l-8.54 8.54a1.96 1.96 0 0 0 0 2.755l1.753 1.753a.835.835 0 0 0 1.18 0 .835.835 0 0 0 0-1.18l-1.753-1.753a.266.266 0 0 1 0-.394l8.54-8.54a4.185 4.185 0 0 0 0-5.9l-.05-.05a4.16 4.16 0 0 0-2.95-1.218c-.2 0-.401.02-.6.048a4.17 4.17 0 0 0-1.17-3.552A4.16 4.16 0 0 0 13.85 0m0 3.333a.84.84 0 0 0-.59.245L6.275 10.56a4.186 4.186 0 0 0 0 5.902 4.186 4.186 0 0 0 5.902 0L19.16 9.48a.835.835 0 0 0 0-1.18.835.835 0 0 0-1.18 0l-6.985 6.984a2.49 2.49 0 0 1-3.54 0 2.49 2.49 0 0 1 0-3.54l6.983-6.985a.835.835 0 0 0 0-1.18.84.84 0 0 0-.59-.245"/></svg></span><span>MCP servers</span></div><div class="item" style="left:173px; top:326px; width:133px; height:44px; font-size:13.5px; padding:6px 8px"><span class="ic"><svg fill="#326CE5" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M10.204 14.35l.007.01-.999 2.413a5.171 5.171 0 0 1-2.075-2.597l2.578-.437.004.005a.44.44 0 0 1 .484.606zm-.833-2.129a.44.44 0 0 0 .173-.756l.002-.011L7.585 9.7a5.143 5.143 0 0 0-.73 3.255l2.514-.725.002-.009zm1.145-1.98a.44.44 0 0 0 .699-.337l.01-.005.15-2.62a5.144 5.144 0 0 0-3.01 1.442l2.147 1.523.004-.002zm.76 2.75l.723.349.722-.347.18-.78-.5-.623h-.804l-.5.623.179.779zm1.5-3.095a.44.44 0 0 0 .7.336l.008.003 2.134-1.513a5.188 5.188 0 0 0-2.992-1.442l.148 2.615.002.001zm10.876 5.97l-5.773 7.181a1.6 1.6 0 0 1-1.248.594l-9.261.003a1.6 1.6 0 0 1-1.247-.596l-5.776-7.18a1.583 1.583 0 0 1-.307-1.34L2.1 5.573c.108-.47.425-.864.863-1.073L11.305.513a1.606 1.606 0 0 1 1.385 0l8.345 3.985c.438.209.755.604.863 1.073l2.062 8.955c.108.47-.005.963-.308 1.34zm-3.289-2.057c-.042-.01-.103-.026-.145-.034-.174-.033-.315-.025-.479-.038-.35-.037-.638-.067-.895-.148-.105-.04-.18-.165-.216-.216l-.201-.059a6.45 6.45 0 0 0-.105-2.332 6.465 6.465 0 0 0-.936-2.163c.052-.047.15-.133.177-.159.008-.09.001-.183.094-.282.197-.185.444-.338.743-.522.142-.084.273-.137.415-.242.032-.024.076-.062.11-.089.24-.191.295-.52.123-.736-.172-.216-.506-.236-.745-.045-.034.027-.08.062-.111.088-.134.116-.217.23-.33.35-.246.25-.45.458-.673.609-.097.056-.239.037-.303.033l-.19.135a6.545 6.545 0 0 0-4.146-2.003l-.012-.223c-.065-.062-.143-.115-.163-.25-.022-.268.015-.557.057-.905.023-.163.061-.298.068-.475.001-.04-.001-.099-.001-.142 0-.306-.224-.555-.5-.555-.275 0-.499.249-.499.555l.001.014c0 .041-.002.092 0 .128.006.177.044.312.067.475.042.348.078.637.056.906a.545.545 0 0 1-.162.258l-.012.211a6.424 6.424 0 0 0-4.166 2.003 8.373 8.373 0 0 1-.18-.128c-.09.012-.18.04-.297-.029-.223-.15-.427-.358-.673-.608-.113-.12-.195-.234-.329-.349-.03-.026-.077-.062-.111-.088a.594.594 0 0 0-.348-.132.481.481 0 0 0-.398.176c-.172.216-.117.546.123.737l.007.005.104.083c.142.105.272.159.414.242.299.185.546.338.743.522.076.082.09.226.1.288l.16.143a6.462 6.462 0 0 0-1.02 4.506l-.208.06c-.055.072-.133.184-.215.217-.257.081-.546.11-.895.147-.164.014-.305.006-.48.039-.037.007-.09.02-.133.03l-.004.002-.007.002c-.295.071-.484.342-.423.608.061.267.349.429.645.365l.007-.001.01-.003.129-.029c.17-.046.294-.113.448-.172.33-.118.604-.217.87-.256.112-.009.23.069.288.101l.217-.037a6.5 6.5 0 0 0 2.88 3.596l-.09.218c.033.084.069.199.044.282-.097.252-.263.517-.452.813-.091.136-.185.242-.268.399-.02.037-.045.095-.064.134-.128.275-.034.591.213.71.248.12.556-.007.69-.282v-.002c.02-.039.046-.09.062-.127.07-.162.094-.301.144-.458.132-.332.205-.68.387-.897.05-.06.13-.082.215-.105l.113-.205a6.453 6.453 0 0 0 4.609.012l.106.192c.086.028.18.042.256.155.136.232.229.507.342.84.05.156.074.295.145.457.016.037.043.09.062.129.133.276.442.402.69.282.247-.118.341-.435.213-.71-.02-.039-.045-.096-.065-.134-.083-.156-.177-.261-.268-.398-.19-.296-.346-.541-.443-.793-.04-.13.007-.21.038-.294-.018-.022-.059-.144-.083-.202a6.499 6.499 0 0 0 2.88-3.622c.064.01.176.03.213.038.075-.05.144-.114.28-.104.266.039.54.138.87.256.154.06.277.128.448.173.036.01.088.019.13.028l.009.003.007.001c.297.064.584-.098.645-.365.06-.266-.128-.537-.423-.608zM16.4 9.701l-1.95 1.746v.005a.44.44 0 0 0 .173.757l.003.01 2.526.728a5.199 5.199 0 0 0-.108-1.674A5.208 5.208 0 0 0 16.4 9.7zm-4.013 5.325a.437.437 0 0 0-.404-.232.44.44 0 0 0-.372.233h-.002l-1.268 2.292a5.164 5.164 0 0 0 3.326.003l-1.27-2.296h-.01zm1.888-1.293a.44.44 0 0 0-.27.036.44.44 0 0 0-.214.572l-.003.004 1.01 2.438a5.15 5.15 0 0 0 2.081-2.615l-2.6-.44-.004.005z"/></svg></span><span>Kubernetes</span></div><div class="item" style="left:314px; top:326px; width:133px; height:44px; font-size:13.5px; padding:6px 8px"><span>SSH servers</span></div><div class="item" style="left:455px; top:326px; width:133px; height:44px; font-size:13.5px; padding:6px 8px"><span>Cloud APIs</span></div>
+<div class="box dash" style="left:48px;top:40px;width:712px;height:72px"><div class="t">Agent platforms</div><div class="d">Claude Managed Agents, Claude Tag, Defakto or your own: sign a grant (WAG) naming one agent</div></div>
+<div class="box dash key" style="left:840px;top:40px;width:712px;height:72px"><div class="t">Company sign-in</div><div class="d">Okta, Entra ID or your own. Alice signs in once; it signs a grant (ID-JAG) naming her and the app</div></div>
+<div class="box " style="left:48px;top:168px;width:712px;height:72px"><div class="t">AI agent (triage-bot)</div><div class="d">works on its own; holds no stored keys</div></div>
+<div class="box solid" style="left:840px;top:168px;width:712px;height:72px"><div class="t">App or agent (desk-agent)</div><div class="d">acts for Alice; authenticates as itself; holds none of her passwords or keys</div></div>
 
-<div class="box gw" style="left:640px; top:30px; width:380px; height:630px">
+<div class="box key" style="left:48px;top:336px;width:300px;height:76px"><div class="t">HashiCorp Vault</div><div class="d">secrets and SSH CA</div></div>
+<div class="box " style="left:48px;top:434.5px;width:300px;height:76px"><div class="t">OpenBao</div><div class="d">secrets and SSH CA</div></div>
+<div class="box " style="left:48px;top:533px;width:300px;height:76px"><div class="t">Keycloak</div><div class="d">identity provider</div></div>
+<div class="box " style="left:48px;top:631.5px;width:300px;height:76px"><div class="t">Ory Hydra</div><div class="d">OAuth server</div></div>
+<div class="box " style="left:48px;top:730px;width:300px;height:76px"><div class="t">Your policy engine:</div><div class="d">OPA, Cedar… via AuthZEN</div></div>
+
+<div class="grp" style="left:1252px;top:336px;width:300px;height:470px"></div>
+<div class="cap" id="grpcap" style="left:1268px;top:350px">Your servers and APIs</div>
+<div class="box key" style="left:1268px;top:376px;width:268px;height:91.5px"><div class="t">SSH servers</div><div class="d">trust the Vault/OpenBao SSH CA</div></div>
+<div class="box " style="left:1268px;top:483.5px;width:268px;height:91.5px"><div class="t">MCP servers</div><div class="d">check its tokens</div></div>
+<div class="box " style="left:1268px;top:591px;width:268px;height:91.5px"><div class="t">Kubernetes</div><div class="d">the API server checks its tokens</div></div>
+<div class="box " style="left:1268px;top:698.5px;width:268px;height:91.5px"><div class="t">APIs</div><div class="d">check its tokens, or the cloud's</div></div>
+
+<div class="hub" style="left:504px;top:336px;width:592px;height:470px">
   <h1>wag-gateway</h1>
-  <div class="sec"><div class="h"><span class="num">3</span>Checks</div>the ID is genuine, not expired, not reused; for a person, also the app</div>
-  <div class="sec"><div class="h">Your rules</div>which agent, or which person with which app, may get what; optionally also your own policy engine</div>
-  <div class="sec"><div class="h"><span class="num">4</span>Credential</div>a short-lived one from Vault, Entra, AWS and others, or its own signed token</div>
-  <div class="sec" style="margin-bottom:0"><div class="h">Audit</div><span class="log">agent triage-bot</span><br><span class="log">Alice via desk-agent</span></div>
+  <div class="lead">trades a signed ID for a short-lived credential</div>
+  <div class="h">What it does</div>
+  <div class="tiles"><div class="tile">Agent grants (WAG)</div><div class="tile">Person grants (ID-JAG)</div><div class="tile">Client authentication</div><div class="tile">Your rules</div><div class="tile">Replay protection</div><div class="tile">Audit log</div><div class="tile">Own signed tokens</div><div class="tile">SSH certificates</div><div class="tile">Cloud credentials</div><div class="tile">Conformance suite</div></div>
+  <div class="h">How it behaves</div>
+  <ul><li>Never forwards the grant.</li><li>Every credential is short-lived.</li><li>Your policy engine can only narrow your rules.</li><li>Fails closed on any error.</li><li>Logs which agent, or which person via which app.</li></ul>
 </div>
 
-<div class="box" style="left:1100px; top:214px; width:200px; height:120px; border-style:dashed">
-  <div class="t" style="font-size:16px">Your policy engine</div>
-  <div class="d" style="font-size:13.5px">optional; can only narrow your rules. OPA, Cedar, Cerbos… via AuthZEN</div>
-</div>
-<div class="group" style="left:1336px; top:70px; width:278px; height:548px; background:#fff"></div>
-<div class="glabel" style="left:1350px; top:82px">Systems the gateway asks</div>
-<div class="group" style="left:1350px; top:112px; width:250px; height:138px"></div>
-<div class="glabel" style="left:1362px; top:121px">Secrets and SSH CA</div>
-<div class="item" style="left:1362px; top:148px; width:226px; height:42px"><span class="ic"><svg fill="#000000" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 0l11.955 24L24 0zm13.366 4.827h1.393v1.38h-1.393zm-2.77 5.569H9.22V8.993h1.389zm0-2.087H9.22V6.906h1.389zm0-2.086H9.22V4.819h1.389zm2.087 6.263h-1.377V11.08h1.388zm0-2.09h-1.377V8.993h1.388zm0-2.087h-1.377V6.906h1.388zm0-2.086h-1.377V4.819h1.388zm.683.683h1.393v1.389h-1.393zm0 3.475V8.993h1.389v1.388Z"/></svg></span>HashiCorp Vault</div><div class="item" style="left:1362px; top:198px; width:226px; height:42px"><span class="ic"><svg fill="#5C6BC0" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M11.997 4.631a3 3 0 0 0-.309.02c-3.277.098-6.427 1.737-8.084 4.74a8.2 8.2 0 0 0-.99 3.117C.922 13.256 0 14.185 0 15.142c0 1.12 1.264 2.196 3.515 2.989 2.25.793 5.302 1.238 8.485 1.238s6.235-.445 8.485-1.238S24 16.263 24 15.14c0-.956-.922-1.885-2.614-2.633a8.2 8.2 0 0 0-.99-3.117c-1.657-3.003-4.807-4.642-8.084-4.74a3 3 0 0 0-.315-.02m.9 2.09.037.02c.354.198.687.488.737.547.317.38.74 1.09.74 1.473a.896.896 0 0 0 1.793 0 3.24 3.24 0 0 0-.322-1.39 7.2 7.2 0 0 1 2.945 2.886c.676 1.226.902 2.634.75 3.605-.077.486-.244.847-.419 1.046s-.32.278-.622.278H5.464c-.301 0-.447-.079-.622-.278-.175-.2-.342-.56-.419-1.046-.152-.97.074-2.38.75-3.605A7.2 7.2 0 0 1 8.118 7.37a3.24 3.24 0 0 0-.322 1.39.896.896 0 0 0 1.792 0c0-.382.424-1.093.741-1.473a3.7 3.7 0 0 1 .775-.567v2.04a.896.896 0 1 0 1.792 0zm2.141 3.523a1.38 1.38 0 0 0-1.138.61c-.21.309-.278.562.151.827.28.173.605.11.795.016.124-.06.17-.107.387-.007.439.203.695.193.948-.017.284-.236.236-.58.023-.83-.306-.359-.72-.591-1.166-.599m-6.797.017c-.445.007-.86.24-1.167.6-.213.25-.26.593.024.829.253.21.51.22.948.017.217-.1.263-.053.386.007.191.093.516.156.796-.016.429-.265.36-.519.15-.827a1.38 1.38 0 0 0-1.137-.61"/></svg></span>OpenBao</div><div class="group" style="left:1350px; top:264px; width:250px; height:188px"></div>
-<div class="glabel" style="left:1362px; top:273px">Identity providers</div>
-<div class="item" style="left:1362px; top:300px; width:226px; height:42px"><span class="ic"><svg fill="#4D4D4D" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="m18.742 1.182-12.493.002C4.155 4.784 2.079 8.393 0 12.002c2.071 3.612 4.162 7.214 6.252 10.816l12.49-.004 3.089-5.404h2.158v-.002H24L23.996 6.59h-2.168zM8.327 4.792h2.081l1.04 1.8-3.12 5.413 3.117 5.403-1.035 1.81H8.327a2047.566 2047.566 0 0 0-4.168-7.204C5.547 9.606 6.937 7.2 8.327 4.792Zm6.241 0 2.086.003c1.393 2.405 2.78 4.813 4.166 7.222l-4.167 7.2h-2.08c-.382-.562-1.038-1.808-1.038-1.808l3.123-5.405-3.124-5.413z"/></svg></span>Keycloak</div><div class="item" style="left:1362px; top:350px; width:226px; height:42px"><span class="ic"><svg fill="#5528FF" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12m-6-.75V3l6-3 6 3v2.25l-6-3zm12 13.5V21l-6 3-6-3v-2.25l6 3z"/></svg></span>Ory Hydra</div><div class="item" style="left:1362px; top:400px; width:226px; height:42px"><span class="ic"><svg id="bdb56329-4717-4410-aa13-4505ecaa4e46" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18"><defs><linearGradient id="ba2610c3-a45a-4e7e-a0c0-285cfd7e005d" x1="13.25" y1="13.02" x2="8.62" y2="4.25" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1988d9" /><stop offset="0.9" stop-color="#54aef0" /></linearGradient><linearGradient id="bd8f618b-4f2f-4cb7-aff0-2fd2d211326d" x1="11.26" y1="10.47" x2="14.46" y2="15.99" gradientUnits="userSpaceOnUse"><stop offset="0.1" stop-color="#54aef0" /><stop offset="0.29" stop-color="#4fabee" /><stop offset="0.51" stop-color="#41a2e9" /><stop offset="0.74" stop-color="#2a93e0" /><stop offset="0.88" stop-color="#1988d9" /></linearGradient></defs><polygon points="1.01 10.19 8.93 15.33 16.99 10.17 18 11.35 8.93 17.19 0 11.35 1.01 10.19" fill="#50e6ff" /><polygon points="1.61 9.53 8.93 0.81 16.4 9.54 8.93 14.26 1.61 9.53" fill="#fff" /><polygon points="8.93 0.81 8.93 14.26 1.61 9.53 8.93 0.81" fill="#50e6ff" /><polygon points="8.93 0.81 8.93 14.26 16.4 9.54 8.93 0.81" fill="url(#ba2610c3-a45a-4e7e-a0c0-285cfd7e005d)" /><polygon points="8.93 7.76 16.4 9.54 8.93 14.26 8.93 7.76" fill="#53b1e0" /><polygon points="8.93 14.26 1.61 9.53 8.93 7.76 8.93 14.26" fill="#9cebff" /><polygon points="8.93 17.19 18 11.35 16.99 10.17 8.93 15.33 8.93 17.19" fill="url(#bd8f618b-4f2f-4cb7-aff0-2fd2d211326d)" /></svg></span>Microsoft Entra ID</div><div class="group" style="left:1350px; top:466px; width:250px; height:138px"></div>
-<div class="glabel" style="left:1362px; top:475px">Clouds</div>
-<div class="item" style="left:1362px; top:502px; width:226px; height:42px"><span class="badge">AWS</span>AWS IAM</div><div class="item" style="left:1362px; top:552px; width:226px; height:42px"><span class="ic"><svg fill="#4285F4" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12.19 2.38a9.344 9.344 0 0 0-9.234 6.893c.053-.02-.055.013 0 0-3.875 2.551-3.922 8.11-.247 10.941l.006-.007-.007.03a6.717 6.717 0 0 0 4.077 1.356h5.173l.03.03h5.192c6.687.053 9.376-8.605 3.835-12.35a9.365 9.365 0 0 0-2.821-4.552l-.043.043.006-.05A9.344 9.344 0 0 0 12.19 2.38zm-.358 4.146c1.244-.04 2.518.368 3.486 1.15a5.186 5.186 0 0 1 1.862 4.078v.518c3.53-.07 3.53 5.262 0 5.193h-5.193l-.008.009v-.04H6.785a2.59 2.59 0 0 1-1.067-.23h.001a2.597 2.597 0 1 1 3.437-3.437l3.013-3.012A6.747 6.747 0 0 0 8.11 8.24c.018-.01.04-.026.054-.023a5.186 5.186 0 0 1 3.67-1.69z"/></svg></span>Google Cloud</div>
+<div class="box dash" style="left:48px;top:894px;width:552px;height:72px"><div class="t">Microsoft Entra ID</div><div class="d">through the gateway's federated credential</div></div>
+<div class="box dash" style="left:632px;top:894px;width:336px;height:72px"><div class="t">AWS IAM (STS)</div><div class="d">temporary credentials for an IAM role</div></div>
+<div class="box dash" style="left:1000px;top:894px;width:552px;height:72px"><div class="t">Google Cloud</div><div class="d">Workload Identity Federation</div></div>
 
-<svg width="1620" height="680" style="position:absolute; left:0; top:0" xmlns="http://www.w3.org/2000/svg">
+<svg width="1600" height="1006" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3e4c59"/></marker>
-    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9aa5b1"/></marker>
+    <marker id="mg" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#64748b"/></marker><marker id="mr" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#b5532e"/></marker><marker id="md" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#64748b"/></marker>
   </defs>
-  <g stroke="#3e4c59" stroke-width="2.4" fill="none">
-    
-    <line x1="232" y1="156" x2="340" y2="156" marker-end="url(#a)"/>
-    <line x1="540" y1="140" x2="636" y2="140" marker-end="url(#a)"/>
-    <line x1="640" y1="206" x2="544" y2="206" marker-end="url(#a)"/>
-    <line x1="444" y1="236" x2="444" y2="292" marker-end="url(#a)"/>
-    <line x1="232" y1="506" x2="340" y2="506" marker-end="url(#a)"/>
-    <line x1="540" y1="490" x2="636" y2="490" marker-end="url(#a)"/>
-    <line x1="640" y1="556" x2="544" y2="556" marker-end="url(#a)"/>
-    <line x1="514" y1="456" x2="514" y2="388" marker-end="url(#a)"/>
-    <line x1="1020" y1="248" x2="1096" y2="248" marker-end="url(#a)"/>
-    <line x1="1100" y1="300" x2="1024" y2="300" marker-end="url(#a)"/>
-    <line x1="1020" y1="400" x2="1332" y2="400" marker-end="url(#a)"/>
-    <line x1="1336" y1="470" x2="1024" y2="470" marker-end="url(#a)"/>
-  </g>
-  <g stroke="#9aa5b1" stroke-width="1.8" fill="none" stroke-dasharray="6 5">
-    <line x1="640" y1="90" x2="236" y2="90" marker-end="url(#g)"/>
-    <line x1="640" y1="600" x2="236" y2="600" marker-end="url(#g)"/>
-  </g>
+  <line x1="404" y1="112" x2="404" y2="167" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="1196" y1="112" x2="1196" y2="167" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <line x1="640" y1="240" x2="640" y2="335" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="540" y1="336" x2="540" y2="241" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="960" y1="240" x2="960" y2="335" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <line x1="1060" y1="336" x2="1060" y2="241" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <line x1="1434" y1="240" x2="1434" y2="375" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <path d="M800,336 V76" stroke="#64748b" stroke-width="1.25" fill="none" stroke-dasharray="5 4"/>
+  <line x1="800" y1="76" x2="761" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
+  <line x1="800" y1="76" x2="839" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
+  <line x1="504" y1="362" x2="349" y2="362" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <line x1="348" y1="386" x2="503" y2="386" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <line x1="504" y1="460.5" x2="349" y2="460.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="348" y1="484.5" x2="503" y2="484.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="504" y1="559" x2="349" y2="559" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="348" y1="583" x2="503" y2="583" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="504" y1="657.5" x2="349" y2="657.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="348" y1="681.5" x2="503" y2="681.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="504" y1="756" x2="349" y2="756" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="348" y1="780" x2="503" y2="780" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="1268" y1="529.25" x2="1097" y2="529.25" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
+  <line x1="1268" y1="636.75" x2="1097" y2="636.75" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
+  <line x1="1268" y1="744.25" x2="1097" y2="744.25" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
+  <line x1="540" y1="806" x2="540" y2="893" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="576" y1="894" x2="576" y2="807" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="764" y1="806" x2="764" y2="893" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="836" y1="894" x2="836" y2="807" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="1032" y1="806" x2="1032" y2="893" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="1068" y1="894" x2="1068" y2="807" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
 </svg>
 
-<div class="lbl" style="left:232px; width:112px; top:112px; flex-direction:column; gap:2px; font-size:13px"><span class="num">1</span><span>signed ID</span></div>
-<div class="lbl" style="left:540px; width:100px; top:114px"><span class="num">2</span><span>shows it</span></div>
-<div class="lbl" style="left:540px; width:100px; top:212px"><span class="num">5</span><span>credential</span></div><div class="lbl" style="left:232px; width:112px; top:446px; flex-direction:column; gap:2px; font-size:13px"><span class="num">1</span><span>signed note<br>naming Alice</span></div>
-<div class="lbl" style="left:540px; width:100px; top:464px"><span class="num">2</span><span>shows it</span></div>
-<div class="lbl" style="left:540px; width:100px; top:562px"><span class="num">5</span><span>credential</span></div>
-<div class="side" style="left:274px; top:68px">the gateway fetches the issuer's public keys</div>
-<div class="side" style="left:274px; top:606px">the gateway fetches the issuer's public keys</div>
-<div class="lbl" style="left:452px; top:244px"><span class="num">6</span><span>uses it</span></div>
-<div class="lbl" style="left:418px; top:398px"><span class="num">6</span><span>uses it</span></div>
-<div class="lbl" style="left:1020px; width:80px; top:220px; font-size:13px">allowed?</div>
-<div class="lbl" style="left:1020px; width:80px; top:306px; font-size:13px">yes / no</div>
-<div class="lbl" style="left:1020px; width:316px; top:372px"><span class="num">4</span><span>asks for a credential</span></div>
-<div class="lbl" style="left:1020px; width:316px; top:478px; font-size:13px">SSH certificate, cloud<br>credentials or a token</div>
+<div class="pill" id="pilltop" style="right:48px;top:14px;background:#b5532e">Managed</div>
+<div class="pill" id="pillself" style="right:48px;top:286px;background:#4f6d86">Self-hosted</div>
+<div class="pill" id="pillbot" style="right:48px;top:868px;background:#b5532e">Managed</div>
+
+<div class="lbl  al" style="left:412px;top:137px"><span class="num g">1</span><span class="tx">signed ID</span></div>
+<div class="lbl r al" style="left:1204px;top:137px"><span class="num">1</span><span class="tx">signed ID naming Alice</span></div>
+<div class="lbl  al" style="left:808px;top:137px"><span class="tx">fetches issuer public keys</span></div>
+
+<div class="lbl  ar" style="right:1068px;top:254px"><span class="tx">credential<br>back</span><span class="num g">4</span></div>
+<div class="lbl  al" style="left:648px;top:254px"><span class="num g">2</span><span class="tx">presents it</span></div>
+<div class="lbl r ar" style="right:648px;top:254px"><span class="tx">presents it, then<br>its SSH public key</span><span class="num">2</span></div>
+<div class="lbl r al" style="left:1068px;top:254px"><span class="num">4</span><span class="tx">credential back</span></div>
+<div class="lbl r ar" style="right:174px;top:254px"><span class="tx">uses it</span><span class="num">5</span></div>
+
+<div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:343px"><span class="num">3</span><span class="tx">asks for a credential</span></div><div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:390px"><span class="tx">token or SSH certificate</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:441.5px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:488.5px"><span class="tx">token or SSH certificate</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:540px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:587px"><span class="tx">Keycloak token</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:638.5px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:685.5px"><span class="tx">Hydra token</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:737px"><span class="tx">allowed?</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:784px"><span class="tx">yes / no</span></div>
+
+<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:510.25px"><span class="tx">fetch its public keys</span></div>
+<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:617.75px"><span class="tx">fetch its public keys</span></div>
+<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:725.25px"><span class="tx">fetch its public keys</span></div>
+
+<div class="lbl  ar" style="right:1068px;top:835px"><span class="tx">its federated<br>credential</span></div><div class="lbl  al" style="left:584px;top:835px"><span class="tx">Entra token</span></div>
+<div class="lbl  ar" style="right:844px;top:835px"><span class="tx">web identity<br>token it signs</span></div><div class="lbl  al" style="left:844px;top:835px"><span class="tx">temporary<br>credentials</span></div>
+<div class="lbl  ar" style="right:576px;top:835px"><span class="tx">JWT it signs</span></div><div class="lbl  al" style="left:1076px;top:835px"><span class="tx">short-lived<br>token</span></div>
 </body></html>
