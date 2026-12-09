@@ -1,0 +1,118 @@
+WEBVTT
+
+1
+00:00:00.800 --> 00:00:05.515
+This is wag-gateway, an open-source authorization server for AI agents.
+
+2
+00:00:05.815 --> 00:00:15.799
+In this demo, an agent trades a workload authorization grant for a real Vault token, then for an SSH certificate, and uses that to log into a server.
+
+3
+00:00:16.099 --> 00:00:20.557
+One thing up front: the grants here come from wag-gateway's own mock issuer.
+
+4
+00:00:20.857 --> 00:00:29.775
+It signs grants in the format Anthropic documents for Claude Managed Agents, but it isn't Anthropic, and nothing in this demo talks to Anthropic.
+
+5
+00:00:30.975 --> 00:00:40.361
+This is the Vault integration example from the repository: wag-gateway next to a real HashiCorp Vault, in dev mode, started with Docker Compose.
+
+6
+00:00:40.661 --> 00:00:45.035
+A setup script configured Vault's JWT auth to trust the gateway.
+
+7
+00:00:46.235 --> 00:00:51.803
+First, the agent's platform mints a grant. mint_grant is a small helper around wag mint.
+
+8
+00:00:52.103 --> 00:01:02.108
+Decoded, it shows what the gateway will check: the issuer, the agent's subject, the gateway as the audience, the workspace, and a lifetime of just forty-five seconds.
+
+9
+00:01:03.308 --> 00:01:12.652
+The agent presents the grant at the gateway's token endpoint, and asks for a token for Vault, which the gateway knows by its address inside the compose network.
+
+10
+00:01:12.952 --> 00:01:20.632
+The gateway checks the signature against the issuer's keys, checks the claims, and finds a policy that lets this workspace use Vault.
+
+11
+00:01:20.932 --> 00:01:26.735
+Only then does it spend the grant, and log into Vault's JWT auth method as this agent.
+
+12
+00:01:27.035 --> 00:01:29.275
+What comes back is a real Vault token.
+
+13
+00:01:30.475 --> 00:01:32.779
+Asking Vault about the token confirms it.
+
+14
+00:01:33.079 --> 00:01:38.839
+It's named after the agent, carries only the demo-read policy, and expires in five minutes.
+
+15
+00:01:40.039 --> 00:01:43.559
+With it, the agent can read the one secret it's meant to read.
+
+16
+00:01:45.189 --> 00:01:47.791
+Writing to it is refused, by Vault itself.
+
+17
+00:01:48.091 --> 00:01:53.126
+The gateway decides who gets a token. Vault still decides what that token can do.
+
+18
+00:01:54.326 --> 00:02:03.691
+Next, a shell. That's the SSH example: the gateway, Vault with an SSH certificate authority, and an OpenSSH server that trusts it.
+
+19
+00:02:04.891 --> 00:02:07.665
+The agent generates a fresh SSH key pair.
+
+20
+00:02:09.616 --> 00:02:17.062
+Grants are single use, so it mints a new one, and asks for a token whose audience is the gateway's SSH signing endpoint.
+
+21
+00:02:17.362 --> 00:02:21.394
+A token issued for any other resource can't be used to get certificates.
+
+22
+00:02:22.594 --> 00:02:25.324
+It sends its public key to the signing endpoint.
+
+23
+00:02:25.624 --> 00:02:33.432
+The gateway has Vault's SSH engine sign it for the deploy user, and checks the certificate Vault returns before handing it over.
+
+24
+00:02:34.632 --> 00:02:42.483
+The certificate is signed by Vault's CA, carries the agent's identity as its key ID, and is valid for about five minutes.
+
+25
+00:02:43.683 --> 00:02:48.035
+The SSH server trusts Vault's CA, and has never seen the agent's key.
+
+26
+00:02:48.335 --> 00:02:49.828
+The login works anyway.
+
+27
+00:02:51.428 --> 00:02:57.914
+So: one forty-five second grant became a Vault token and a working shell, with a policy check in between.
+
+28
+00:02:58.214 --> 00:03:04.016
+Vault, OpenSSH and the gateway are all real here. The only stand-in is the grant issuer.
+
+29
+00:03:04.316 --> 00:03:10.290
+Both examples are in the repository, with their configuration and a script that checks every step.
+

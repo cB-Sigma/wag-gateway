@@ -1,0 +1,86 @@
+WEBVTT
+
+1
+00:00:00.800 --> 00:00:03.381
+This demo is about the requests that should fail.
+
+2
+00:00:03.681 --> 00:00:12.663
+Every grant here comes from wag-gateway's mock issuer, in the format Anthropic documents for Claude Managed Agents, and some are broken on purpose.
+
+3
+00:00:12.963 --> 00:00:14.947
+None of this is Anthropic's issuer.
+
+4
+00:00:16.147 --> 00:00:23.165
+To start, against the MCP server example, a good grant works, and gets a token for the MCP server.
+
+5
+00:00:24.365 --> 00:00:27.501
+Presenting the same grant a second time is refused.
+
+6
+00:00:27.801 --> 00:00:34.948
+The gateway recorded the grant's ID when it issued the first token, so a grant that leaks into a log can't be used again.
+
+7
+00:00:36.148 --> 00:00:38.452
+A grant from ten minutes ago has expired.
+
+8
+00:00:38.752 --> 00:00:43.744
+These grants live for less than a minute, and the gateway allows only a little clock skew.
+
+9
+00:00:44.944 --> 00:00:49.659
+Now a forged grant. Every claim looks right, but it's signed with an attacker's key.
+
+10
+00:00:49.959 --> 00:00:53.607
+The signature doesn't match the issuer's published keys, so it fails.
+
+11
+00:00:54.807 --> 00:01:02.444
+Taking a genuine grant and editing a single claim, say, switching the workspace to production, breaks the signature just the same.
+
+12
+00:01:03.644 --> 00:01:07.527
+A grant made out to a different authorization server is refused here,
+
+13
+00:01:07.827 --> 00:01:11.240
+so a server that receives a grant can't replay it somewhere else.
+
+14
+00:01:12.440 --> 00:01:17.773
+A valid grant asking for a resource that no policy allows gets invalid target.
+
+15
+00:01:18.073 --> 00:01:22.937
+Notice the hint: this one needs an administrator, not a fix on the agent's side.
+
+16
+00:01:24.137 --> 00:01:28.297
+And an agent from a workspace that no policy covers doesn't get in at all.
+
+17
+00:01:29.497 --> 00:01:33.743
+Each refusal is logged with a stable reason code, and who needs to act,
+
+18
+00:01:34.043 --> 00:01:37.051
+which makes failures easy to alert on, and to debug.
+
+19
+00:01:38.651 --> 00:01:45.712
+Replayed, expired, forged, tampered, misaddressed, or out of policy: each one gets a clear error, and no token.
+
+20
+00:01:46.012 --> 00:01:51.921
+The checks follow the WAG draft, and the validator passes the shared oauth-wag test vectors.
+
+21
+00:01:52.221 --> 00:01:56.531
+The helpers used here come with the examples, so you can try breaking it yourself.
+

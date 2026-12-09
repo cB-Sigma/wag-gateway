@@ -1,8 +1,0 @@
-bin/
-dist/
-/site/
-docs/assets/wag/
-coverage.out
-*.test
-.env
-/wag-gateway

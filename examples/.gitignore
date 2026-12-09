@@ -1,8 +1,0 @@
-common/bin/
-common/issuer-jwks.json
-*/grant.jwt
-*/token.txt
-*/.last.json
-*/cert.json
-*/agent_key*
-*/bin/

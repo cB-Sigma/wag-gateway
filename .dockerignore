@@ -1,6 +1,0 @@
-.git
-bin
-site
-dist
-*.md
-!README.md

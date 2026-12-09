@@ -1,0 +1,98 @@
+WEBVTT
+
+1
+00:00:00.800 --> 00:00:10.912
+In this demo, the same kind of grant gets an agent into an MCP server: first with a token the gateway signs itself, then with a token from a real Keycloak.
+
+2
+00:00:11.212 --> 00:00:18.444
+As before, the grants come from wag-gateway's mock issuer, in the format Anthropic documents for Claude Managed Agents.
+
+3
+00:00:18.744 --> 00:00:20.387
+It isn't Anthropic's issuer.
+
+4
+00:00:21.587 --> 00:00:31.912
+This is the MCP server example from the repository: wag-gateway, and a small MCP-style server written with the gateway's protected resource package.
+
+5
+00:00:33.112 --> 00:00:34.947
+It has one tool, called whoami.
+
+6
+00:00:35.247 --> 00:00:42.265
+Calling it without a token gets a 401, with a header that points at the server's protected resource metadata.
+
+7
+00:00:43.465 --> 00:00:49.972
+That metadata names the gateway as the authorization server, and lists the one scope the server understands.
+
+8
+00:00:51.172 --> 00:00:57.081
+The gateway's own metadata says it accepts JWT bearer grants at its token endpoint.
+
+9
+00:00:58.281 --> 00:01:02.655
+So the agent mints a grant and asks for a token for the MCP server.
+
+10
+00:01:02.955 --> 00:01:08.821
+The policy for this server allows the tickets read scope, and the response says that's what was granted.
+
+11
+00:01:10.021 --> 00:01:13.989
+This token comes from the gateway's built-in JWT backend.
+
+12
+00:01:14.289 --> 00:01:27.879
+It's a standard RFC 9068 access token: issued by the gateway, made out to the MCP server, with the agent as the subject, and a record of the registration and policy that let it through.
+
+13
+00:01:29.079 --> 00:01:36.503
+The MCP server checks the signature against the gateway's published keys, along with the audience and expiry, and answers.
+
+14
+00:01:36.803 --> 00:01:39.917
+It knows which agent is calling, and from which workspace.
+
+15
+00:01:41.117 --> 00:01:45.576
+Some teams already run an identity provider, and want its tokens instead.
+
+16
+00:01:45.876 --> 00:01:51.124
+This is the Keycloak example: the gateway next to a real Keycloak 26.6.
+
+17
+00:01:52.324 --> 00:01:56.057
+The agent asks for a token for an API that trusts Keycloak.
+
+18
+00:01:56.357 --> 00:02:06.896
+The gateway checks the grant and the policy, then signs a fresh assertion for this agent, and presents it to Keycloak using Keycloak's own JWT authorization grant.
+
+19
+00:02:08.096 --> 00:02:13.451
+The token was issued by Keycloak itself, to the Keycloak user that's linked to this agent.
+
+20
+00:02:13.751 --> 00:02:20.705
+An agent with no linked user gets nothing. Linking users is how you decide which agents Keycloak knows about.
+
+21
+00:02:21.905 --> 00:02:27.004
+And the gateway's log records which agent each token went to, and under which policy.
+
+22
+00:02:28.604 --> 00:02:33.148
+Two backends, one grant format, and the same policy check in front of both.
+
+23
+00:02:33.448 --> 00:02:38.611
+Keycloak, the MCP server and the gateway are real. The grant issuer is the mock.
+
+24
+00:02:38.911 --> 00:02:49.215
+Ory Hydra has its own example that works the same way. Microsoft Entra has a configuration-only example, because showing it honestly needs a real tenant.
+
