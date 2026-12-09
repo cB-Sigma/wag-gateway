@@ -47,3 +47,26 @@ jobs:
           go-version: stable
       - run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - run: govulncheck ./...
+
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: make build
+      - name: start gateway
+        run: |
+          ./bin/wag-gateway serve -config conformance/testdata/gateway.yaml > gateway.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 1; done
+      - name: run conformance suite
+        run: |
+          ./bin/wag-conformance \
+            -issuer-url http://127.0.0.1:9000/issuers/conformance -listen 127.0.0.1:9000 -wait 3s \
+            -token-endpoint http://127.0.0.1:8080/token -audience http://127.0.0.1:8080 \
+            -resource https://mcp.example.com/mcp -scope read -disallowed-scope admin \
+            -claim workspace=wrkspc_conformance
+      - name: gateway log
+        if: always()
+        run: cat gateway.log
