@@ -114,8 +114,9 @@ id_jag:
     - Client ids may not start with `wag:`, which is reserved for agents' tokens, and may not equal an issuer.
     - Lists, `sub_prefix` and similar keys that are present but empty are errors, so an empty `${VAR}` can't drop a
       restriction.
-- **Client assertions** (`private_key_jwt`) have an `aud` that is a single string naming the gateway's issuer or its
-  token endpoint. Their `jti`s are kept in a store of their own when `replay.type` is `memory`.
+- **Client assertions** (`private_key_jwt`) name the gateway's issuer identifier as their only `aud`: a string or a
+  one-member array, never the token endpoint (draft-ietf-oauth-rfc7523bis, against audience injection). With
+  `replay.type: memory`, each key client's `jti`s are kept in a store of its own.
 - **Secrets** are form-encoded in HTTP Basic (RFC 6749 2.3.1), so a raw `+` reads as a space. Hex secrets avoid that.
 - **Names.** Identity provider names must differ from issuer names. Every client in `clients` lists, and every
   user in `users` lists, must be defined.

@@ -193,16 +193,17 @@ func TestIDJAGKeyClient(t *testing.T) {
 	if status, body, _ = e.postAs("", "", f); status != 401 {
 		t.Fatalf("ID-JAG as client assertion: %d %v", status, body)
 	}
-	// The token endpoint is an accepted audience; an array is not.
-	ca, _ = e.client.MintClientAssertion(keyClient, gwIssuer+"/token", nil)
-	f = form(e.idjag("00u-alice", keyClient, nil), "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
-	if status, body, _ = e.postAs("", "", f); status != 200 {
-		t.Fatalf("token endpoint audience: %d %v", status, body)
-	}
+	// rfc7523bis: the issuer alone, as a string or a one-member array; never
+	// the token endpoint.
 	ca, _ = e.client.MintClientAssertion(keyClient, "", map[string]any{"aud": []string{gwIssuer}})
 	f = form(e.idjag("00u-alice", keyClient, nil), "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
+	if status, body, _ = e.postAs("", "", f); status != 200 {
+		t.Fatalf("one-member array audience: %d %v", status, body)
+	}
+	ca, _ = e.client.MintClientAssertion(keyClient, gwIssuer+"/token", nil)
+	f = form(e.idjag("00u-alice", keyClient, nil), "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
 	if status, body, _ = e.postAs("", "", f); status != 401 {
-		t.Fatalf("array audience: %d %v", status, body)
+		t.Fatalf("token endpoint audience: %d %v", status, body)
 	}
 	// A client assertion for another audience.
 	ca, _ = e.client.MintClientAssertion(keyClient, "https://other.example.com", nil)
@@ -249,6 +250,24 @@ func TestIDJAGRefusals(t *testing.T) {
 				t.Fatalf("401 without a Basic challenge")
 			}
 		})
+	}
+}
+
+// A client must not learn whether a person is linked from the refusals.
+func TestIDJAGRefusalsHideLinking(t *testing.T) {
+	e := setupIDJAG(t, "")
+	unlinked := func(extra ...string) map[string]any {
+		_, b, _ := e.postAs(secretID, secret, form(e.idjag("00u-nobody", secretID, map[string]any{"scope": "docs:read docs:write"}), extra...))
+		return b
+	}
+	linked := func(extra ...string) map[string]any {
+		_, b, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, map[string]any{"scope": "docs:read docs:write"}), extra...))
+		return b
+	}
+	// docs:write is in the grant and the provider's scopes, not the policy's.
+	a, b := linked("scope", "docs:write"), unlinked("scope", "docs:write")
+	if a["error"] != "access_denied" || a["error"] != b["error"] || a["error_description"] != b["error_description"] {
+		t.Fatalf("linked %v vs unlinked %v", a, b)
 	}
 }
 

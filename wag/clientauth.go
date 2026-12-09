@@ -47,8 +47,8 @@ type ClientKeys struct {
 
 // ClientAssertionOptions configure VerifyClientAssertion.
 type ClientAssertionOptions struct {
-	// Audiences are the accepted aud values: this server's issuer and its
-	// token endpoint URL.
+	// Audiences are the accepted aud values: this server's issuer
+	// identifier. rfc7523bis forbids the token endpoint URL here.
 	Audiences []string
 	// MaxLifetime bounds exp - now (and exp - iat). Default 5m.
 	MaxLifetime time.Duration
@@ -117,10 +117,12 @@ func VerifyClientAssertion(ctx context.Context, assertion, clientID string, ck C
 	if !ok1 || !ok2 || iss != clientID || sub != clientID {
 		return clientAuthErr("client_assertion iss and sub must both be the client_id", nil)
 	}
-	// rfc7523bis: aud is a single string (no array), naming this server.
-	aud, present, err := c.str("aud")
-	if !present || err != nil || !slices.Contains(opt.Audiences, aud) {
-		return clientAuthErr("client_assertion aud must be a single string naming this authorization server", nil)
+	// draft-ietf-oauth-rfc7523bis section 4: this server's issuer identifier
+	// as the sole audience (a string or a one-member array); never the
+	// token endpoint, which is what audience injection exploits.
+	auds, ok := audValues(c.raw["aud"])
+	if !ok || len(auds) != 1 || !slices.Contains(opt.Audiences, auds[0]) {
+		return clientAuthErr("client_assertion aud must be this authorization server's issuer identifier, alone", nil)
 	}
 	jti, ok := str("jti")
 	if !ok || len(jti) > maxJTIBytes {

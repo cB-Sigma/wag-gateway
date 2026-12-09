@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -51,7 +52,11 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	// reason stays in the log.
 	denied := func(e *wag.Error) *wag.Error {
 		if e.Code == wag.CodeAccessDenied || e.Code == wag.CodeInvalidTarget && e.Actor == wag.ActorAdministrator {
-			e.Err = fmt.Errorf("%s: %w", e.Description, e.Err)
+			if e.Err != nil {
+				e.Err = fmt.Errorf("%s: %w", e.Description, e.Err)
+			} else {
+				e.Err = errors.New(e.Description)
+			}
 			e.Code, e.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
 			e.Description = "this person may not obtain this token with this client"
 		}
@@ -71,15 +76,8 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		return
 	}
 
-	user, err := s.cfg.People.Resolve(res)
-	if err != nil {
-		// Never say whether the person exists at the identity provider.
-		refuse(denied(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonUserUnknown, Actor: wag.ActorAdministrator,
-			Description: "the person is not linked to a local user"}), false)
-		return
-	}
-	log = log.With("user", user.Name)
-
+	// The resource is chosen before the person is looked up, so these
+	// refusals read the same whether or not the person is linked.
 	var resource string
 	switch len(res.Resources) {
 	case 1:
@@ -91,9 +89,29 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 			Description: "the grant names several resources; send the resource parameter to choose one"}, false)
 		return
 	}
+	if resource == "" {
+		refuse(&wag.Error{Code: wag.CodeInvalidTarget, Reason: wag.ReasonResourceMissing, Actor: wag.ActorClient,
+			Description: "the resource parameter is required"}, false)
+		return
+	}
+
+	user, err := s.cfg.People.Resolve(res)
+	if err != nil {
+		refuse(denied(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonUserUnknown, Actor: wag.ActorAdministrator,
+			Description: "the person is not linked to a local user"}), false)
+		return
+	}
+	log = log.With("user", user.Name)
+
 	dec, err := s.cfg.Policy.DecidePerson(res.Registration, user.Name, res.ClientID, resource, wag.SplitScope(res.Scope), req.Scope != nil)
 	if err != nil {
-		refuse(denied(wag.AsError(err)), false)
+		// Every policy refusal (scope included) reads like an unlinked
+		// person's, so a client cannot tell who is linked.
+		e := wag.AsError(err)
+		if e.Code == wag.CodeInvalidScope || e.Code == wag.CodeInvalidTarget {
+			e.Code, e.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
+		}
+		refuse(denied(e), false)
 		return
 	}
 	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)

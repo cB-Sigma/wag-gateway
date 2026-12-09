@@ -32,6 +32,9 @@ type Client struct {
 	secretHash [32]byte
 	// Keys verify private_key_jwt assertions.
 	Keys wag.ClientKeys
+	// Replay, if set, holds this client's assertion jtis instead of the
+	// shared store.
+	Replay wag.ReplayCache
 }
 
 // NewSecretClient registers a client_secret_basic client.
@@ -194,7 +197,11 @@ func (c *Clients) Authenticate(ctx context.Context, r *http.Request, form url.Va
 		if cl == nil || cl.Method != AuthPrivateKeyJWT {
 			return fail("client authentication failed", nil)
 		}
-		if err := wag.VerifyClientAssertion(ctx, form.Get("client_assertion"), uid, cl.Keys, c.opt); err != nil {
+		opt := c.opt
+		if cl.Replay != nil {
+			opt.Replay = cl.Replay
+		}
+		if err := wag.VerifyClientAssertion(ctx, form.Get("client_assertion"), uid, cl.Keys, opt); err != nil {
 			we := wag.AsError(err)
 			if we.Code != wag.CodeInvalidClient {
 				return res, we

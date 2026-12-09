@@ -59,17 +59,17 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		if iss == "" && ic.Profile == string(wag.ProfileClaudeTag) {
 			iss = "https://identity.anthropic.com/agents"
 		}
-		issuerURLs[iss] = "issuer " + ic.Name
+		issuerURLs[normIssuer(iss)] = "issuer " + ic.Name
 	}
 	for _, ic := range f.IdentityProviders {
-		if prev, dup := issuerURLs[ic.Issuer]; dup && strings.HasPrefix(prev, "issuer ") {
+		if prev, dup := issuerURLs[normIssuer(ic.Issuer)]; dup && strings.HasPrefix(prev, "issuer ") {
 			return fail("identity provider %q has the same issuer as %s; an issuer is either a workload identity provider or an enterprise identity provider", ic.Name, prev)
 		}
-		issuerURLs[ic.Issuer] = "identity provider " + ic.Name
+		issuerURLs[normIssuer(ic.Issuer)] = "identity provider " + ic.Name
 	}
 
-	// Clients. Assertions may name the issuer or the token endpoint (rfc7523bis).
-	audiences := []string{f.Issuer, strings.TrimSuffix(f.Issuer, "/") + f.TokenPath}
+	// Clients. Assertions name the issuer identifier alone (rfc7523bis).
+	audiences := []string{f.Issuer}
 	var clients []*server.Client
 	for _, cc := range f.Clients {
 		if cc.ClientID == "" || id.clientIDs[cc.ClientID] || strings.TrimSpace(cc.ClientID) != cc.ClientID || len(cc.ClientID) > 255 {
@@ -78,7 +78,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		if strings.HasPrefix(strings.ToLower(cc.ClientID), "wag:") {
 			return fail("client %q: ids starting with wag: are reserved for agents' tokens", cc.ClientID)
 		}
-		if what, ok := issuerURLs[cc.ClientID]; ok {
+		if what, ok := issuerURLs[normIssuer(cc.ClientID)]; ok {
 			return fail("client %q: the id is the issuer of %s", cc.ClientID, what)
 		}
 		id.clientIDs[cc.ClientID] = true
@@ -131,9 +131,25 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	// With the in-memory store, client assertion jtis get a store of their
 	// own, so a client sending many assertions cannot fill the store that
 	// protects every grant.
+	// Each private_key_jwt client gets its own share, so no client can
+	// lock the others out either.
 	clientCache := cache
 	if f.Replay.Type == "memory" {
-		clientCache = replay.NewMemory(f.Replay.MemoryCapacity)
+		nKey := 0
+		for _, c := range clients {
+			if c.Method == server.AuthPrivateKeyJWT {
+				nKey++
+			}
+		}
+		capacity := f.Replay.MemoryCapacity
+		if capacity <= 0 {
+			capacity = 1_000_000
+		}
+		for _, c := range clients {
+			if c.Method == server.AuthPrivateKeyJWT {
+				c.Replay = replay.NewMemory(max(capacity/max(nKey, 1), 10_000))
+			}
+		}
 	}
 	id.clients, err = server.NewClients(clients, wag.ClientAssertionOptions{
 		Audiences: audiences, MaxLifetime: f.IDJAG.MaxClientAssertionLifetime, ClockSkew: f.ClockSkew, Replay: clientCache,
@@ -272,4 +288,19 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 		}
 	}
 	return nil
+}
+
+// normIssuer compares issuer-like URLs loosely (case of scheme and host,
+// a trailing slash), for the "used twice" checks only.
+func normIssuer(s string) string {
+	s = strings.TrimSuffix(s, "/")
+	if i := strings.Index(s, "://"); i > 0 {
+		rest := s[i+3:]
+		host, path, _ := strings.Cut(rest, "/")
+		s = strings.ToLower(s[:i]) + "://" + strings.ToLower(host)
+		if path != "" {
+			s += "/" + path
+		}
+	}
+	return s
 }
