@@ -146,7 +146,8 @@ cimd:
   token endpoint.
 - **Abuse limits.** A document is fetched only after the ID-JAG verifies for that `client_id` (signed by a
   configured identity provider, for this server), so no one can make the gateway fetch documents without a grant
-  issued to that client. Fetches of documents and key sets are also rate-limited per host and in total
+  issued to that client. Until the client has authenticated, any refusal of the grant is only `invalid_client`
+  ("client authentication failed"); the reason is in the gateway's log. Fetches of documents and key sets are also rate-limited per host and in total
   (`rate_limit`); a fetch over the limit is a 503 to retry, and clients whose documents are cached are unaffected. Assertion `jti`s
   of all document clients share one replay store, stored only after the signature verifies.
 - **One spelling.** A `client_id` with a default, empty or zero-padded port, an empty query, percent-encoding or an

@@ -67,10 +67,19 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	// fetch documents (or spend the fetch limit) without a grant an identity
 	// provider issued to that client. Check does not spend the grant.
 	precheck := func(ctx context.Context, clientID string) *wag.Error {
-		if _, err := s.cfg.IDJAG.Check(ctx, form.Get("assertion"), baseReq(&clientID)); err != nil {
-			return denied(wag.AsError(wag.FromIDJAG(err)))
+		_, err := s.cfg.IDJAG.Check(ctx, form.Get("assertion"), baseReq(&clientID))
+		if err == nil {
+			return nil
 		}
-		return nil
+		// The caller is not authenticated yet: say nothing about the grant
+		// (which identity providers are trusted, why it failed). The reason
+		// stays in the log. Only "retry later" passes through.
+		e := wag.AsError(wag.FromIDJAG(err))
+		if e.Code == wag.CodeTemporarilyUnavailable {
+			return e
+		}
+		return &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
+			Description: "client authentication failed", Err: fmt.Errorf("grant refused before the client document was fetched: %s: %w", e.Reason, e)}
 	}
 	auth, werr := s.cfg.Clients.AuthenticateWith(r.Context(), r, form, precheck)
 	if werr != nil {

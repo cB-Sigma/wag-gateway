@@ -173,12 +173,42 @@ cimd:
 		a, _ := c.MintClientAssertion(id, gwIssuer, nil)
 		g, _ := fakeIDP.MintIDJAG("00u-alice", gwIssuer, id, nil)
 		f := form(g, "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", a)
-		if status, _, _ := e.postAs("", "", f); status != 400 {
-			t.Fatalf("forged ID-JAG: %d", status)
+		if status, body, _ := e.postAs("", "", f); status != 401 || body["error"] != "invalid_client" ||
+			body["error_description"] != "client authentication failed (the client must correct the request)" {
+			t.Fatalf("forged ID-JAG: %d %v", status, body)
 		}
 	}
 	if fetches.Load() != before {
 		t.Fatalf("forged ID-JAGs caused %d fetches", fetches.Load()-before)
+	}
+	// Before client authentication nothing is said about the grant: an
+	// unknown issuer and a bad signature look the same as for a client that
+	// isn't a document client at all.
+	unknown, _ := mockissuer.New("https://unknown-idp.example.org", nil)
+	refusal := func(idp *mockissuer.Issuer, id string) string {
+		c, _ := mockissuer.New(id, nil)
+		a, _ := c.MintClientAssertion(id, gwIssuer, nil)
+		g, _ := idp.MintIDJAG("00u-alice", gwIssuer, id, nil)
+		status, body, _ := e.postAs("", "", form(g, "client_id", id, "client_assertion_type",
+			"urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", a))
+		return fmt.Sprint(status, body)
+	}
+	if a, b, c := refusal(unknown, srv.URL+"/x.json"), refusal(fakeIDP, srv.URL+"/y.json"), refusal(fakeIDP, "https://elsewhere.example.net/z.json"); a != b || b != c {
+		t.Fatalf("precheck refusals differ:\n%s\n%s\n%s", a, b, c)
+	}
+	// A real grant with a forged client assertion is refused and not spent:
+	// the same grant then works with real client authentication.
+	g := e.idjag("00u-alice", clientID, nil)
+	thief, _ := mockissuer.New(clientID, nil)
+	a, _ := thief.MintClientAssertion(clientID, gwIssuer, nil)
+	f1 := form(g, "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", a)
+	if status, body, _ := e.postAs("", "", f1); status != 401 {
+		t.Fatalf("forged client assertion: %d %v", status, body)
+	}
+	a, _ = cl.MintClientAssertion(clientID, gwIssuer, nil)
+	f1.Set("client_assertion", a)
+	if status, body, _ := e.postAs("", "", f1); status != 200 {
+		t.Fatalf("the grant was spent by a refused request: %d %v", status, body)
 	}
 	// New fetches are rate-limited per host (1/s, burst 12): new client_ids
 	// soon get 503 without a fetch ...
