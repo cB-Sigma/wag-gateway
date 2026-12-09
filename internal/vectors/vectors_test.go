@@ -248,6 +248,13 @@ func build(c *vcase) (*built, error) {
 				return nil, errors.New("policy_invalid: null " + k)
 			}
 		}
+		// The contract checks the issuer before the policy.
+		if raw, ok := fields["issuer"]; ok {
+			var iss string
+			if json.Unmarshal(raw, &iss) != nil || wag.CheckURL(iss, false, false) != nil {
+				return nil, errors.New("issuer_invalid: registration issuer")
+			}
+		}
 		var r registration
 		dec := json.NewDecoder(bytes.NewReader(rawReg))
 		dec.DisallowUnknownFields()
@@ -406,6 +413,16 @@ var gatewayRules = map[string]string{
 	"long-sub-and-jti": "claim_invalid", // sub at most 1024 bytes, jti at most 256
 }
 
+func isCategory(s string) bool {
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && r != '_' {
+			return false
+		}
+	}
+	return strings.HasSuffix(s, "_invalid") || strings.HasSuffix(s, "_missing") || strings.HasSuffix(s, "_required") ||
+		strings.HasSuffix(s, "_forbidden")
+}
+
 func TestVectors(t *testing.T) {
 	f := load(t)
 	pass := 0
@@ -416,6 +433,11 @@ func TestVectors(t *testing.T) {
 			if c.ConfigError != "" {
 				if err == nil {
 					t.Fatalf("configuration accepted; want %s", c.ConfigError)
+				}
+				// The harness's own checks name the category as a prefix;
+				// wag.New's errors are free text and can't be compared.
+				if cat, _, _ := strings.Cut(err.Error(), ":"); isCategory(cat) && cat != c.ConfigError {
+					t.Fatalf("configuration refused as %s; want %s (%v)", cat, c.ConfigError, err)
 				}
 				pass++
 				return
@@ -435,7 +457,7 @@ func TestVectors(t *testing.T) {
 				if err == nil {
 					err = b.v.Consume(context.Background(), g)
 				}
-				if want, ok := gatewayRules[c.ID]; ok {
+				if want, ok := gatewayRules[c.ID]; ok && s.Expect.OK {
 					if we := wag.AsError(err); err == nil || string(we.Reason) != want {
 						t.Fatalf("step %d: gateway rule: got %v; want %s", si, err, want)
 					}

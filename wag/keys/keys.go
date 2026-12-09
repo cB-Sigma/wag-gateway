@@ -59,13 +59,13 @@ func (s *Static) Keys(context.Context, string) ([]jose.JSONWebKey, error) {
 
 // privateMembers are dropped before a JWK is parsed, so a published private
 // key is used for its public part, as the other oauth-wag languages do.
-var privateMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k"}
+var privateMembers = []string{"d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"}
 
 // jwkMembers are the JWK member names (RFC 7517/7518 spelling, x5t#S256
 // included). A key spelling one of them in another case is skipped, so that
 // no parser that matches names case-insensitively reads a different key.
 var jwkMembers = []string{"kty", "crv", "x", "y", "n", "e", "kid", "alg", "use", "key_ops",
-	"x5c", "x5u", "x5t", "x5t#S256", "d", "p", "q", "dp", "dq", "qi", "oth", "k"}
+	"x5c", "x5u", "x5t", "x5t#S256", "d", "p", "q", "dp", "dq", "qi", "oth", "k", "pub", "priv"}
 
 // ParseJWKS parses a JWK Set and returns only public keys usable for
 // signature verification. Unusable entries are skipped: symmetric keys, use
