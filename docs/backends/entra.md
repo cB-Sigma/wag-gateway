@@ -1,7 +1,8 @@
 # Microsoft Entra ID
 
 Entra ID cannot accept a Workload Authorization Grant (WAG) itself. The `entra` backend gets an Entra token for the
-resource using the gateway's own federated credential, so there is no client secret anywhere.
+resource using the gateway's own federated credential, so there is no client secret anywhere. For people signed in
+with Entra, see [on-behalf-of mode](#on-behalf-of-mode-people-signed-in-with-entra).
 
 ## App mode (shared identity)
 
@@ -68,3 +69,24 @@ Flow per request:
 2. The agent identity runs `client_credentials` for the resource with that token as its client assertion.
 
 This mode follows Microsoft's published flow for autonomous agents; Agent ID is in preview and may change.
+
+## On-behalf-of mode (people signed in with Entra)
+
+`mode: on_behalf_of` serves people, never agents. A client exchanges a signed-in person's Entra access token for the
+gateway's application at the token endpoint; the gateway checks it and exchanges it with Entra's on-behalf-of flow
+for a token for the one scope the policy fixes (`params.entra_scope`). The gateway authenticates with the same
+credential sources as above (no client secret), never asks for `offline_access`, caches results per person, client
+and target, and relays Conditional Access claims challenges to the client.
+
+```yaml
+    config:
+      mode: on_behalf_of
+      tenant_id: 11111111-2222-3333-4444-555555555555   # an entra_people entry's tenant
+      client_id: aaaaaaaa-0000-0000-0000-000000000001   # that entry's app_id
+      credential: {source: self}
+      # obo_cache_size: 10000
+```
+
+See [People signed in with Entra (on-behalf-of)](../guides/entra-obo.md) for the validation rules, the Entra-side
+setup (v2.0 tokens, consent), claims challenges and the caveats: the returned token is a bearer token, and Microsoft
+discourages relaying a middle tier's tokens to clients.

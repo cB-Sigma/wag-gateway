@@ -22,6 +22,11 @@ is handled:
     Identity provider issuers and key URLs must be `https://` URLs; with `insecure_dev`, `http://` is also
     accepted on `localhost`, `127.0.0.1` or `[::1]` (and nowhere else), for mock identity providers.
 
+!!! tip "People signed in with Microsoft Entra ID"
+    A client that already holds a person's Entra access token doesn't need an ID-JAG: it can exchange that token at
+    the same endpoint. The same `clients`, `users`, policies for people and external policy apply. See
+    [People signed in with Entra (on-behalf-of)](entra-obo.md).
+
 ## The request
 
 ```
@@ -236,7 +241,10 @@ if c.Person != nil { /* c.Subject is the user, c.Act.Subject the client */ }
 | `jwt` (default, `subject: prefixed`) | yes |
 | Vault / OpenBao (token mode) | yes: a per-person login or child token that records the client ([details](../backends/vault.md#for-people-id-jag)) |
 | SSH certificates | yes: the person's own principals, with the client in the key id ([details](../backends/ssh.md#for-people-id-jag)) |
-| Entra ID, AWS, Google Cloud, Keycloak / Hydra | no |
+| AWS | yes ([details](../backends/aws.md#for-people-id-jag)) |
+| Google Cloud | yes ([details](../backends/gcp.md#for-people-id-jag)) |
+| Entra ID | only for [people signed in with Entra](entra-obo.md) (`mode: on_behalf_of`), not for ID-JAGs |
+| Keycloak / Hydra | no |
 
 The configuration check refuses a policy for people that uses a backend without support.
 

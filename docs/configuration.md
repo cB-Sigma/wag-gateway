@@ -122,6 +122,14 @@ agents. A policy for people names `identity_provider` instead of `issuer`, and m
 `all_users: true`) and optionally `clients`. `cimd` (off by default) also accepts clients named by the URL of a
 Client ID Metadata Document. See [People (ID-JAG)](guides/id-jag.md) for every field and rule.
 
+## `entra_people`
+
+Lets a client act for a person signed in with Microsoft Entra ID by exchanging the person's Entra access token (RFC
+8693 token exchange) at the token endpoint. Each entry trusts one tenant and the gateway's own Entra application,
+binds each calling Entra application (`azp`) to a registered client, and is an identity provider for `users` links
+and policies for people. Tokens come from Entra's on-behalf-of flow (`entra` backend, `mode: on_behalf_of`) or from
+any other backend for people. See [People signed in with Entra](guides/entra-obo.md).
+
 ## `external_policies`, `external_policy`
 
 Optional policy decision points (OpenID AuthZEN or Open Policy Agent), asked after a policy allows a request. They can

@@ -7,6 +7,7 @@ import (
 
 	"github.com/cB-Sigma/oauth-wag/go/idjag"
 
+	"github.com/cB-Sigma/wag-gateway/entrapeople"
 	"github.com/cB-Sigma/wag-gateway/extpolicy"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/wag"
@@ -27,7 +28,7 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 		// The caller logs the refusal once, with these fields.
 		log = log.With("external_policy", name, "external_decision", reason, "external_request_id", d.RequestID)
 		code := wag.CodeInvalidGrant
-		if grant == "id-jag" {
+		if grant == "id-jag" || grant == "entra-obo" {
 			// The same answer as any other refusal for a person, so it
 			// does not tell the client whether the person is linked.
 			code = wag.CodeAccessDenied
@@ -83,6 +84,15 @@ func agentSubject(g *wag.Grant) extpolicy.Entity {
 		}
 	}
 	return extpolicy.Entity{Type: "agent", ID: g.Registration + ":" + g.Agent.Subject, Properties: props}
+}
+
+// entraPersonSubject describes a person signed in with Entra (and the client
+// acting for them).
+func entraPersonSubject(res *entrapeople.Result, client, user string) extpolicy.Entity {
+	return extpolicy.Entity{Type: "user", ID: user, Properties: map[string]any{
+		"identity_provider": res.Tenant.Name, "client_id": client, "tenant": res.TID,
+		"entra_oid": res.OID, "entra_azp": res.Azp,
+	}}
 }
 
 // personSubject describes a person (and the client acting for them).

@@ -126,13 +126,23 @@ func (d *Directory) Resolve(r *idjag.Result) (*User, error) {
 // used ("" when the person was linked by subject), so a later re-check can
 // test exactly that link without the token carrying the address.
 func (d *Directory) ResolveLink(r *idjag.Result) (*User, string, error) {
-	if u := d.bySubject[key{r.Registration, r.User.Subject}]; u != nil {
-		return u, "", nil
+	return d.ResolveSubject(r.Registration, r.User.Subject, r.Email, r.EmailVerified)
+}
+
+// ResolveSubject is ResolveLink for a person named by identity provider and
+// subject directly (an Entra person: the tenant entry and oid). email is
+// consulted only when emailVerified is true; callers pass it only for
+// identity providers that trust email.
+func (d *Directory) ResolveSubject(idp, subject, email string, emailVerified bool) (*User, string, error) {
+	if subject != "" {
+		if u := d.bySubject[key{idp, subject}]; u != nil {
+			return u, "", nil
+		}
 	}
-	if r.Email != "" && r.EmailVerified {
-		if e := normEmail(r.Email); e != "" {
-			if u := d.byEmail[key{r.Registration, e}]; u != nil {
-				return u, EmailLinkID(r.Registration, e), nil
+	if email != "" && emailVerified {
+		if e := normEmail(email); e != "" {
+			if u := d.byEmail[key{idp, e}]; u != nil {
+				return u, EmailLinkID(idp, e), nil
 			}
 		}
 	}

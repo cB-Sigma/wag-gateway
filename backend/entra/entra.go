@@ -14,6 +14,11 @@
 //     credential for a token scoped to that agent identity (fmi_path), which
 //     is then the client assertion for the agent identity's own
 //     client_credentials request. Unmapped agents are refused.
+//   - "on_behalf_of": for people signed in with Entra only (see obo.go). The
+//     gateway exchanges the person's own Entra access token for a token for
+//     one configured downstream scope (RFC 7523 jwt-bearer with
+//     requested_token_use=on_behalf_of), authenticating with its own client
+//     assertion. Never for agents.
 //
 // Scopes: Entra's app roles decide what a token can do. The token response
 // reports the Entra scope requested ("<resource>/.default"), not the
@@ -55,6 +60,7 @@ import (
 const (
 	ModeApp     = "app"
 	ModeAgentID = "agent_id"
+	ModeOBO     = "on_behalf_of"
 
 	CredSelf            = "self"
 	CredManagedIdentity = "managed_identity"
@@ -77,6 +83,9 @@ type Config struct {
 	Credential Credential `yaml:"credential"`
 	// Agents maps WAG agents to Entra agent identities (agent_id mode).
 	Agents []AgentMapping `yaml:"agents"`
+	// OBOCacheSize bounds the on-behalf-of token cache (on_behalf_of mode).
+	// Default 10000; -1 disables the cache.
+	OBOCacheSize int `yaml:"obo_cache_size"`
 }
 
 // Credential configures the gateway's client assertion.
@@ -113,6 +122,8 @@ type Backend struct {
 
 	mu    sync.Mutex
 	cache map[string]cached // app mode tokens by scope
+
+	obo *oboCache // on_behalf_of mode
 }
 
 type cached struct {
@@ -122,6 +133,21 @@ type cached struct {
 
 // New validates the configuration.
 func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend, error) {
+	return NewWithOptions(name, cfg, Options{Issuer: issuer, Keys: keys})
+}
+
+// Options are what NewWithOptions needs beyond the configuration.
+type Options struct {
+	Issuer string
+	Keys   *signing.Keyset
+	// AllowLoopbackHTTP accepts an http authority on localhost, 127.0.0.1
+	// or [::1] (insecure_dev; fake Entra servers in tests).
+	AllowLoopbackHTTP bool
+}
+
+// NewWithOptions validates the configuration.
+func NewWithOptions(name string, cfg Config, o Options) (*Backend, error) {
+	issuer, keys := o.Issuer, o.Keys
 	if cfg.TenantID == "" || cfg.ClientID == "" {
 		return nil, errors.New("entra: tenant_id and client_id are required")
 	}
@@ -131,13 +157,20 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 	if cfg.Authority == "" {
 		cfg.Authority = "https://login.microsoftonline.com"
 	}
-	if u, err := url.Parse(cfg.Authority); err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, errors.New("entra: authority must be an https URL")
+	if !authorityOK(cfg.Authority, o.AllowLoopbackHTTP) {
+		return nil, errors.New("entra: authority must be an https URL without a path")
 	}
 	switch cfg.Mode {
 	case "":
 		cfg.Mode = ModeApp
 	case ModeApp:
+	case ModeOBO:
+		if len(cfg.Agents) > 0 {
+			return nil, errors.New("entra: agents are for agent_id mode")
+		}
+		if !guid(cfg.TenantID) || !guid(cfg.ClientID) {
+			return nil, errors.New("entra: on_behalf_of mode needs tenant_id and client_id as lower-case GUIDs")
+		}
 	case ModeAgentID:
 		if len(cfg.Agents) == 0 {
 			return nil, errors.New("entra: agent_id mode needs an agents mapping table")
@@ -148,7 +181,7 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 			}
 		}
 	default:
-		return nil, fmt.Errorf("entra: mode must be app or agent_id (got %q)", cfg.Mode)
+		return nil, fmt.Errorf("entra: mode must be app, agent_id or on_behalf_of (got %q)", cfg.Mode)
 	}
 	c := &cfg.Credential
 	switch c.Source {
@@ -174,10 +207,33 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 	default:
 		return nil, fmt.Errorf("entra: credential.source must be self, managed_identity or file (got %q)", c.Source)
 	}
-	return &Backend{
+	if cfg.Mode != ModeOBO && cfg.OBOCacheSize != 0 {
+		return nil, errors.New("entra: obo_cache_size is for on_behalf_of mode")
+	}
+	b := &Backend{
 		name: name, cfg: cfg, issuer: issuer, keys: keys, now: time.Now, cache: map[string]cached{},
 		http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}, nil
+	}
+	if cfg.Mode == ModeOBO {
+		size := cfg.OBOCacheSize
+		switch {
+		case size == 0:
+			size = 10_000
+		case size < -1:
+			return nil, errors.New("entra: obo_cache_size must be positive, or -1 to disable the cache")
+		}
+		b.obo = newOBOCache(size)
+	}
+	return b, nil
+}
+
+func authorityOK(a string, loopback bool) bool {
+	u, err := url.Parse(a)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
+		return false
+	}
+	h := u.Hostname()
+	return u.Scheme == "https" || (loopback && u.Scheme == "http" && (h == "localhost" || h == "127.0.0.1" || h == "::1"))
 }
 
 func safeSegment(s string) bool {
@@ -196,6 +252,12 @@ func (b *Backend) Name() string { return b.name }
 // Issue implements backend.Backend. The Entra scope is params.entra_scope or
 // "<resource>/.default".
 func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Token, error) {
+	if b.cfg.Mode == ModeOBO {
+		return b.issueOBO(ctx, req)
+	}
+	if req.Person != nil || req.SubjectToken != "" {
+		return nil, errors.New("entra: this backend does not issue tokens for people")
+	}
 	scope := req.Params["entra_scope"]
 	if scope == "" {
 		scope = strings.TrimSuffix(req.Resource, "/") + "/.default"
@@ -308,6 +370,10 @@ func (b *Backend) credential(ctx context.Context) (string, error) {
 	}
 }
 
+func (b *Backend) tokenEndpoint() string {
+	return strings.TrimSuffix(b.cfg.Authority, "/") + "/" + b.cfg.TenantID + "/oauth2/v2.0/token"
+}
+
 func (b *Backend) clientCredentials(ctx context.Context, clientID, scope, assertion string, extra url.Values) (string, time.Duration, error) {
 	form := url.Values{
 		"grant_type":            {"client_credentials"},
@@ -319,8 +385,7 @@ func (b *Backend) clientCredentials(ctx context.Context, clientID, scope, assert
 	for k, v := range extra {
 		form[k] = v
 	}
-	endpoint := strings.TrimSuffix(b.cfg.Authority, "/") + "/" + b.cfg.TenantID + "/oauth2/v2.0/token"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.tokenEndpoint(), strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", 0, err
 	}

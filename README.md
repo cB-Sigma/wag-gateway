@@ -34,6 +34,9 @@ It works standalone with safe defaults. Every integration only narrows access, a
 enterprise identity provider such as Okta or Entra ID vouches that a client may act for a signed-in person
 (MCP Enterprise-Managed Authorization). The client authenticates, the person must be linked to a local user, and the
 token says who the person is and which client acts for them ([People (ID-JAG)](https://cb-sigma.github.io/wag-gateway/guides/id-jag/)).
+A client holding a person's Microsoft Entra access token can also exchange it (RFC 8693) for an Entra on-behalf-of
+token or any other token for people ([People signed in with Entra](https://cb-sigma.github.io/wag-gateway/guides/entra-obo/);
+tested against a fake Entra only).
 
 <p align="center">
   <img src="docs/media/architecture.png" width="900"

@@ -24,6 +24,7 @@ import (
 	"github.com/cB-Sigma/oauth-wag/go/idjag"
 
 	"github.com/cB-Sigma/wag-gateway/backend"
+	"github.com/cB-Sigma/wag-gateway/entrapeople"
 	"github.com/cB-Sigma/wag-gateway/extpolicy"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
@@ -78,6 +79,10 @@ type Config struct {
 	// ExternalPolicies are external policy decision points, by name, that
 	// rules refer to (Rule.ExternalPolicy).
 	ExternalPolicies map[string]*extpolicy.Client
+
+	// Entra accepts RFC 8693 token exchanges of the access tokens of people
+	// signed in with Microsoft Entra ID (needs Clients and People).
+	Entra *entrapeople.Verifier
 }
 
 // Server is an http.Handler.
@@ -85,6 +90,7 @@ type Server struct {
 	cfg      Config
 	mux      *http.ServeMux
 	limiters sync.Map // registration -> *rate.Limiter
+	people   personLimiter
 }
 
 // New validates cfg and returns a Server.
@@ -97,8 +103,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Validator == nil || cfg.Policy == nil || len(cfg.Backends) == 0 || cfg.JWKS == nil {
 		return nil, errors.New("server: validator, policy, backends and JWKS are required")
 	}
-	if (cfg.IDJAG == nil) != (cfg.Clients == nil) || (cfg.IDJAG == nil) != (cfg.People == nil) {
-		return nil, errors.New("server: ID-JAG needs the verifier, the clients and the people directory together")
+	forPeople := cfg.IDJAG != nil || cfg.Entra != nil
+	if forPeople != (cfg.Clients != nil) || forPeople != (cfg.People != nil) {
+		return nil, errors.New("server: ID-JAG and Entra token exchange need the clients and the people directory, and those need one of them")
 	}
 	if cfg.TokenPath == "" {
 		cfg.TokenPath = "/token"
@@ -196,6 +203,9 @@ func (s *Server) Metadata() map[string]any {
 // grantMetadata adds issuer, token endpoint, grant types, grant profiles
 // and client authentication methods to a metadata document.
 func (s *Server) grantMetadata(base map[string]any) map[string]any {
+	if s.cfg.Entra != nil {
+		base["grant_types_supported"] = []string{GrantTypeJWTBearer, GrantTypeTokenExchange}
+	}
 	m, err := wag.GrantMetadata(base, s.cfg.Issuer, s.TokenEndpoint(), s.grantProfiles(), s.cfg.Clients.CIMD())
 	if err != nil { // the issuer was validated in New
 		panic(err)
@@ -281,6 +291,10 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	form, werr := readForm(w, r)
 	if werr != nil {
 		s.refuse(w, log, werr, start)
+		return
+	}
+	if form.Get("grant_type") == GrantTypeTokenExchange && s.cfg.Entra != nil {
+		s.tokenEntra(w, r, form, log.With("profile", "entra-obo"), start)
 		return
 	}
 	if form.Get("grant_type") != GrantTypeJWTBearer {
