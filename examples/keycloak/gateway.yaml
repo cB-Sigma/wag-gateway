@@ -1,0 +1,37 @@
+# wag-gateway in front of Keycloak: the gateway checks the grant and its
+# policy, then gets the agent a Keycloak token with the JWT authorization grant.
+issuer: http://localhost:8080
+listen: ":8080"
+insecure_dev: true            # http URLs and a generated signing key; local examples only
+signing:
+  generate: true
+
+issuers:
+  # wag-gateway's mock issuer, in the format Anthropic documents for Claude
+  # Managed Agents (keys from ../common/setup.sh). Not Anthropic's issuer.
+  - name: demo
+    issuer: https://agents.example.com/issuers/iss_demo
+    keys:
+      jwks_file: /common/issuer-jwks.json
+
+backends:
+  - name: default
+    type: jwt
+  - name: keycloak
+    type: keycloak
+    config:
+      token_endpoint: http://keycloak:8180/realms/agents/protocol/openid-connect/token
+      grant: jwt_bearer         # Keycloak maps the agent (sub) to a linked user
+      client_id: wag-gateway
+      client_secret_file: /example/secrets/client-secret
+      assertion:
+        audience: http://localhost:8180/realms/agents   # the realm's issuer
+
+policies:
+  - name: keycloak-api
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://api.example.test]   # an API that trusts the Keycloak realm
+    scopes: {allowed: [profile], default: [profile]}   # profile carries preferred_username
+    backend: keycloak
+    token_ttl: 5m

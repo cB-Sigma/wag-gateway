@@ -1,0 +1,50 @@
+# wag-gateway in front of Microsoft Entra ID. Replace every <placeholder> and
+# the IDs; see README.md. Entra must reach this gateway's issuer over HTTPS.
+issuer: https://wag.example.com
+listen: ":8080"
+signing:
+  key_file: /run/secrets/wag-signing-key.pem   # a stable key: Entra trusts its public half via the issuer's JWKS
+
+issuers:
+  # Claude Managed Agents: one registration per tenant (ID from the Claude Console).
+  - name: acme
+    issuer: https://identity.anthropic.com/issuers/iss_REPLACE_ME
+    keys:
+      jwks_uri: https://identity.anthropic.com/issuers/iss_REPLACE_ME/jwks.json
+
+backends:
+  - name: default
+    type: jwt
+
+  # App mode: every admitted agent gets a token for one app registration.
+  - name: entra
+    type: entra
+    config:
+      tenant_id: 00000000-0000-0000-0000-000000000000
+      client_id: 11111111-1111-1111-1111-111111111111   # the app registration
+      mode: app
+      credential:
+        source: self          # the gateway signs its own client assertion; no client secret
+
+  # Agent ID mode (preview): each WAG agent maps to its own Entra agent identity.
+  - name: entra-agents
+    type: entra
+    config:
+      tenant_id: 00000000-0000-0000-0000-000000000000
+      client_id: 22222222-2222-2222-2222-222222222222   # the agent identity blueprint
+      mode: agent_id
+      credential: {source: self}
+      agents:
+        - {registration: acme, agent_id: agent_REPLACE_ME, agent_identity_id: 33333333-3333-3333-3333-333333333333}
+
+policies:
+  - name: graph-readers
+    issuer: acme
+    match: {workspace: [wrkspc_REPLACE_ME]}
+    resources: [https://graph.microsoft.com]
+    backend: entra
+  - name: graph-per-agent
+    issuer: acme
+    match: {workspace: [wrkspc_REPLACE_ME]}
+    resources: [https://management.azure.com]
+    backend: entra-agents

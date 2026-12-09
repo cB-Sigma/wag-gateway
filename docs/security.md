@@ -1,0 +1,75 @@
+# Security model
+
+wag-gateway is an authorization server: a mistake in it lets the wrong agent in. These are the properties it keeps,
+and where it is stricter than the draft.
+
+## Trust
+
+- **Issuers are trusted only by configuration**, once per Workload Identity Provider. A request never creates trust.
+- **Exactly one registration per grant.** Registrations that share an issuer must pin a tenant (same claim, distinct
+  values). A grant that matches none or more than one is refused.
+- **Keys only from the registration**: an inline JWK Set, a configured `jwks_uri`, or the issuer's own discovery
+  document whose `issuer` equals the registration byte for byte. Header `jku`, `jwk`, `x5u`, `x5c` are refused
+  outright. Fetches are HTTPS-only, size- and time-bounded, rate-limited on unknown `kid`, and stale keys stop working
+  after `max_stale`.
+- **Agents are `(issuer, pinned tenant, sub)`**, never `sub` alone. `nickname` is never used for anything but logs.
+
+## Every grant
+
+| Check | Refusal |
+| --- | --- |
+| strict compact JWS, strict base64url, I-JSON header and claims (UTF-8, no lone surrogates, finite numbers, no duplicate names at any depth, depth ≤ 32), at most 16 KiB | `malformed` |
+| `typ` is `oauth-wag+jwt` (ASCII case-insensitive, `application/` optional); `JWT` or absent only for the Claude Tag profile, decided after the issuer match | `typ_invalid` |
+| `alg` in the registration's allow-list; never `none` or HMAC | `alg_not_allowed` |
+| no `crit`, no `b64` | `crit_unsupported` / `malformed` |
+| issuer and tenant match one registration | `issuer_unknown` / `tenant_unknown` / `issuer_ambiguous` |
+| `kid` names a published key whose type and `alg` fit | `key_not_found` |
+| signature | `signature_invalid` |
+| `sub`, `aud`, `exp`, `iat`, `jti` present and well typed | `claim_missing` / `claim_invalid` |
+| no `cnf` (proof of possession is not specified yet) | `cnf_unsupported` |
+| `aud` is this server (string or one-element array; longer arrays refused) | `aud_mismatch` |
+| `exp`, `nbf`, `iat` within skew (default 10 s, at most 60 s); `exp - iat` ≤ max lifetime | `expired` / `not_yet_valid` / `lifetime_exceeded` |
+| `aud_tenant` rules | `aud_tenant_invalid` |
+| a policy matches the agent, the resource, the scopes | `agent_not_allowed` / `resource_*` / `scope_not_allowed` |
+| `jti` not seen before, recorded until `exp + skew` | `replay` |
+
+The order is fixed and shared with the [oauth-wag](https://github.com/cB-Sigma/oauth-wag) test vectors; all 271
+cases run in wag-gateway's CI. The `jti` is
+consumed only after policy approves, so a refused request does not burn it, and two presentations of one grant never
+both succeed.
+
+## Fails closed
+
+Unknown issuer, ambiguous match, unreachable or stale keys, a replay cache error, a policy gap, a downstream
+failure: each refuses the request. Infrastructure failures return `temporarily_unavailable` (503 with
+`Retry-After`) rather than `invalid_grant`, because a retry may work.
+
+## Policy cannot silently widen
+
+- A rule must narrow below its registration (workspace, agent id, sub, aud_tenant or a claim) or say
+  `all_agents: true`, which is logged at startup.
+- Matchers that are present but empty, and environment variables that are empty or contain line breaks, are
+  configuration errors.
+- A Claude Tag registration must pin the `tenant` claim and the `sub` must carry that organization's prefix.
+
+## Tokens
+
+- No refresh tokens. Access tokens are audience-restricted to the requested resource.
+- Lifetimes are the policy's `token_ttl` (capped by `max_token_ttl`). A backend that would issue longer-lived tokens
+  is refused, except where the downstream decides lifetimes (Entra, Keycloak, Hydra), which is logged.
+- The raw grant is never forwarded. Backends authenticate as the gateway and re-sign what they need.
+
+## Not covered
+
+- **Bearer only.** A stolen grant is worth its remaining seconds (and one use). Proof of possession is an open issue
+  in the draft; grants with `cnf` are refused until it is specified.
+- **Refusals reveal what is registered.** An unauthenticated caller can learn whether an issuer or tenant is known.
+  The draft accepts this so that the right party can act; rate-limit per registration if this matters.
+- **Your issuer's DNS and TLS are your trust anchor**, as in every OIDC deployment.
+- RS256 access tokens are not issued (ES256 and EdDSA only), although RFC 9068 says RS256 must be supported.
+
+## Reviews
+
+The validator, key fetching and replay cache went through three independent review passes before merge; the token
+endpoint, policy, config and every backend were reviewed independently as well. Report vulnerabilities privately
+through GitHub's "Report a vulnerability" ([SECURITY.md](https://github.com/cB-Sigma/wag-gateway/blob/main/SECURITY.md)).

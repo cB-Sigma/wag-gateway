@@ -1,0 +1,20 @@
+# wag-gateway + an MCP server that accepts the gateway's own JWT access tokens.
+# Build the server first: ./build.sh (needs Go). See README.md.
+name: wag-example-mcp
+
+services:
+  gateway:
+    image: ${WAG_IMAGE:-ghcr.io/cb-sigma/wag-gateway:latest}
+    command: ["serve", "-config", "/example/gateway.yaml"]
+    volumes: ["./:/example:ro", "../common:/common:ro"]
+    ports: ["8080:8080"]
+
+  mcp:
+    image: gcr.io/distroless/static-debian12:nonroot
+    entrypoint: ["/example/bin/mcp-server"]
+    environment:
+      GATEWAY_ISSUER: http://localhost:8080          # the iss its tokens carry
+      GATEWAY_JWKS: http://gateway:8080/jwks.json    # where it fetches the gateway's keys
+      RESOURCE: http://localhost:9000/mcp            # its own resource identifier (the token audience)
+    volumes: ["./:/example:ro"]
+    ports: ["9000:9000"]
