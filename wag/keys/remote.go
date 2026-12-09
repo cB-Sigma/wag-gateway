@@ -197,7 +197,11 @@ func (r *Remote) Keys(ctx context.Context, kid string) ([]jose.JSONWebKey, error
 
 // Refresh forces a fetch, ignoring the rate limit. Useful at startup.
 func (r *Remote) Refresh(ctx context.Context) error {
-	_, err, _ := r.sf.Do("refresh", func() (any, error) {
+	// Same flight key as Keys, so fetches never overlap or overwrite each
+	// other out of order; Refresh itself skips the rate limit.
+	_, err, _ := r.sf.Do("fetch", func() (any, error) {
+		r.inflight.Store(true)
+		defer r.inflight.Store(false)
 		return nil, r.refresh(ctx)
 	})
 	return err
