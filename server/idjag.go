@@ -95,7 +95,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		return
 	}
 
-	user, err := s.cfg.People.Resolve(res)
+	user, emailLink, err := s.cfg.People.ResolveLink(res)
 	if err != nil {
 		refuse(denied(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonUserUnknown, Actor: wag.ActorAdministrator,
 			Description: "the person is not linked to a local user"}), false)
@@ -129,7 +129,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	bctx, cancel := context.WithTimeout(r.Context(), s.cfg.BackendTimeout)
 	defer cancel()
 	tok, err := b.Issue(bctx, &backend.Request{
-		Person:   personOf(res, user),
+		Person:   personOf(res, user, emailLink),
 		Policy:   dec.Rule.Name,
 		Resource: dec.Resource, Scopes: dec.Scopes, TTL: dec.TTL, Params: dec.Rule.Params,
 	})
@@ -147,10 +147,11 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	writeJSON(w, http.StatusOK, resp, "no-store")
 }
 
-func personOf(res *wag.IDJAGResult, u *people.User) *backend.Person {
+func personOf(res *wag.IDJAGResult, u *people.User, emailLink string) *backend.Person {
 	return &backend.Person{
 		User: u.Name, IdentityProvider: res.Registration, Issuer: res.User.Issuer, Tenant: res.User.Tenant,
 		Subject: res.User.Subject, ClientID: res.ClientID, SSHPrincipals: slices.Clone(u.SSHPrincipals),
+		EmailLink: emailLink,
 	}
 }
 
