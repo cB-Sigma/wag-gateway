@@ -98,7 +98,7 @@ func TestCredentials(t *testing.T) {
 	}
 	f := (*got)[0]
 	if f.Get("Action") != "AssumeRoleWithWebIdentity" || f.Get("RoleArn") != role || f.Get("DurationSeconds") != "900" ||
-		f.Get("RoleSessionName") != SessionName(r) || f.Get("Policy") == "" ||
+		f.Get("RoleSessionName") != mustSessionName(t, r) || f.Get("Policy") == "" ||
 		f.Get("PolicyArns.member.1.arn") != "arn:aws:iam::aws:policy/ReadOnlyAccess" {
 		t.Fatalf("STS request: %v", f)
 	}
@@ -298,7 +298,7 @@ func TestNewValidation(t *testing.T) {
 
 func TestSessionName(t *testing.T) {
 	r := req()
-	n := SessionName(r)
+	n := mustSessionName(t, r)
 	if !strings.HasPrefix(n, "acme@agent_011.") || len(n) != len("acme@agent_011.")+16 {
 		t.Fatal(n)
 	}
@@ -309,7 +309,7 @@ func TestSessionName(t *testing.T) {
 			for _, id := range []string{"", "agent_1", "agent with spaces", strings.Repeat("x", 80)} {
 				r := req()
 				r.Registration, r.Agent.Subject, r.Grant.AgentID = reg, sub, id
-				n := SessionName(r)
+				n := mustSessionName(t, r)
 				key := reg + "|" + sub
 				if len(n) > 64 || len(n) < 2 || sessionChar.MatchString(n) {
 					t.Fatalf("invalid session name %q", n)
@@ -323,7 +323,7 @@ func TestSessionName(t *testing.T) {
 	}
 	a, b := req(), req()
 	b.Agent.Subject = "other"
-	if SessionName(a) == SessionName(b) {
+	if mustSessionName(t, a) == mustSessionName(t, b) {
 		t.Fatal("two agents with the same agent_id share a session name")
 	}
 }
@@ -363,6 +363,15 @@ func TestChinaRegionEndpoint(t *testing.T) {
 	}
 }
 
+func mustSessionName(t *testing.T, r *backend.Request) string {
+	t.Helper()
+	n, err := SessionName(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 const peopleRole = "arn:aws:iam::123456789012:role/people"
 
 func personReq() *backend.Request {
@@ -387,7 +396,7 @@ func TestPersonCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := (*got)[0]
-	if f.Get("RoleArn") != peopleRole || f.Get("DurationSeconds") != "1200" || f.Get("RoleSessionName") != SessionName(r) ||
+	if f.Get("RoleArn") != peopleRole || f.Get("DurationSeconds") != "1200" || f.Get("RoleSessionName") != mustSessionName(t, r) ||
 		!strings.HasPrefix(f.Get("RoleSessionName"), "alice+desk-agent.") {
 		t.Fatalf("STS request: %v", f)
 	}
@@ -501,26 +510,26 @@ func TestPersonWebIdentityTokenOutput(t *testing.T) {
 	}
 	c := claims(t, ks, tok.AccessToken)
 	if c["sub"] != "person@corp:alice" || c[sourceIdentityClaim] != "alice" || fmt.Sprint(c[rolesClaim]) != "["+peopleRole+"]" ||
-		c[sessionNameClaim] != SessionName(r) || tok.Extra["aws_role_arn"] != peopleRole || tok.ExpiresIn != 5*time.Minute {
+		c[sessionNameClaim] != mustSessionName(t, r) || tok.Extra["aws_role_arn"] != peopleRole || tok.ExpiresIn != 5*time.Minute {
 		t.Fatalf("token %+v claims %v", tok, c)
 	}
 }
 
 func TestPersonSessionName(t *testing.T) {
 	r := personReq()
-	n := SessionName(r)
+	n := mustSessionName(t, r)
 	if n != "alice+desk-agent.7d50cc202c698798" { // as in docs/backends/aws.md
 		t.Fatal(n)
 	}
 	r.Person.ClientID = "https://client.example.com/app/client.json"
-	if n := SessionName(r); !strings.HasPrefix(n, "alice+client-example-com-ap.") {
+	if n := mustSessionName(t, r); !strings.HasPrefix(n, "alice+client-example-com-ap.") {
 		t.Fatalf("URL client: %q", n)
 	}
 	// The client part never holds '.', the hash separator: a pattern like
 	// alice+desk-agent.* does not match another client that starts with
 	// "desk-agent." (the name is still for display, not for conditions).
 	r.Person.ClientID = "https://desk-agent.evil.com/app.json"
-	if n := SessionName(r); strings.HasPrefix(n, "alice+desk-agent.") || n != "alice+desk-agent-evil-com-a."+n[len(n)-16:] {
+	if n := mustSessionName(t, r); strings.HasPrefix(n, "alice+desk-agent.") || n != "alice+desk-agent-evil-com-a."+n[len(n)-16:] {
 		t.Fatalf("dotted client: %q", n)
 	}
 	// Two people, or one person through two clients or identity providers,
@@ -533,7 +542,7 @@ func TestPersonSessionName(t *testing.T) {
 				"https://" + strings.Repeat("c", 100) + "/x", "https://" + strings.Repeat("c", 100) + "/y", "ü", "?"} {
 				r := personReq()
 				r.Person.User, r.Person.IdentityProvider, r.Person.ClientID = user, idp, client
-				n := SessionName(r)
+				n := mustSessionName(t, r)
 				if len(n) > 64 || len(n) < 2 || sessionChar.MatchString(n) || !strings.Contains(n, "+") {
 					t.Fatalf("invalid session name %q", n)
 				}
@@ -549,7 +558,7 @@ func TestPersonSessionName(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(SessionName(req()), "+") {
+	if strings.Contains(mustSessionName(t, req()), "+") {
 		t.Fatal("an agent's session name looks like a person's")
 	}
 }

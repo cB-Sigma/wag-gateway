@@ -36,3 +36,6 @@ gcloud projects add-iam-policy-binding my-project --role=roles/bigquery.dataView
 ```
 
 See [docs/backends/gcp.md](../../docs/backends/gcp.md), including why `return_federated_token` is a separate backend.
+For people (ID-JAG) the same backend type signs a `person@<identity provider>:<user>` subject; give them their own
+pool and set `params.gcp_person_service_account` on each policy for people (see
+[For people](../../docs/backends/gcp.md#for-people-id-jag)).

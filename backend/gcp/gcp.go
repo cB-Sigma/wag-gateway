@@ -21,8 +21,17 @@
 //	sub  "<registration>:<agent sub>"   (map it to google.subject; at most 127 bytes there)
 //	aud  https://iam.googleapis.com/<provider resource name>, or the configured audience
 //
-// plus the wag_* claims, which attribute mappings can use
-// (assertion.wag_workspace, assertion.wag_agent_id, ...).
+// plus subject_type "agent" and the wag_* claims, which attribute mappings
+// can use (assertion.wag_workspace, assertion.wag_agent_id, ...).
+//
+// For a person (an ID-JAG request) the JWT's sub is
+// "person@<identity provider>:<user>", which no agent subject can equal
+// (registration names cannot contain '@'), with subject_type "person",
+// client_id and act.sub naming the client acting for the person, and idjag_*
+// claims. A policy for people names its own service account
+// (params.gcp_person_service_account) or, on a federated-token backend, opts
+// in with params.gcp_person_federated_token: "true"; people never get the
+// agents' default service account.
 //
 // No Google credential is stored: the STS call is unauthenticated and the
 // impersonation call uses the federated token.
@@ -60,6 +69,14 @@ const (
 	// service account (the federated token is used once, immediately).
 	exchangeJWTLifetime = 5 * time.Minute
 	maxImpersonation    = 12 * time.Hour
+	// maxGoogleSubject is google.subject's limit in bytes.
+	maxGoogleSubject = 127
+
+	// Policy params.
+	paramServiceAccount       = "gcp_service_account"
+	paramScopes               = "gcp_scopes"
+	paramPersonServiceAccount = "gcp_person_service_account"
+	paramPersonFederatedToken = "gcp_person_federated_token"
 )
 
 // Config is the backend configuration.
@@ -91,6 +108,12 @@ type Config struct {
 	// refused) or "wag_subject_hash" (32 hex characters, a hash of the
 	// subject, for agents whose subjects are longer).
 	GoogleSubjectClaim string `yaml:"google_subject_claim"`
+	// SharedWithAgents allows this backend's workload identity pool to serve
+	// both policies for agents and policies for people. Without it the
+	// configuration check refuses such a pool: give people their own pool.
+	// Set it only with the shared-pool hardening (subject_type conditions,
+	// conditional mappings, no principalSet://.../* bindings).
+	SharedWithAgents bool `yaml:"shared_with_agents"`
 	// Endpoint overrides (tests). Defaults: https://sts.googleapis.com/v1/token
 	// and https://iamcredentials.googleapis.com.
 	STSEndpoint            string `yaml:"sts_endpoint"`
@@ -193,23 +216,58 @@ func (b *Backend) ReservedAudiences() []string {
 	return r
 }
 
+// SupportsPeople implements backend.PeopleSupporter: a person's subject
+// token says subject_type "person" and names the client acting for them.
+func (b *Backend) SupportsPeople() bool { return true }
+
+// PeopleParam names the policy parameter a policy for people must set, so
+// it never falls back to the agents' default service account:
+// gcp_person_service_account, or gcp_person_federated_token on a backend
+// that returns federated tokens.
+func (b *Backend) PeopleParam() string {
+	if b.cfg.ReturnFederatedToken {
+		return paramPersonFederatedToken
+	}
+	return paramPersonServiceAccount
+}
+
+// PeopleOnlyParams lists the params only a policy for people may set.
+func (b *Backend) PeopleOnlyParams() []string {
+	return []string{paramPersonServiceAccount, paramPersonFederatedToken}
+}
+
 // CheckPolicy implements backend.PolicyChecker.
 func (b *Backend) CheckPolicy(_ string, ttl time.Duration, params map[string]string) error {
 	for k := range params {
-		if k != "gcp_service_account" && k != "gcp_scopes" {
-			return fmt.Errorf("gcp: unknown param %q (known: gcp_service_account, gcp_scopes)", k)
+		switch k {
+		case paramServiceAccount, paramScopes, paramPersonServiceAccount, paramPersonFederatedToken:
+		default:
+			return fmt.Errorf("gcp: unknown param %q (known: %s, %s, %s, %s)", k,
+				paramServiceAccount, paramScopes, paramPersonServiceAccount, paramPersonFederatedToken)
 		}
 	}
-	sa, set := params["gcp_service_account"]
+	sa, set := params[paramServiceAccount]
+	psa, pset := params[paramPersonServiceAccount]
+	pfed, pfedSet := params[paramPersonFederatedToken]
 	switch {
+	case set && pset:
+		return errors.New("gcp: gcp_service_account and gcp_person_service_account exclude each other; a policy for people sets only gcp_person_service_account")
+	case pset && b.cfg.ReturnFederatedToken:
+		return errors.New("gcp: gcp_person_service_account on a backend with return_federated_token; set gcp_person_federated_token: \"true\" or use an impersonating backend")
+	case pfedSet && !b.cfg.ReturnFederatedToken:
+		return errors.New("gcp: gcp_person_federated_token on a backend without return_federated_token; set gcp_person_service_account")
+	case pfedSet && pfed != "true":
+		return errors.New(`gcp: gcp_person_federated_token must be "true"`)
+	case pset && !serviceAccount.MatchString(psa):
+		return fmt.Errorf("gcp: invalid gcp_person_service_account %q", psa)
 	case set && b.cfg.ReturnFederatedToken:
 		return errors.New("gcp: gcp_service_account on a backend with return_federated_token; use a separate backend")
-	case b.cfg.ReturnFederatedToken && params["gcp_scopes"] != "":
+	case b.cfg.ReturnFederatedToken && params[paramScopes] != "":
 		// Nothing confirms Google narrows a federated token to them; don't pretend.
 		return errors.New("gcp: gcp_scopes cannot narrow a federated token; impersonate a service account for narrower scopes")
 	case set && !serviceAccount.MatchString(sa):
 		return fmt.Errorf("gcp: invalid gcp_service_account %q", sa)
-	case !set && b.cfg.ServiceAccount == "" && !b.cfg.ReturnFederatedToken:
+	case !set && !pset && b.cfg.ServiceAccount == "" && !b.cfg.ReturnFederatedToken:
 		return errors.New("gcp: no service account: set service_account, params.gcp_service_account, or return_federated_token: true")
 	}
 	if s, ok := params["gcp_scopes"]; ok {
@@ -243,28 +301,57 @@ func scopes(s string) ([]string, error) {
 
 // Issue implements backend.Backend.
 func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Token, error) {
+	if (req.Person == nil) == (req.Grant == nil) {
+		return nil, errors.New("gcp: a request names exactly one agent or person")
+	}
 	if err := b.CheckPolicy(req.Policy, req.TTL, req.Params); err != nil {
 		return nil, err
 	}
 	sc := b.cfg.Scopes
-	if s := req.Params["gcp_scopes"]; s != "" {
+	if s := req.Params[paramScopes]; s != "" {
 		sc, _ = scopes(s)
 	}
-	sa := b.cfg.ServiceAccount
-	if s := req.Params["gcp_service_account"]; s != "" {
-		sa = s
+	var sa, sub string
+	if p := req.Person; p != nil {
+		// Never the agents' default: the policy names the person's service
+		// account, or opts in to the federated token, explicitly.
+		switch {
+		case p.User == "" || p.ClientID == "" || p.IdentityProvider == "":
+			return nil, errors.New("gcp: person request without user, client or identity provider")
+		case b.cfg.ReturnFederatedToken && req.Params[paramPersonFederatedToken] != "true":
+			return nil, errors.New("gcp: a policy for people needs params.gcp_person_federated_token: \"true\" on this backend")
+		case !b.cfg.ReturnFederatedToken && req.Params[paramPersonServiceAccount] == "":
+			return nil, errors.New("gcp: a policy for people needs params.gcp_person_service_account; the agents' default service account is never used for people")
+		}
+		sa, sub = req.Params[paramPersonServiceAccount], PersonSubject(p)
+	} else {
+		for _, k := range b.PeopleOnlyParams() {
+			if _, ok := req.Params[k]; ok {
+				return nil, fmt.Errorf("gcp: %s is for policies for people only", k)
+			}
+		}
+		var err error
+		if sub, err = backend.AgentSubject(req); err != nil {
+			return nil, err
+		}
+		sa = b.cfg.ServiceAccount
+		if s := req.Params[paramServiceAccount]; s != "" {
+			sa = s
+		}
 	}
-	if sub := backend.AgentSubject(req); b.cfg.GoogleSubjectClaim == "sub" && len(sub) > 127 {
-		// Google's google.subject holds at most 127 bytes; never truncate (collisions).
-		return nil, fmt.Errorf("gcp: the agent's subject (%d bytes) exceeds google.subject's 127; set google_subject_claim: wag_subject_hash", len(sub))
+	if err := b.checkSubject(sub); err != nil {
+		return nil, fmt.Errorf("gcp: the subject %s: %w", kind(req), err)
 	}
+	// For the audit log: the federated principal (google.subject as the
+	// provider maps it) and the service account it impersonates.
+	principal := "principal://iam.googleapis.com/" + b.Pool() + "/subject/" + b.googleSubject(sub)
 	life := exchangeJWTLifetime
 	if b.cfg.ReturnFederatedToken {
 		// Google gives the federated token the expiry of the JWT: keep it
 		// within the policy TTL.
 		life = min(req.TTL, time.Hour)
 	}
-	jwt, err := b.jwt(req, life)
+	jwt, err := b.jwt(req, sub, life)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +370,7 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 			return nil, fmt.Errorf("gcp: Google's federated token lives %s, beyond the %s requested", fedLife, life)
 		}
 		return &backend.Token{AccessToken: fed, TokenType: "Bearer", ExpiresIn: min(fedLife, life),
-			IssuedTokenType: tokenTypeAccess, Extra: map[string]any{"gcp_scopes": strings.Join(sc, " ")}}, nil
+			IssuedTokenType: tokenTypeAccess, Principal: principal, Extra: map[string]any{"gcp_scopes": strings.Join(sc, " ")}}, nil
 	}
 	at, exp, err := b.impersonate(ctx, fed, sa, sc, req.TTL)
 	if err != nil {
@@ -292,16 +379,80 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	// Google's OAuth scopes go in gcp_scopes; the response's scope member
 	// stays for the policy's scopes, which Google does not know about.
 	return &backend.Token{AccessToken: at, TokenType: "Bearer", ExpiresIn: exp, IssuedTokenType: tokenTypeAccess,
-		Extra: map[string]any{"gcp_service_account": sa, "gcp_scopes": strings.Join(sc, " ")}}, nil
+		Principal: "serviceAccount:" + sa + " via " + principal, Extra: map[string]any{"gcp_service_account": sa, "gcp_scopes": strings.Join(sc, " ")}}, nil
 }
 
-func (b *Backend) jwt(req *backend.Request, life time.Duration) (string, error) {
+// PersonSubject is the subject of a person's JWT:
+// "person@<identity provider>:<user>". An agent's subject is
+// "<registration>:<agent sub>" and registration names cannot contain '@', so
+// the two never collide; identity provider and user names contain neither
+// '@' nor ':', so two people never collide either.
+func PersonSubject(p *backend.Person) string {
+	return "person@" + p.IdentityProvider + ":" + p.User
+}
+
+// checkSubject refuses a subject google.subject cannot hold (when the
+// provider maps it from sub): never truncate, two subjects could merge.
+func (b *Backend) checkSubject(sub string) error {
+	if b.cfg.GoogleSubjectClaim == "sub" && len(sub) > maxGoogleSubject {
+		return fmt.Errorf("%q is %d bytes, beyond google.subject's %d; set google_subject_claim: wag_subject_hash", sub, len(sub), maxGoogleSubject)
+	}
+	return nil
+}
+
+// CheckPersonSubject reports whether the person subject of user at identity
+// provider idp fits google.subject (a configuration-time check).
+func (b *Backend) CheckPersonSubject(idp, user string) error {
+	return b.checkSubject(PersonSubject(&backend.Person{IdentityProvider: idp, User: user}))
+}
+
+// googleSubject is the value the provider maps to google.subject.
+func (b *Backend) googleSubject(sub string) string {
+	if b.cfg.GoogleSubjectClaim == "wag_subject_hash" {
+		return subjectHash(sub)
+	}
+	return sub
+}
+
+func subjectHash(sub string) string {
+	h := sha256.Sum256([]byte(sub))
+	return hex.EncodeToString(h[:16])
+}
+
+func kind(req *backend.Request) string {
+	if req.Person != nil {
+		return "of person " + req.Person.User
+	}
+	return "of the agent"
+}
+
+func (b *Backend) jwt(req *backend.Request, sub string, life time.Duration) (string, error) {
 	now := b.now()
-	c := backend.AgentClaims(req)
-	c["iss"], c["sub"], c["aud"] = b.issuer, backend.AgentSubject(req), b.cfg.Audience
+	var c map[string]any
+	if p := req.Person; p != nil {
+		// No wag_* claims: mappings and conditions written for agents
+		// (assertion.wag_registration, assertion.wag_policy) do not match.
+		c = map[string]any{
+			"subject_type": "person", "client_id": p.ClientID, "act": map[string]string{"sub": p.ClientID},
+			"idjag_identity_provider": p.IdentityProvider, "idjag_iss": p.Issuer, "idjag_sub": p.Subject,
+			"idjag_user": p.User, "idjag_policy": req.Policy, "idjag_resource": req.Resource,
+		}
+		if p.Tenant != "" {
+			c["idjag_tenant"] = p.Tenant
+		}
+		if p.EmailLink != "" {
+			c["idjag_email_link"] = p.EmailLink
+		}
+	} else {
+		var err error
+		if c, err = backend.AgentClaims(req); err != nil {
+			return "", err
+		}
+		c["subject_type"] = "agent"
+	}
+	c["iss"], c["sub"], c["aud"] = b.issuer, sub, b.cfg.Audience
 	c["iat"], c["nbf"], c["exp"], c["jti"] = now.Unix(), now.Unix(), now.Add(life).Unix(), randomID()
-	h := sha256.Sum256([]byte(backend.AgentSubject(req)))
-	c["wag_subject_hash"] = hex.EncodeToString(h[:16])
+	c["wag_subject_hash"] = subjectHash(sub)
 	return b.keys.Sign("JWT", c)
 }
 
@@ -429,6 +580,30 @@ func (b *Backend) Pool() string {
 	p, _, _ := strings.Cut(b.cfg.WorkloadIdentityProvider, "/providers/")
 	return p
 }
+
+// SharesPoolWithAgents reports whether shared_with_agents is set.
+func (b *Backend) SharesPoolWithAgents() bool { return b.cfg.SharedWithAgents }
+
+// AgentServiceAccount is the service account a policy for agents with
+// params impersonates ("" for a federated-token backend).
+func (b *Backend) AgentServiceAccount(params map[string]string) string {
+	if b.cfg.ReturnFederatedToken {
+		return ""
+	}
+	if sa := params[paramServiceAccount]; sa != "" {
+		return sa
+	}
+	return b.cfg.ServiceAccount
+}
+
+// PersonServiceAccount is the service account a policy for people with
+// params impersonates ("" for none).
+func (b *Backend) PersonServiceAccount(params map[string]string) string {
+	return params[paramPersonServiceAccount]
+}
+
+// DefaultServiceAccount is the configured service_account ("" for none).
+func (b *Backend) DefaultServiceAccount() string { return b.cfg.ServiceAccount }
 
 // ReturnsFederatedToken reports whether the backend hands out Google's
 // federated token instead of impersonating.

@@ -334,9 +334,10 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		}
 	}
 
-	// A federated token acts as the agent's principal everywhere in its
-	// workload identity pool, including generateAccessToken on service
-	// accounts that impersonating backends rely on: never both in one pool.
+	// A federated token acts as the agent's (or person's) principal
+	// everywhere in its workload identity pool, including generateAccessToken
+	// on service accounts that impersonating backends rely on: never both in
+	// one pool, whether the backends serve agents, people or both.
 	type gcpPool interface {
 		Pool() string
 		ReturnsFederatedToken() bool
