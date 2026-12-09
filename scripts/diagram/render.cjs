@@ -45,7 +45,7 @@ const T = {
   wagName: "Workload Authorization Grant (WAG)", wagGloss: "the agent acts as itself",
   jagName: 'Identity Assertion JWT Authorization Grant <span style="white-space:nowrap;display:inline;color:inherit">(ID-JAG)</span>', jagGloss: "the agent acts for a signed-in person",
   purpose: "Trades an agent's signed ID for a short-lived credential from the systems you already run",
-  wagUse: ["MCP servers, APIs, Kubernetes, your apps", "and your cloud, with cloud credentials"],
+  wagUse: ["MCP servers, APIs, Kubernetes, SSH, your apps", "and your cloud, with cloud credentials"],
   jagUse: ["SSH servers, your apps", "SSH servers trust the Vault / OpenBao CA; apps check the token"],
 };
 
@@ -205,12 +205,12 @@ function portrait() {
   const W = 1080, H = 1350;
   const k = kit(W, H, { pad: 14, t: 21, d: 18, tag: 15, head: 16, lane: 20, gwPad: 22, h1: 30, p: 20, cell: 18, lbl: 18, leg: 18, foot: 16, arrow: 14, stroke: 3.5 });
   const { P, box, source, lab, step, lane } = k;
-  const L = { x0: 40, x1: 220 }, M = { x0: 340, x1: 560 }, G = { x0: 320, x1: 630 }, D = { x0: 740, x1: 1040 };
+  const L = { x0: 40, x1: 220 }, M = { x0: 340, x1: 560 }, G = { x0: 320, x1: 620 }, D = { x0: 750, x1: 1040 };
   const R1 = { y0: 136, y1: 246 }, GW = { y0: 316, y1: 846 }, R3 = { y0: 916, y1: 1046 };
   const USE1 = { x0: 340, x1: 1040, y0: 24, y1: 100 }, USE3 = { x0: 340, x1: 1040, y0: 1082, y1: 1162 };
   const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 14, cxM = (M.x0 + M.x1) / 2, useX = 520;
   const POL = { x0: L.x0, x1: L.x1, y0: mid(GW) - 64, y1: mid(GW) + 64 };
-  const hs = { vault: 120, cloud: 94, kc: 94, entra: 94, own: 94 };
+  const hs = { vault: 118, cloud: 90, kc: 112, entra: 86, own: 92 };
   const total = SOURCES.reduce((a, s) => a + hs[s.id], 0), gap = (GW.y1 - GW.y0 - total) / (SOURCES.length - 1);
   let y = GW.y0;
   const src = SOURCES.map((s) => { const r = { ...s, y0: y, y1: y + hs[s.id] }; y += hs[s.id] + gap; return r; });
@@ -252,7 +252,7 @@ ${lab(gL, m3 - 58, step(1, "signed ID<br>naming Alice", C.person), "c", C.person
 ${lab(cxM - PAIR - 10, (GW.y1 + R3.y0) / 2 - 22, step(2, "shows it and proves<br>which app it is", C.person), "r", C.person, "s2")}
 ${lab(cxM + PAIR + 10, (GW.y1 + R3.y0) / 2 - 22, step(4, "short-lived<br>credential", C.person), "l", C.person, "s4")}
 ${lab(useX - 10, (R3.y1 + USE3.y0) / 2 - 11, step(5, "uses it", C.person), "r", C.person, "s5")}
-${lab(gD, GW.y0 - 54, step(3, "asks your<br>system", C.src), "c", C.src, "s3")}
+${lab(gD, mid(src[0]) - PAIR - 52, step(3, "asks your<br>system", C.src), "c", C.src, "s3")}
 ${lab(gP, mid(GW) - PAIR - 28, "allowed?", "c", C.head)}
 ${lab(gP, mid(GW) + PAIR + 6, "yes / no", "c", C.head)}
 ${k.legend(L.x0, 1200, W - 2 * L.x0, "column", 6)}
