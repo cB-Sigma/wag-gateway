@@ -200,20 +200,20 @@ ${k.legend(A.x0, LEG, W - 2 * A.x0, "row", 36)}`;
   return { name: "architecture.png", W, H, html: k.page(body), maxStraight: 210 };
 }
 
-// Portrait (4:5) for a social post: WAG lane on top, the gateway in the
-// middle with the policy engine on its left and the credential sources on its
-// right, the ID-JAG lane below.
+// Portrait (4:5) for a social post: WAG lane on top, ID-JAG lane at the
+// bottom, the gateway in the middle. The credential sources are a column on
+// the gateway's left (step 3); on its right sit where each credential is used
+// (step 5, the last thing you reach) with the policy engine between them.
 function portrait() {
   const W = 1080, H = 1350;
   const k = kit(W, H, { pad: 14, t: 21, d: 18, tag: 15, head: 16, lane: 20, gwPad: 22, h1: 30, p: 20, cell: 18, lbl: 18, leg: 18, foot: 16, arrow: 14, stroke: 3.5 });
-  const { P, box, source, lab, step, lane } = k;
-  const L = { x0: 40, x1: 220 }, M = { x0: 340, x1: 560 }, G = { x0: 320, x1: 620 }, D = { x0: 750, x1: 1040 };
-  const R1 = { y0: 104, y1: 224 }, GW = { y0: 304, y1: 854 }, R3 = { y0: 934, y1: 1084 };
-  // Where each credential is used: the right end of its lane, so step 5 ends the story.
-  const USE1 = { x0: D.x0, x1: D.x1, ...R1 }, USE3 = { x0: D.x0, x1: D.x1, ...R3 };
-  const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 14, cxM = (M.x0 + M.x1) / 2;
-  const POL = { x0: L.x0, x1: L.x1, y0: mid(GW) - 64, y1: mid(GW) + 64 };
-  const hs = { vault: 118, cloud: 96, kc: 112, entra: 96, own: 96 };
+  const { P, box, source, lab, step, lane, head } = k;
+  const L = { x0: 40, x1: 230 }, M = { x0: 350, x1: 590 }, S = { x0: 40, x1: 300 }, G = { x0: 410, x1: 690 }, R = { x0: 800, x1: 1040 };
+  const R1 = { y0: 104, y1: 224 }, GW = { y0: 304, y1: 874 }, R3 = { y0: 954, y1: 1104 };
+  const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 14, cxM = (M.x0 + M.x1) / 2, cxR = (R.x0 + R.x1) / 2;
+  const USE1 = { x0: R.x0, x1: R.x1, y0: GW.y0, y1: GW.y0 + 164 }, USE3 = { x0: R.x0, x1: R.x1, y0: GW.y1 - 164, y1: GW.y1 };
+  const POL = { x0: R.x0, x1: R.x1, y0: mid(GW) - 62, y1: mid(GW) + 62 };
+  const hs = { vault: 126, cloud: 100, kc: 134, entra: 90, own: 92 };
   const total = SOURCES.reduce((a, s) => a + hs[s.id], 0), gap = (GW.y1 - GW.y0 - total) / (SOURCES.length - 1);
   let y = GW.y0;
   const src = SOURCES.map((s) => { const r = { ...s, y0: y, y1: y + hs[s.id] }; y += hs[s.id] + gap; return r; });
@@ -222,43 +222,44 @@ function portrait() {
   P(C.agent, [[L.x1, m1], [M.x0, m1]]);
   P(C.agent, [[cxM - PAIR, R1.y1], [cxM - PAIR, GW.y0]]);
   P(C.agent, [[cxM + PAIR, GW.y0], [cxM + PAIR, R1.y1]]);
-  P(C.agent, [[M.x1, m1], [D.x0, m1]], true);
+  P(C.agent, [[M.x1, m1], [cxR, m1], [cxR, USE1.y0]], true);
   P(C.person, [[L.x1, m3], [M.x0, m3]]);
   P(C.person, [[cxM - PAIR, R3.y0], [cxM - PAIR, GW.y1]]);
   P(C.person, [[cxM + PAIR, GW.y1], [cxM + PAIR, R3.y0]]);
-  P(C.person, [[M.x1, m3], [D.x0, m3]], true);
+  P(C.person, [[M.x1, m3], [cxR, m3], [cxR, USE3.y1]], true);
   for (const s of src) if (!s.own) {
-    P(C.src, [[G.x1, mid(s) - PAIR], [D.x0, mid(s) - PAIR]]);
-    P(C.src, [[D.x0, mid(s) + PAIR], [G.x1, mid(s) + PAIR]]);
+    P(C.src, [[G.x0, mid(s) - PAIR], [S.x1, mid(s) - PAIR]]);
+    P(C.src, [[S.x1, mid(s) + PAIR], [G.x0, mid(s) + PAIR]]);
   }
-  P(C.grey, [[G.x0, mid(GW) - PAIR], [POL.x1, mid(GW) - PAIR]]);
-  P(C.grey, [[POL.x1, mid(GW) + PAIR], [G.x0, mid(GW) + PAIR]]);
+  P(C.grey, [[G.x1, mid(POL) - PAIR], [POL.x0, mid(POL) - PAIR]]);
+  P(C.grey, [[POL.x0, mid(POL) + PAIR], [G.x1, mid(POL) + PAIR]]);
 
-  const gL = (L.x1 + M.x0) / 2, gD = (G.x1 + D.x0) / 2, gP = (POL.x1 + G.x0) / 2;
+  const gL = (L.x1 + M.x0) / 2, gS = (S.x1 + G.x0) / 2, gR = (G.x1 + R.x0) / 2;
   const body = `
 ${lane(L.x0, 24, C.agent, T.wagName, T.wagGloss)}
-${box(USE1.x0, USE1.y0, USE1.x1, USE1.y1, T.wagUse[0], T.wagUse[1])}
 ${box(L.x0, R1.y0, L.x1, R1.y1, "Agent platform", "Claude, Defakto or your own")}
 ${box(M.x0, R1.y0, M.x1, R1.y1, "Your agent", "acts as itself")}
+${head(S.x0, GW.y0 - 26, "Where credentials come from")}
+${src.map((s) => source(s, S.x0, s.y0, S.x1, s.y1)).join("\n")}
 ${k.gateway(G.x0, GW.y0, G.x1, GW.y1)}
+${box(USE1.x0, USE1.y0, USE1.x1, USE1.y1, T.wagUse[0], T.wagUse[1])}
 ${box(POL.x0, POL.y0, POL.x1, POL.y1, "Your policy engine", "can only narrow your rules")}
-${src.map((s) => source(s, D.x0, s.y0, D.x1, s.y1)).join("\n")}
+${box(USE3.x0, USE3.y0, USE3.x1, USE3.y1, T.jagUse[0], T.jagUse[1])}
 ${box(L.x0, R3.y0, L.x1, R3.y1, "Your identity provider", "Okta, Entra ID or your own · the person signs in once")}
 ${box(M.x0, R3.y0, M.x1, R3.y1, "Your agent or app", "acts for a signed-in person")}
-${box(USE3.x0, USE3.y0, USE3.x1, USE3.y1, T.jagUse[0], T.jagUse[1])}
-${lane(L.x0, R3.y1 + 22, C.person, T.jagName, T.jagGloss)}
+${lane(L.x0, R3.y1 + 18, C.person, T.jagName, T.jagGloss)}
 ${lab(gL, m1 - 30, step(1, "signed ID", C.agent), "c", C.agent, "s1")}
 ${lab(cxM - PAIR - 10, (R1.y1 + GW.y0) / 2 - 11, step(2, "shows it", C.agent), "r", C.agent, "s2")}
 ${lab(cxM + PAIR + 10, (R1.y1 + GW.y0) / 2 - 22, step(4, "short-lived<br>credential", C.agent), "l", C.agent, "s4")}
-${lab((M.x1 + D.x0) / 2, m1 - 32, step(5, "uses it", C.agent), "c", C.agent, "s5")}
+${lab(cxR - 10, (m1 + USE1.y0) / 2 + 4, step(5, "uses it", C.agent), "r", C.agent, "s5")}
 ${lab(gL, m3 - 80, step(1, "signed ID<br>naming<br>the person", C.person), "c", C.person, "s1")}
 ${lab(cxM - PAIR - 10, (GW.y1 + R3.y0) / 2 - 22, step(2, "shows it and proves<br>which app it is", C.person), "r", C.person, "s2")}
 ${lab(cxM + PAIR + 10, (GW.y1 + R3.y0) / 2 - 22, step(4, "short-lived<br>credential", C.person), "l", C.person, "s4")}
-${lab((M.x1 + D.x0) / 2, m3 - 32, step(5, "uses it", C.person), "c", C.person, "s5")}
-${lab(gD, mid(src[0]) - PAIR - 52, step(3, "asks your<br>system", C.src), "c", C.src, "s3")}
-${lab(gP, mid(GW) - PAIR - 28, "allowed?", "c", C.head)}
-${lab(gP, mid(GW) + PAIR + 6, "yes / no", "c", C.head)}
-${k.legend(L.x0, 1176, W - 2 * L.x0, "column", 6)}
+${lab(cxR - 10, (m3 + USE3.y1) / 2 - 26, step(5, "uses it", C.person), "r", C.person, "s5")}
+${lab(gS, mid(src[0]) - PAIR - 72, step(3, "asks<br>your<br>system", C.src), "c", C.src, "s3")}
+${lab(gR, mid(POL) - PAIR - 28, "allowed?", "c", C.head)}
+${lab(gR, mid(POL) + PAIR + 6, "yes / no", "c", C.head)}
+${k.legend(L.x0, 1190, W - 2 * L.x0, "column", 6)}
 <div class="foot" style="right:${L.x0}px;top:${H - 40}px">github.com/cB-Sigma/wag-gateway</div>`;
   return { name: "architecture-linkedin.png", W, H, html: k.page(body), maxStraight: 210 };
 }
