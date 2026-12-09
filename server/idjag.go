@@ -42,13 +42,24 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		ActorToken: form.Has("actor_token") || form.Has("actor_token_type"),
 		DPoP:       r.Header.Get("DPoP") != "",
 	}
-	if form.Has("scope") && form.Get("scope") != "" {
+	if len(wag.SplitScope(form.Get("scope"))) > 0 {
 		sc := form.Get("scope")
 		req.Scope = &sc
 	}
+	// One description for every "this person may not" refusal, so a client
+	// cannot learn whether a person is linked or which policies exist; the
+	// reason stays in the log.
+	denied := func(e *wag.Error) *wag.Error {
+		if e.Code == wag.CodeAccessDenied || e.Code == wag.CodeInvalidTarget && e.Actor == wag.ActorAdministrator {
+			e.Err = fmt.Errorf("%s: %w", e.Description, e.Err)
+			e.Code, e.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
+			e.Description = "this person may not obtain this token with this client"
+		}
+		return e
+	}
 	res, err := s.cfg.IDJAG.Check(r.Context(), form.Get("assertion"), req)
 	if err != nil {
-		refuse(wag.AsError(err), auth.basic)
+		refuse(denied(wag.AsError(err)), auth.basic)
 		return
 	}
 	log = log.With("identity_provider", res.Registration, "client", res.ClientID, "jti_sha256", hashJTI(res.JTI()))
@@ -63,8 +74,8 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	user, err := s.cfg.People.Resolve(res)
 	if err != nil {
 		// Never say whether the person exists at the identity provider.
-		refuse(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonUserUnknown, Actor: wag.ActorAdministrator,
-			Description: "this person is not allowed to obtain tokens here"}, false)
+		refuse(denied(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonUserUnknown, Actor: wag.ActorAdministrator,
+			Description: "the person is not linked to a local user"}), false)
 		return
 	}
 	log = log.With("user", user.Name)
@@ -82,7 +93,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	}
 	dec, err := s.cfg.Policy.DecidePerson(res.Registration, user.Name, res.ClientID, resource, wag.SplitScope(res.Scope), req.Scope != nil)
 	if err != nil {
-		refuse(wag.AsError(err), false)
+		refuse(denied(wag.AsError(err)), false)
 		return
 	}
 	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)

@@ -35,6 +35,9 @@ const (
 // assertion's exp may be.
 const DefaultClientAssertionLifetime = 5 * time.Minute
 
+// MaxClientAssertionLifetime caps ClientAssertionOptions.MaxLifetime.
+const MaxClientAssertionLifetime = 15 * time.Minute
+
 // ClientKeys are a private_key_jwt client's verification keys.
 type ClientKeys struct {
 	Keys keys.Source
@@ -44,8 +47,8 @@ type ClientKeys struct {
 
 // ClientAssertionOptions configure VerifyClientAssertion.
 type ClientAssertionOptions struct {
-	// Audiences are the accepted aud values: this server's issuer and, if
-	// the deployment allows it, its token endpoint URL.
+	// Audiences are the accepted aud values: this server's issuer and its
+	// token endpoint URL.
 	Audiences []string
 	// MaxLifetime bounds exp - now (and exp - iat). Default 5m.
 	MaxLifetime time.Duration
@@ -83,6 +86,9 @@ func VerifyClientAssertion(ctx context.Context, assertion, clientID string, ck C
 	if opt.MaxLifetime <= 0 {
 		opt.MaxLifetime = DefaultClientAssertionLifetime
 	}
+	if opt.MaxLifetime > MaxClientAssertionLifetime {
+		opt.MaxLifetime = MaxClientAssertionLifetime
+	}
 	if opt.ClockSkew <= 0 {
 		opt.ClockSkew = DefaultClockSkew
 	}
@@ -111,9 +117,10 @@ func VerifyClientAssertion(ctx context.Context, assertion, clientID string, ck C
 	if !ok1 || !ok2 || iss != clientID || sub != clientID {
 		return clientAuthErr("client_assertion iss and sub must both be the client_id", nil)
 	}
-	auds, ok := audValues(c.raw["aud"])
-	if !ok || len(auds) != 1 || !slices.Contains(opt.Audiences, auds[0]) {
-		return clientAuthErr("client_assertion aud must be this authorization server's issuer", nil)
+	// rfc7523bis: aud is a single string (no array), naming this server.
+	aud, present, err := c.str("aud")
+	if !present || err != nil || !slices.Contains(opt.Audiences, aud) {
+		return clientAuthErr("client_assertion aud must be a single string naming this authorization server", nil)
 	}
 	jti, ok := str("jti")
 	if !ok || len(jti) > maxJTIBytes {

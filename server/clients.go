@@ -37,7 +37,7 @@ type Client struct {
 // NewSecretClient registers a client_secret_basic client.
 func NewSecretClient(id, secret string) (*Client, error) {
 	if len(secret) < MinClientSecretLength {
-		return nil, errors.New("client secrets must be at least 32 characters (generate them, e.g. openssl rand -base64 32)")
+		return nil, errors.New("client secrets must be at least 32 characters (generate them with openssl rand -hex 32; hex needs no form-encoding in HTTP Basic)")
 	}
 	return &Client{ID: id, Method: AuthClientSecretBasic, secretHash: sha256.Sum256([]byte(secret))}, nil
 }
