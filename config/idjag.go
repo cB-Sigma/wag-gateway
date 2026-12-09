@@ -324,6 +324,9 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	id.verifier, err = idjag.New(idjag.Options{
 		Issuer: f.Issuer, Resources: resources, RequireResource: f.IDJAG.RequireResource,
 		MaxLifetime: maxLife, ClockSkew: skew, Replay: cache,
+		// Development only: identity providers at http://localhost,
+		// 127.0.0.1 or [::1] (mock IdPs). Any other http issuer is refused.
+		AllowLoopbackHTTP: f.InsecureDev,
 	}, regs)
 	if err != nil {
 		return fail("identity_providers: %v", err)

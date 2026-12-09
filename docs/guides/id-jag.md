@@ -19,7 +19,8 @@ is handled:
     and not yet an RFC. wag-gateway verifies ID-JAGs with the Go `idjag` package of
     [oauth-wag](https://github.com/cB-Sigma/oauth-wag), its reference implementation of the shared behavioural
     contract, and runs that project's test vectors (`spec/vectors/idjag.json`) in its own tests.
-    Identity provider issuers must be `https://` URLs.
+    Identity provider issuers must be `https://` URLs; with `insecure_dev`, `http://` is also accepted on
+    `localhost`, `127.0.0.1` or `[::1]`, for mock identity providers.
 
 ## The request
 
