@@ -71,7 +71,7 @@ identity_providers:
 clients:
   - client_id: desk-agent
     auth_method: client_secret_basic
-    secret_file: /run/secrets/desk-agent    # at least 32 characters
+    secret_file: /run/secrets/desk-agent    # at least 32 characters: openssl rand -hex 32
   - client_id: https://agent.example.com
     auth_method: private_key_jwt
     keys:
@@ -109,6 +109,14 @@ id_jag:
 
 ### Configuration rules
 
+- **Issuers and clients.**
+    - An issuer URL appears in `issuers` (agents) or in `identity_providers` (people), never both.
+    - Client ids may not start with `wag:`, which is reserved for agents' tokens, and may not equal an issuer.
+    - Lists, `sub_prefix` and similar keys that are present but empty are errors, so an empty `${VAR}` can't drop a
+      restriction.
+- **Client assertions** (`private_key_jwt`) have an `aud` that is a single string naming the gateway's issuer or its
+  token endpoint. Their `jti`s are kept in a store of their own when `replay.type` is `memory`.
+- **Secrets** are form-encoded in HTTP Basic (RFC 6749 2.3.1), so a raw `+` reads as a space. Hex secrets avoid that.
 - **Names.** Identity provider names must differ from issuer names. Every client in `clients` lists, and every
   user in `users` lists, must be defined.
 - **Identity providers.** An identity provider that serves many tenants in one issuer must set `multi_tenant` and
@@ -124,7 +132,8 @@ id_jag:
 - **Choosing the resource.** If the grant names one resource, that one is used. If it names none, the identity
   provider's `default_resource` is used. If it names several, the client must send `resource`.
 - **Scope.** The grant's scopes are first narrowed by the identity provider's `scopes` and the request's `scope`.
-  The policy's `scopes` then apply as for agents.
+  The policy's `scopes` then apply as for agents. A policy's scopes must lie within its identity provider's
+  `scopes`, if that list is set.
 
 ## What the token says
 
@@ -181,7 +190,9 @@ Every issued token is logged with an `audit` line naming the person and the clie
  "audit":"person alice via client desk-agent","policy":"people-docs","resource":"https://docs.example.com/mcp",...}
 ```
 
-A refusal never says whether a person exists at the identity provider. An unlinked person gets `access_denied`.
+A refusal never says whether a person exists at the identity provider, or whether they are linked. Every refusal of
+the form "this person may not" is the same `access_denied`, whether the person is unlinked, filtered out by the identity
+provider's settings, or has no policy for the resource. The reason is in the log.
 
 ## Metadata
 

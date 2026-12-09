@@ -193,6 +193,17 @@ func TestIDJAGKeyClient(t *testing.T) {
 	if status, body, _ = e.postAs("", "", f); status != 401 {
 		t.Fatalf("ID-JAG as client assertion: %d %v", status, body)
 	}
+	// The token endpoint is an accepted audience; an array is not.
+	ca, _ = e.client.MintClientAssertion(keyClient, gwIssuer+"/token", nil)
+	f = form(e.idjag("00u-alice", keyClient, nil), "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
+	if status, body, _ = e.postAs("", "", f); status != 200 {
+		t.Fatalf("token endpoint audience: %d %v", status, body)
+	}
+	ca, _ = e.client.MintClientAssertion(keyClient, "", map[string]any{"aud": []string{gwIssuer}})
+	f = form(e.idjag("00u-alice", keyClient, nil), "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
+	if status, body, _ = e.postAs("", "", f); status != 401 {
+		t.Fatalf("array audience: %d %v", status, body)
+	}
 	// A client assertion for another audience.
 	ca, _ = e.client.MintClientAssertion(keyClient, "https://other.example.com", nil)
 	f = form(e.idjag("00u-alice", keyClient, nil), "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
@@ -216,6 +227,7 @@ func TestIDJAGRefusals(t *testing.T) {
 		{"unknown client", "nobody", secret, e.idjag("00u-alice", "nobody", nil), nil, 401, "invalid_client"},
 		{"grant for another client", secretID, secret, e.idjag("00u-alice", keyClient, nil), nil, 400, "invalid_grant"},
 		{"client_id parameter differs", secretID, secret, e.idjag("00u-alice", secretID, nil), []string{"client_id", keyClient}, 401, "invalid_client"},
+		{"client_id only (public client)", "", "", e.idjag("00u-alice", secretID, nil), []string{"client_id", secretID}, 401, "invalid_client"},
 		{"client_secret_post", "", "", e.idjag("00u-alice", secretID, nil), []string{"client_id", secretID, "client_secret", secret}, 401, "invalid_client"},
 		{"unlinked person", secretID, secret, e.idjag("00u-mallory", secretID, nil), nil, 400, "access_denied"},
 		{"email not verified", secretID, secret, e.idjag("00u-bob", secretID, map[string]any{"email": "bob@example.com"}), nil, 400, "access_denied"},
@@ -267,8 +279,13 @@ func TestIDJAGPolicyClients(t *testing.T) {
 `)
 	// alice's secret client may not reach mcp: only the key client may.
 	status, body, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, map[string]any{"resource": mcp})))
-	if status != 400 || body["error"] != "invalid_target" {
+	if status != 400 || body["error"] != "access_denied" {
 		t.Fatalf("%d %v", status, body)
+	}
+	// Every "this person may not" refusal reads the same.
+	_, unlinked, _ := e.postAs(secretID, secret, form(e.idjag("00u-nobody", secretID, nil)))
+	if unlinked["error_description"] != body["error_description"] {
+		t.Fatalf("refusals differ: %q vs %q", unlinked["error_description"], body["error_description"])
 	}
 }
 
@@ -320,6 +337,12 @@ func TestIDJAGConfigErrors(t *testing.T) {
 		"original-subject jwt backend":           {idjagYAML("") + "backends:\n  - name: default\n    type: jwt\n    config:\n      subject: original\n", "cannot tell users from agents"},
 		"email link without trust_email":         {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: false", 1), "does not set trust_email"},
 		"no clients":                             {"\nidentity_providers:\n  - name: corp\n    issuer: " + idpIss + "\n    keys:\n      jwks_file: ${IDP_JWKS}\n", "need clients"},
+		"same issuer as a WAG issuer":            {strings.Replace(idjagYAML(""), "issuer: "+idpIss, "issuer: "+wipIss, 1), "either a workload identity provider or"},
+		"client id reserved for agents":          {strings.Replace(idjagYAML(""), "client_id: "+secretID, "client_id: wag:acme", 1), "reserved"},
+		"client id is an issuer":                 {strings.Replace(idjagYAML(""), "client_id: "+keyClient, "client_id: "+idpIss, 1), "is the issuer of"},
+		"null clients on a provider":             {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    clients:", 1), "is empty"},
+		"policy scope outside provider":          {strings.Replace(idjagYAML(""), "allowed: [docs:read]\n      default: [docs:read]\n      mode: subset", "allowed: [docs:read, docs:admin]\n      default: [docs:read]\n      mode: subset", 1), "not in identity provider"},
+		"client assertion lifetime cap":          {idjagYAML("") + "id_jag:\n  max_client_assertion_lifetime: 24h\n", "at most"},
 		"person policy without users":            {strings.Replace(idjagYAML(""), "users: [alice, bob]", "all_users: false", 1), "list users"},
 	} {
 		t.Run(name, func(t *testing.T) {

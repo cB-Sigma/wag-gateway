@@ -84,12 +84,12 @@ func New(users []User, idps map[string]IdentityProvider) (*Directory, error) {
 				return nil, fmt.Errorf("user %q: a link names a subject or an email, not both", u.Name)
 			case l.Email != "" && !idp.TrustEmail:
 				return nil, fmt.Errorf("user %q: identity provider %q does not set trust_email; link by subject", u.Name, l.IdentityProvider)
-			case l.Email != "" && !strings.Contains(l.Email, "@"):
-				return nil, fmt.Errorf("user %q: %q is not an email address", u.Name, l.Email)
+			case l.Email != "" && normEmail(l.Email) == "":
+				return nil, fmt.Errorf("user %q: %q is not a plain ASCII email address (one @, no spaces or control characters)", u.Name, l.Email)
 			}
 			idx, k := d.bySubject, key{l.IdentityProvider, l.Subject}
 			if l.Email != "" {
-				idx, k = d.byEmail, key{l.IdentityProvider, strings.ToLower(l.Email)}
+				idx, k = d.byEmail, key{l.IdentityProvider, normEmail(l.Email)}
 			}
 			if prev := idx[k]; prev != nil {
 				return nil, fmt.Errorf("users %q and %q both claim %s at %q", prev.Name, u.Name, k.value, l.IdentityProvider)
@@ -111,11 +111,33 @@ func (d *Directory) Resolve(r *wag.IDJAGResult) (*User, error) {
 		return u, nil
 	}
 	if r.Email != nil && r.EmailVerified {
-		if u := d.byEmail[key{r.Registration, strings.ToLower(*r.Email)}]; u != nil {
-			return u, nil
+		if e := normEmail(*r.Email); e != "" {
+			if u := d.byEmail[key{r.Registration, e}]; u != nil {
+				return u, nil
+			}
 		}
 	}
 	return nil, ErrUnknown
+}
+
+// normEmail returns an email address folded to lower case, or "" if it is
+// not plain printable ASCII with exactly one "@" and text on both sides.
+// Only ASCII letters are folded: Unicode case folding would let a look-alike
+// address (KELVIN SIGN for "k", for example) match another user's link.
+func normEmail(s string) string {
+	if len(s) > 320 || strings.Count(s, "@") != 1 || strings.HasPrefix(s, "@") || strings.HasSuffix(s, "@") {
+		return ""
+	}
+	b := []byte(s)
+	for i, c := range b {
+		switch {
+		case c <= 0x20 || c >= 0x7f:
+			return ""
+		case c >= 'A' && c <= 'Z':
+			b[i] = c + 32
+		}
+	}
+	return string(b)
 }
 
 // User returns a user by name.

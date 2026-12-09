@@ -11,6 +11,7 @@ func TestResolve(t *testing.T) {
 	d, err := New([]User{
 		{Name: "alice", Links: []Link{{IdentityProvider: "corp", Subject: "00u1"}}},
 		{Name: "bob", Links: []Link{{IdentityProvider: "corp", Email: "Bob@Example.com"}}},
+		{Name: "kate", Links: []Link{{IdentityProvider: "corp", Email: "kate@example.com"}}},
 	}, map[string]IdentityProvider{"corp": {TrustEmail: true}, "other": {}})
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +26,10 @@ func TestResolve(t *testing.T) {
 		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com"), EmailVerified: true}, "bob"},
 		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com")}, ""},
 		{wag.IDJAGResult{Registration: "other", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com"), EmailVerified: true}, ""},
+		// KELVIN SIGN folds to "k" under Unicode rules; it must not match.
+		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("\u212aate@example.com"), EmailVerified: true}, ""},
+		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("kate@example.com"), EmailVerified: true}, "kate"},
+		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com@x"), EmailVerified: true}, ""},
 	} {
 		u, err := d.Resolve(&tc.r)
 		got := ""
@@ -53,6 +58,7 @@ func TestNewRefuses(t *testing.T) {
 		"email untrusted":   {[]User{{Name: "a", Links: []Link{{IdentityProvider: "plain", Email: "x@y"}}}}, "trust_email"},
 		"unknown idp":       {[]User{{Name: "a", Links: []Link{{IdentityProvider: "nope", Subject: "s"}}}}, "unknown identity provider"},
 		"both":              {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s", Email: "x@y"}}}}, "not both"},
+		"non-ASCII email":   {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Email: "\u212aate@y"}}}}, "plain ASCII"},
 		"no links":          {[]User{{Name: "a"}}, "no links"},
 		"comma principal":   {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}, SSHPrincipals: []string{"a,root"}}}, "comma"},
 		"twice":             {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}}, {Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "t"}}}}, "twice"},

@@ -89,6 +89,39 @@ type IdentityProvider struct {
 	DefaultResource string   `yaml:"default_resource"`
 }
 
+// UnmarshalYAML refuses list keys (and sub_prefix, default_scope,
+// default_resource) that are present but null or empty: like an empty
+// policy matcher, they would otherwise silently drop a restriction.
+func (p *IdentityProvider) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: an identity provider must be a mapping", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		switch k.Value {
+		case "clients", "subjects", "scopes", "claims", "aud_tenants", "algorithms", "sub_prefix", "default_scope", "default_resource", "tenant":
+			empty := v.Tag == "!!null" || (v.Kind == yaml.ScalarNode && v.Value == "") ||
+				(v.Kind != yaml.ScalarNode && len(v.Content) == 0)
+			for _, item := range v.Content {
+				if item.Kind == yaml.ScalarNode && item.Value == "" || item.Kind == yaml.SequenceNode && len(item.Content) == 0 {
+					empty = true
+				}
+			}
+			if empty {
+				return fmt.Errorf("line %d: identity provider %s is empty; remove it or give values", k.Line, k.Value)
+			}
+		}
+	}
+	type plain IdentityProvider
+	b, err := yaml.Marshal(n)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	return dec.Decode((*plain)(p))
+}
+
 // Client is an OAuth client that presents ID-JAGs.
 type Client struct {
 	ClientID string `yaml:"client_id"`

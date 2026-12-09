@@ -10,6 +10,7 @@ import (
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
+	"github.com/cB-Sigma/wag-gateway/replay"
 	"github.com/cB-Sigma/wag-gateway/server"
 	"github.com/cB-Sigma/wag-gateway/wag"
 )
@@ -22,12 +23,13 @@ type idjagParts struct {
 	people          *people.Directory
 	defaultResource map[string]string
 	idpNames        map[string]bool
+	idpScopes       map[string][]string
 	clientIDs       map[string]bool
 	keySources      []wag.Registration // for warming remote keys at startup
 }
 
 func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger *slog.Logger) (*idjagParts, error) {
-	id := &idjagParts{idpNames: map[string]bool{}, clientIDs: map[string]bool{}, defaultResource: map[string]string{}}
+	id := &idjagParts{idpNames: map[string]bool{}, idpScopes: map[string][]string{}, clientIDs: map[string]bool{}, defaultResource: map[string]string{}}
 	fail := func(format string, a ...any) (*idjagParts, error) {
 		return nil, fmt.Errorf("config: "+format, a...)
 	}
@@ -47,15 +49,37 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		return fail("identity_providers need clients: an ID-JAG is presented by an authenticated client")
 	}
 
-	// Clients.
-	audiences := []string{f.Issuer}
-	if f.AcceptTokenEndpointAudience {
-		audiences = append(audiences, strings.TrimSuffix(f.Issuer, "/")+f.TokenPath)
+	// Issuer URLs of both kinds: one issuer is either a workload identity
+	// provider or an enterprise identity provider, never both (only typ
+	// would then tell its grants apart), and no client may be named after
+	// one.
+	issuerURLs := map[string]string{}
+	for _, ic := range f.Issuers {
+		iss := ic.Issuer
+		if iss == "" && ic.Profile == string(wag.ProfileClaudeTag) {
+			iss = "https://identity.anthropic.com/agents"
+		}
+		issuerURLs[iss] = "issuer " + ic.Name
 	}
+	for _, ic := range f.IdentityProviders {
+		if prev, dup := issuerURLs[ic.Issuer]; dup && strings.HasPrefix(prev, "issuer ") {
+			return fail("identity provider %q has the same issuer as %s; an issuer is either a workload identity provider or an enterprise identity provider", ic.Name, prev)
+		}
+		issuerURLs[ic.Issuer] = "identity provider " + ic.Name
+	}
+
+	// Clients. Assertions may name the issuer or the token endpoint (rfc7523bis).
+	audiences := []string{f.Issuer, strings.TrimSuffix(f.Issuer, "/") + f.TokenPath}
 	var clients []*server.Client
 	for _, cc := range f.Clients {
 		if cc.ClientID == "" || id.clientIDs[cc.ClientID] || strings.TrimSpace(cc.ClientID) != cc.ClientID || len(cc.ClientID) > 255 {
 			return fail("client ids must be unique, non-empty, at most 255 characters and without surrounding spaces (%q)", cc.ClientID)
+		}
+		if strings.HasPrefix(strings.ToLower(cc.ClientID), "wag:") {
+			return fail("client %q: ids starting with wag: are reserved for agents' tokens", cc.ClientID)
+		}
+		if what, ok := issuerURLs[cc.ClientID]; ok {
+			return fail("client %q: the id is the issuer of %s", cc.ClientID, what)
 		}
 		id.clientIDs[cc.ClientID] = true
 		var c *server.Client
@@ -101,8 +125,18 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		clients = append(clients, c)
 	}
 	var err error
+	if f.IDJAG.MaxClientAssertionLifetime < 0 || f.IDJAG.MaxClientAssertionLifetime > wag.MaxClientAssertionLifetime {
+		return fail("id_jag.max_client_assertion_lifetime must be at most %s", wag.MaxClientAssertionLifetime)
+	}
+	// With the in-memory store, client assertion jtis get a store of their
+	// own, so a client sending many assertions cannot fill the store that
+	// protects every grant.
+	clientCache := cache
+	if f.Replay.Type == "memory" {
+		clientCache = replay.NewMemory(f.Replay.MemoryCapacity)
+	}
 	id.clients, err = server.NewClients(clients, wag.ClientAssertionOptions{
-		Audiences: audiences, MaxLifetime: f.IDJAG.MaxClientAssertionLifetime, ClockSkew: f.ClockSkew, Replay: cache,
+		Audiences: audiences, MaxLifetime: f.IDJAG.MaxClientAssertionLifetime, ClockSkew: f.ClockSkew, Replay: clientCache,
 	})
 	if err != nil {
 		return fail("%v", err)
@@ -149,6 +183,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		if ic.SubPrefix != "" {
 			pol.SubjectPrefix = &ic.SubPrefix
 		}
+		id.idpScopes[ic.Name] = ic.Scopes
 		if ic.Scopes != nil {
 			for _, sc := range ic.Scopes {
 				if p, err := wag.ParseScope(sc); err != nil || len(p) != 1 {
@@ -216,6 +251,15 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 		for _, u := range r.Match.Users {
 			if _, ok := id.people.User(u); !ok {
 				return fmt.Errorf("config: policy %q: user %q is not in users", r.Name, u)
+			}
+		}
+		// A policy may not grant (by default) a scope the identity
+		// provider's list would refuse when requested.
+		if idpScopes := id.idpScopes[r.IdentityProvider]; idpScopes != nil {
+			for _, sc := range append(slices.Clone(r.Scopes.Allowed), r.Scopes.Default...) {
+				if !slices.Contains(idpScopes, sc) {
+					return fmt.Errorf("config: policy %q: scope %q is not in identity provider %q's scopes", r.Name, sc, r.IdentityProvider)
+				}
 			}
 		}
 		b := backends[r.Backend]
