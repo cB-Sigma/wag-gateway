@@ -27,8 +27,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/singleflight"
+	"unicode/utf8"
 )
 
 // Kinds of PDP.
@@ -127,11 +126,21 @@ type Client struct {
 	url  string
 	http *http.Client
 
-	sem   chan struct{} // one slot per request in flight
-	group singleflight.Group
+	sem chan struct{} // one slot per request in flight
 
-	mu    sync.Mutex
-	cache map[string]time.Time // request hash -> allow until
+	mu      sync.Mutex
+	cache   map[string]time.Time // request hash -> allow until
+	flights map[string]*flight   // request hash -> the call in flight
+}
+
+// flight is one PDP call shared by identical requests. It is cancelled when
+// the last caller waiting for it gives up, so callers that leave never keep
+// a call (or a max_concurrent slot) busy.
+type flight struct {
+	done    chan struct{} // closed once d is set
+	d       Decision
+	waiters int // guarded by Client.mu
+	cancel  context.CancelFunc
 }
 
 // New validates the options and builds a client.
@@ -177,7 +186,8 @@ func New(opt Options) (*Client, error) {
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
-	c := &Client{opt: opt, url: u.String(), cache: map[string]time.Time{}, sem: make(chan struct{}, opt.MaxConcurrent)}
+	c := &Client{opt: opt, url: u.String(), cache: map[string]time.Time{}, flights: map[string]*flight{},
+		sem: make(chan struct{}, opt.MaxConcurrent)}
 	if opt.Kind == KindAuthZEN {
 		c.url = u.JoinPath("access/v1/evaluation").String()
 	}
@@ -226,6 +236,14 @@ func (c *Client) Kind() string { return c.opt.Kind }
 
 // Decide asks the PDP. It never returns Allowed on an error.
 func (c *Client) Decide(ctx context.Context, req *Request) Decision {
+	if err := ctx.Err(); err != nil {
+		return Decision{Unavailable: true, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
+	}
+	if !validStrings(req) {
+		// JSON would turn invalid UTF-8 into U+FFFD, so two different
+		// values would reach the PDP (and the cache) as one.
+		return Decision{Err: fmt.Errorf("external policy %s: the request contains invalid UTF-8", c.opt.Name)}
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return Decision{Err: err}
@@ -238,29 +256,66 @@ func (c *Client) Decide(ctx context.Context, req *Request) Decision {
 	}
 	key := ""
 	if c.opt.CacheTTL > 0 {
-		key = cacheKey(req)
+		if key, err = cacheKey(req); err != nil {
+			return Decision{Err: fmt.Errorf("external policy %s: %w", c.opt.Name, err)}
+		}
 		c.mu.Lock()
 		until, ok := c.cache[key]
 		c.mu.Unlock()
 		if ok && c.opt.Now().Before(until) {
 			return Decision{Allowed: true, Cached: true}
 		}
-		// Identical requests in flight share one answer. The answer is
-		// fetched without the first caller's cancellation (but with the
-		// timeout), so one caller giving up does not fail the others.
-		ch := c.group.DoChan(key, func() (any, error) {
-			return c.ask(context.WithoutCancel(ctx), body, key), nil
-		})
-		select {
-		case r := <-ch:
-			d := r.Val.(Decision)
-			d.Shared = r.Shared
-			return d
-		case <-ctx.Done():
-			return Decision{Unavailable: true, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, ctx.Err())}
-		}
+		return c.shared(ctx, body, key)
 	}
 	return c.ask(ctx, body, "")
+}
+
+// shared asks once for identical requests in flight. The call runs in its
+// own context (with the timeout), so one caller giving up does not fail the
+// others; when the last caller waiting for it gives up, it is cancelled.
+func (c *Client) shared(ctx context.Context, body []byte, key string) Decision {
+	c.mu.Lock()
+	f, joined := c.flights[key]
+	if !joined {
+		fctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		f = &flight{done: make(chan struct{}), cancel: cancel}
+		c.flights[key] = f
+		go func() {
+			d := c.ask(fctx, body, key)
+			c.mu.Lock()
+			if c.flights[key] == f {
+				delete(c.flights, key)
+			}
+			c.mu.Unlock()
+			f.d = d
+			close(f.done)
+			cancel()
+		}()
+	}
+	f.waiters++
+	c.mu.Unlock()
+	select {
+	case <-f.done:
+		c.mu.Lock()
+		f.waiters--
+		c.mu.Unlock()
+		d := f.d
+		d.Shared = joined
+		return d
+	case <-ctx.Done():
+		c.mu.Lock()
+		f.waiters--
+		if f.waiters == 0 {
+			// Nobody is waiting: stop the call, and let the next identical
+			// request start a new one.
+			f.cancel()
+			if c.flights[key] == f {
+				delete(c.flights, key)
+			}
+		}
+		c.mu.Unlock()
+		return Decision{Unavailable: true, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, ctx.Err())}
+	}
 }
 
 // ask sends one request to the PDP; key, if set, caches an allow.
@@ -380,7 +435,7 @@ func (c *Client) parse(raw []byte) (bool, error) {
 
 // cacheKey identifies a request for the allow cache, leaving out the
 // request time (which changes on every call).
-func cacheKey(req *Request) string {
+func cacheKey(req *Request) (string, error) {
 	r := *req
 	r.Context = map[string]any{}
 	for k, v := range req.Context {
@@ -388,9 +443,58 @@ func cacheKey(req *Request) string {
 			r.Context[k] = v
 		}
 	}
-	b, _ := json.Marshal(r)
+	b, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// validStrings reports whether every string in the request (names, values
+// and map keys, at any depth) is valid UTF-8.
+func validStrings(req *Request) bool {
+	var ok func(v any) bool
+	ok = func(v any) bool {
+		switch v := v.(type) {
+		case nil, bool, int, int64, float64, json.Number:
+			return true
+		case string:
+			return utf8.ValidString(v)
+		case []string:
+			for _, s := range v {
+				if !utf8.ValidString(s) {
+					return false
+				}
+			}
+			return true
+		case []any:
+			for _, x := range v {
+				if !ok(x) {
+					return false
+				}
+			}
+			return true
+		case map[string]string:
+			for k, x := range v {
+				if !utf8.ValidString(k) || !utf8.ValidString(x) {
+					return false
+				}
+			}
+			return true
+		case map[string]any:
+			for k, x := range v {
+				if !utf8.ValidString(k) || !ok(x) {
+					return false
+				}
+			}
+			return true
+		default:
+			return false // a type the gateway does not send: refuse rather than guess
+		}
+	}
+	return ok(req.Subject.Type) && ok(req.Subject.ID) && ok(req.Subject.Properties) && ok(req.Action.Name) &&
+		ok(req.Action.Properties) && ok(req.Resource.Type) && ok(req.Resource.ID) && ok(req.Resource.Properties) && ok(req.Context)
 }
 
 // noDuplicates refuses JSON with a repeated member name in any object, so a

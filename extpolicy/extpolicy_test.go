@@ -3,6 +3,7 @@ package extpolicy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -364,5 +365,65 @@ func TestSharedInFlight(t *testing.T) {
 	r.Context["time"] = "later"
 	if d := c.Decide(context.Background(), r); !d.Cached {
 		t.Errorf("same request at another time was asked again")
+	}
+}
+
+// Callers that give up do not keep PDP calls, or max_concurrent slots,
+// busy: a merged call is cancelled when its last caller leaves, and a
+// caller that has already gone does not start one.
+func TestCallersThatLeaveFreeSlots(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "victim") {
+			_, _ = w.Write([]byte(`{"decision": true}`))
+			return
+		}
+		<-r.Context().Done() // hangs until the gateway hangs up
+	}))
+	defer srv.Close()
+	for _, ttl := range []time.Duration{0, time.Minute} {
+		c := client(t, KindAuthZEN, srv.URL, func(o *Options) { o.MaxConcurrent = 1; o.CacheTTL = ttl; o.Timeout = 2 * time.Second })
+		for i := range 20 {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+			r := req()
+			r.Subject.ID = fmt.Sprint("gone-", i)
+			if d := c.Decide(ctx, r); d.Allowed || !d.Unavailable {
+				t.Fatalf("%+v", d)
+			}
+			cancel()
+		}
+		start := time.Now()
+		victim := req()
+		victim.Subject.ID = "victim"
+		if d := c.Decide(context.Background(), victim); !d.Allowed || time.Since(start) > time.Second {
+			t.Fatalf("cache_ttl %s: %+v after %s; callers that left still hold the slot", ttl, d, time.Since(start))
+		}
+		// A caller that has already gone does not reach the PDP.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		before := calls.Load()
+		if d := c.Decide(ctx, req()); d.Allowed || !d.Unavailable || calls.Load() != before {
+			t.Fatalf("cancelled caller: %+v, %d calls", d, calls.Load()-before)
+		}
+	}
+}
+
+// Invalid UTF-8 would reach the PDP and the cache as U+FFFD, merging
+// different values; such a request is refused.
+func TestInvalidUTF8Refused(t *testing.T) {
+	c := client(t, KindAuthZEN, "http://127.0.0.1:1", func(o *Options) { o.CacheTTL = time.Minute })
+	for name, mod := range map[string]func(*Request){
+		"subject":  func(r *Request) { r.Subject.ID = "u\xff" },
+		"property": func(r *Request) { r.Resource.Properties = map[string]any{"params": map[string]string{"k": "v\xfe"}} },
+		"scope":    func(r *Request) { r.Context["scopes"] = []string{"a\xff"} },
+		"map key":  func(r *Request) { r.Subject.Properties = map[string]any{"k\xff": "v"} },
+	} {
+		r := req()
+		mod(r)
+		if d := c.Decide(context.Background(), r); d.Allowed || d.Err == nil || !strings.Contains(d.Err.Error(), "UTF-8") {
+			t.Errorf("%s: %+v", name, d)
+		}
 	}
 }

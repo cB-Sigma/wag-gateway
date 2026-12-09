@@ -75,7 +75,8 @@ policies:
   must take effect quickly.
 - **Load:** at most `max_concurrent` requests (default 64) are in flight to one PDP. A request that gets no slot
   within `timeout` is refused like an unreachable PDP. With `cache_ttl`, identical requests in flight share one
-  answer.
+  answer. A call is cancelled as soon as no request is waiting for it, so clients that hang up don't keep the PDP
+  busy.
 - **No way around it:** every way to obtain a credential under a policy with an external policy asks it: the token
   endpoint for agents, ID-JAG and the Entra token exchange; `/ssh/sign` needs an access token issued that way. A
   PDP that can't be reached refuses (`503` for agents, the usual `access_denied` for people); nothing falls back to
