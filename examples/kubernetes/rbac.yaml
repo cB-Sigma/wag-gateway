@@ -1,0 +1,38 @@
+# Agents of workspace wrkspc_demo (group wag:workspace:demo:wrkspc_demo) may read
+# ConfigMaps in the "agents" namespace, and nothing else.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-settings
+  namespace: agents
+data:
+  greeting: hello from Kubernetes RBAC
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: config-reader
+  namespace: agents
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wrkspc-demo-config-readers
+  namespace: agents
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: wag:workspace:demo:wrkspc_demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: config-reader

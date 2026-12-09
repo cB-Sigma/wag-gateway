@@ -77,6 +77,8 @@ type Error struct {
 	// Err is an internal cause for logs only. It may contain detail that
 	// should not be returned to an unauthenticated caller.
 	Err error
+
+	idjag bool // raised for an ID-JAG: the platform is the identity provider
 }
 
 func (e *Error) Error() string {
@@ -93,7 +95,12 @@ func (e *Error) Unwrap() error { return e.Err }
 func (e *Error) ErrorDescription() string {
 	switch e.Actor {
 	case ActorPlatform:
+		if e.idjag {
+			return e.Description + " (the identity provider must correct the grant)"
+		}
 		return e.Description + " (the agent platform must correct the request)"
+	case ActorClient:
+		return e.Description + " (the client must correct the request)"
 	case ActorAdministrator:
 		return e.Description + " (an administrator of this authorization server must act)"
 	default:

@@ -61,6 +61,7 @@ What exists today:
 | [In-browser decoder](decoder.md) | done |
 | [Integration examples](examples.md) for Vault, OpenBao, SSH, Keycloak, Hydra, MCP (run in CI), Entra (config) | done |
 | [Demo videos](demos.md) | done |
+| [Federation](federation.md): AWS (STS), Google Cloud (Workload Identity Federation), Kubernetes | done |
 
 ## Who does it better
 

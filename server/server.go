@@ -221,10 +221,39 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 type tokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int64  `json:"expires_in"`
-	Scope       string `json:"scope,omitempty"`
+	AccessToken     string `json:"access_token"`
+	TokenType       string `json:"token_type"`
+	ExpiresIn       int64  `json:"expires_in"`
+	Scope           string `json:"scope,omitempty"`
+	IssuedTokenType string `json:"issued_token_type,omitempty"`
+	// Extra members from the backend; standard members always win.
+	Extra map[string]any `json:"-"`
+}
+
+// MarshalJSON writes the standard members plus the backend's extra members.
+func (t tokenResponse) MarshalJSON() ([]byte, error) {
+	type std tokenResponse
+	b, err := json.Marshal(std(t))
+	if err != nil || len(t.Extra) == 0 {
+		return b, err
+	}
+	m := map[string]any{}
+	for k, v := range t.Extra {
+		m[k] = v
+	}
+	var base map[string]any
+	if err := json.Unmarshal(b, &base); err != nil {
+		return nil, err
+	}
+	for k, v := range base {
+		m[k] = v
+	}
+	for _, k := range []string{"access_token", "token_type", "expires_in", "scope", "issued_token_type"} {
+		if _, ok := base[k]; !ok {
+			delete(m, k)
+		}
+	}
+	return json.Marshal(m)
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
@@ -313,6 +342,12 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		AccessToken: tok.AccessToken,
 		TokenType:   tok.TokenType,
 		ExpiresIn:   int64((tok.ExpiresIn + time.Second/2) / time.Second),
+		Extra:       tok.Extra,
+	}
+	// issued_token_type (RFC 8693) only for tokens that are not plain access
+	// tokens, such as AWS credentials or a web identity JWT.
+	if tok.IssuedTokenType != "" && tok.IssuedTokenType != "urn:ietf:params:oauth:token-type:access_token" {
+		resp.IssuedTokenType = tok.IssuedTokenType
 	}
 	if resp.TokenType == "" {
 		resp.TokenType = "Bearer"

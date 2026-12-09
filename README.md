@@ -11,7 +11,9 @@ AI-agent platforms such as Claude Managed Agents and Claude Tag give every agent
 **Workload Authorization Grant (WAG)**, and the agent presents it at an OAuth token endpoint instead of holding a
 secret. wag-gateway is a small, self-hosted OAuth authorization server that accepts those grants. It validates each
 one, applies your policy per agent, and returns a token from what you already run: its own short-lived JWT, a scoped
-Vault or OpenBao token, an SSH certificate, a Microsoft Entra token, or a Keycloak or Ory Hydra token.
+Vault or OpenBao token, an SSH certificate, temporary AWS credentials, a Google Cloud token, a Microsoft Entra token,
+or a Keycloak or Ory Hydra token. Kubernetes API servers can trust its tokens directly
+([federation](https://cb-sigma.github.io/wag-gateway/federation/)).
 
 **WAG is live in Claude today**: a public beta in Claude Tag and a private beta in Claude Managed Agents (by request,
 <https://claude.com/form/workload-authorization-grants>). It is described in an individual Internet-Draft at the IETF,
@@ -68,7 +70,7 @@ make build
 ./bin/wag-gateway serve -config examples/config.yaml
 ```
 
-Or the container `ghcr.io/cb-sigma/wag-gateway` (distroless, non-root), published by the release workflow. The
+Or download a [release](https://github.com/cB-Sigma/wag-gateway/releases) binary, or run the container `ghcr.io/cb-sigma/wag-gateway:v0.1.0` (distroless, non-root, with build provenance). The
 [quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) walks through a full local run with the mock issuer.
 
 ## Integration examples
@@ -83,6 +85,9 @@ script plays the agent and checks every step:
 | [Keycloak](examples/keycloak/) | A token for the Keycloak user linked to the agent (JWT authorization grant) |
 | [Ory Hydra](examples/hydra/) | A token whose subject is the agent (jwt-bearer grant) |
 | [MCP server](examples/mcp-server/) | A gateway-signed token that a protected MCP-style server accepts |
+| [AWS](examples/aws/) | Temporary credentials from STS (emulated by moto, which doesn't check trust) |
+| [Kubernetes](examples/kubernetes/) | A token a real kube-apiserver authenticates; RBAC decides |
+| [Google Cloud](examples/gcp/) | Configuration only: it needs a real project |
 | [Entra ID](examples/entra/) | Configuration only: it needs a real tenant |
 
 CI runs all of them on every pull request. Three narrated [demo videos](https://cb-sigma.github.io/wag-gateway/demos/) walk through them. In the examples, the grants come from wag-gateway's mock issuer in Anthropic's
@@ -98,7 +103,7 @@ Be clear-eyed before you adopt it:
 - **No admin UI or API.** Issuers and policies live in a YAML file; a change needs a restart.
 - **No RS256 access tokens** (ES256 and EdDSA only).
 - **Entra Agent ID support follows a preview product** and is marked experimental.
-- **Not yet released.** No tagged version or published image yet; build from source.
+- **Young.** v0.1.0 is the first release; expect configuration details to change before 1.0.
 
 Alternatives:
 

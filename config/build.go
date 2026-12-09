@@ -266,15 +266,88 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	var reserved []string
+	// A session policy narrows a role only if no other gateway policy reaches
+	// the same role without it: the agent could simply ask for the other
+	// policy. That is safe only when every backend involved tags sessions
+	// with the policy, so the role's trust policy can tell them apart.
+	type awsRoles interface {
+		RoleFor(map[string]string) string
+		Restricts(map[string]string) bool
+		TagsPolicy() bool
+	}
+	byRole := map[string][]*policy.Rule{}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok {
+			k := strings.ToLower(ab.RoleFor(r.Params)) // IAM role names are case-insensitive
+			byRole[k] = append(byRole[k], r)
+		}
+	}
+	for role, rs := range byRole {
+		restricted, allTagged := false, true
+		for _, r := range rs {
+			ab := backends[r.Backend].(awsRoles)
+			restricted = restricted || ab.Restricts(r.Params)
+			allTagged = allTagged && ab.TagsPolicy()
+		}
+		if len(rs) > 1 && restricted && !allTagged {
+			return nil, fmt.Errorf("config: role %s is reached by %d policies and some narrow it with a session policy; an agent could ask for the other policy instead. Give each policy its own role, or set session_tags: [policy] on every aws backend involved and condition the role's trust policy on aws:RequestTag/wag_policy", role, len(rs))
+		}
+	}
+
+	// A federated token acts as the agent's principal everywhere in its
+	// workload identity pool, including generateAccessToken on service
+	// accounts that impersonating backends rely on: never both in one pool.
+	type gcpPool interface {
+		Pool() string
+		ReturnsFederatedToken() bool
+	}
+	pools := map[string][2]bool{}
 	for _, b := range backends {
-		if ar, ok := b.(backend.AudienceReserver); ok {
-			reserved = append(reserved, ar.ReservedAudiences()...)
+		if gp, ok := b.(gcpPool); ok {
+			m := pools[gp.Pool()]
+			if gp.ReturnsFederatedToken() {
+				m[0] = true
+			} else {
+				m[1] = true
+			}
+			pools[gp.Pool()] = m
+		}
+	}
+	for p, m := range pools {
+		if m[0] && m[1] {
+			return nil, fmt.Errorf("config: gcp backends in pool %s both return federated tokens and impersonate; a federated token could impersonate the other backends' service accounts, use separate pools", p)
+		}
+	}
+
+	// Every per-agent JWT the gateway signs for a downstream system shares
+	// the issuer, the key and the "<registration>:<agent sub>" subject; only
+	// the audience tells them apart. So no two backends of different types
+	// may claim the same audience (a Vault login JWT must not be an AWS web
+	// identity token), and no gateway access token may be issued for one.
+	var reserved []string
+	owner := map[string]string{}
+	for _, bc := range f.Backends {
+		ar, ok := backends[bc.Name].(backend.AudienceReserver)
+		if !ok {
+			continue
+		}
+		for _, a := range ar.ReservedAudiences() {
+			k := strings.ToLower(strings.TrimSuffix(a, "/"))
+			if prev, dup := owner[k]; dup && prev != bc.Type {
+				return nil, fmt.Errorf("config: backends of types %s and %s both use the audience %q; give each its own", prev, bc.Type, a)
+			}
+			owner[k] = bc.Type
+			reserved = append(reserved, a)
 		}
 	}
 	for _, r := range engine.Rules() {
 		if err := sshcert.CheckPolicy(r, deps.SSHSigners); err != nil {
 			return nil, fmt.Errorf("config: %w", err)
+		}
+		if pc, ok := backends[r.Backend].(backend.PolicyChecker); ok {
+			if err := pc.CheckPolicy(r.Name, r.TokenTTL, r.Params); err != nil {
+				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
+			}
 		}
 		if _, isJWT := backends[r.Backend].(*jwtbackend.Backend); !isJWT {
 			continue

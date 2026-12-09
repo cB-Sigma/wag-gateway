@@ -13,10 +13,13 @@ mint_grant() {
     -claim workspace=wrkspc_demo -claim agent_id=agent_011demo -claim tenant=iss_demo "$@" > grant.jwt
 }
 
-# get_token RESOURCE: presents grant.jwt at the gateway, saves the token to token.txt
+# get_token RESOURCE: presents grant.jwt at the gateway, saves the token to token.txt.
+# GATEWAY is the gateway's issuer (the grant's audience); set GATEWAY_URL when
+# it is reached at another address.
 get_token() {
-  wag redeem -json -resource "$1" "$GATEWAY/token" < grant.jwt > .last.json || true  # non-zero on refusal
-  jq '{status} + (.body | if .access_token then .access_token |= (.[:22] + "...") else . end)' .last.json
+  wag redeem -json -resource "$1" "${GATEWAY_URL:-$GATEWAY}/token" < grant.jwt > .last.json || true  # non-zero on refusal
+  jq '{status} + (.body | if .access_token then .access_token |= (.[:22] + "...") else . end
+    | if .aws_credentials then .aws_credentials |= (.SecretAccessKey = "(hidden)" | .SessionToken |= .[:16] + "...") else . end)' .last.json
   jq -r '.body.access_token // empty' .last.json > token.txt
 }
 

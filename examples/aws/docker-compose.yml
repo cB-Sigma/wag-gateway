@@ -1,0 +1,15 @@
+# wag-gateway + an STS emulator (moto). See README.md: moto does NOT verify the
+# web identity token or the role's trust policy, so this example shows the
+# protocol and the credential handling, not IAM's trust decision.
+name: wag-example-aws
+
+services:
+  gateway:
+    image: ${WAG_IMAGE:-ghcr.io/cb-sigma/wag-gateway:latest}
+    command: ["serve", "-config", "/example/gateway.yaml"]
+    volumes: ["./:/example:ro", "../common:/common:ro"]
+    ports: ["8080:8080"]
+
+  moto:
+    image: motoserver/moto:5.1.18     # emulates IAM and STS
+    ports: ["5000:5000"]

@@ -375,6 +375,41 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
 - Policy `params` and upstream scope enforcement are follow-ups from the
   final pre-release review (low severity).
 
+- Cloud federation (owner request before v0.1.0). The gateway is an OIDC
+  issuer that downstream systems trust once; every per-agent JWT it signs
+  has `sub` = `<registration>:<agent sub>` and one audience per system.
+  - `aws`: STS AssumeRoleWithWebIdentity (unsigned; no AWS keys stored).
+    The web identity token carries AWS's role and session_duration claims,
+    so it is bound to the policy's role and TTL even when handed to the
+    agent (`output: web_identity_token`). These are AWS's documented
+    https://aws.amazon.com/roles, session_duration and role_session_name
+    claims (AssumeRoleWithWebIdentity API reference), verified against the
+    page after two re-reviewers doubted them. Session policies are refused in
+    that mode because the agent could omit them. RoleSessionName always
+    includes a hash of the full subject (no collisions on truncation).
+    Session tag values are never rewritten; unrepresentable values refuse.
+    Credentials come back as `aws_credentials` in credential_process form,
+    `token_type` `N_A`.
+  - `gcp`: STS token exchange then generateAccessToken (lifetime = TTL).
+    Returning the federated token is a separate, explicit backend mode
+    (`return_federated_token`) that cannot impersonate, because the token
+    acts as the agent's principal everywhere; the JWT's expiry bounds it.
+  - Kubernetes needs no backend: the jwt backend's tokens are accepted by
+    the API server's structured authentication configuration.
+  - Two independent security reviews (both: no critical; findings fixed:
+    web identity token binding, federated-token mode opt-in, session name
+    collisions, tag rewriting, clock-skew clamp, cross-type audience
+    collisions refused at config time, strict params, error mapping). Two
+    re-reviews then found: GCP impersonation must exchange for
+    cloud-platform; federated-token and impersonating backends must not
+    share a pool (refused); google_subject_claim with a wag_subject_hash
+    claim; STS/IAM error mapping by code; endpoint overrides limited to
+    AWS/Google hosts without insecure_dev. All fixed.
+  - ES256 is required by AWS, Google and Kubernetes (no EdDSA); the aws and
+    gcp backends refuse an EdDSA key.
+  - Out of scope, per the draft: acting on behalf of a principal and
+    chaining (see pcarleton/draft-carleton-workload-authz-grant#30).
+
 ## 13. Open questions tracked against the draft
 
 - `aud` as one-element array (Anthropic) vs single value (draft): we accept
