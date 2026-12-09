@@ -38,6 +38,12 @@ status is non-zero if any case fails.
 | `no-resource`, `resource-not-allowed` | `invalid_target` (or `invalid_request` for no resource) |
 | `scope-not-allowed` | `invalid_scope` |
 | `wrong-grant-type` | `unsupported_grant_type` |
+| `idjag-valid` | ID-JAG: token issued |
+| `idjag-no-client-auth`, `idjag-wrong-secret` | `invalid_client` |
+| `idjag-client-mismatch`, `idjag-typ-jwt`, `idjag-typ-wag`, `idjag-aud-mismatch`, `idjag-expired`, `idjag-cnf` | `invalid_grant` |
+| `idjag-unknown-person` | `access_denied` (or `invalid_grant`) |
+| `idjag-actor-token` | `invalid_request` |
+| `idjag-replay` | first accepted, second `invalid_grant` |
 | `kid-rotation` | after rotation, a grant with the new `kid` is accepted |
 
 The cases include the scenarios of [oktadev/wag-dev](https://wag-dev.vercel.app) (tagged `oktadev:*`). CI runs the
@@ -53,3 +59,45 @@ results, err := conformance.Run(ctx, conformance.Target{
 	Claims:        map[string]any{"workspace": "wrkspc_conformance"},
 }, issuer) // issuer: *mockissuer.Issuer the server trusts
 ```
+
+## ID-JAG cases
+
+The `idjag-*` cases check acceptance of Identity Assertion JWT Authorization Grants (a client acting for a person;
+see [People (ID-JAG)](guides/id-jag.md)). They run only when you pass the four `-idjag-*` flags.
+
+To set them up, configure the server under test as follows:
+
+1. Trust the same mock issuer as an **enterprise identity provider**, with discovery or its JWKS URL.
+2. Link one subject to a local user.
+3. Register a `client_secret_basic` client that may act for that user.
+4. Allow that user and client a resource.
+
+Then add:
+
+```sh
+  -idjag-subject person-1 -idjag-client-id conformance-client \
+  -idjag-client-secret-file client-secret.txt -idjag-resource https://docs.example.com/mcp
+```
+
+For wag-gateway, that is:
+
+```yaml
+identity_providers:
+  - name: conf-idp
+    issuer: https://wip.test.example.com/issuers/conf   # the -issuer-url
+    algorithms: [ES256, EdDSA, RS256]
+    keys: {discovery: true}
+clients:
+  - client_id: conformance-client
+    auth_method: client_secret_basic
+    secret_file: /run/secrets/conformance-client
+users:
+  - name: conformance-user
+    links: [{identity_provider: conf-idp, subject: person-1}]
+policies:
+  - name: conf-people
+    identity_provider: conf-idp
+    match: {users: [conformance-user]}
+    resources: [https://docs.example.com/mcp]
+```
+

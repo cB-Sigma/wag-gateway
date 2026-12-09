@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -53,6 +54,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		skipRotation = fs.Bool("skip-rotation", false, "skip the key rotation case (server uses an inline JWK Set)")
 		wait         = fs.Duration("wait", 0, "wait this long after starting the mock issuer before running")
 		asJSON       = fs.Bool("json", false, "print results as JSON")
+		idjagSub     = fs.String("idjag-subject", "", "ID-JAG: a person's sub the server links to a local user (enables the ID-JAG cases)")
+		idjagClient  = fs.String("idjag-client-id", "", "ID-JAG: a client_secret_basic client allowed to act for that person")
+		idjagSecret  = fs.String("idjag-client-secret-file", "", "ID-JAG: file holding that client's secret")
+		idjagRes     = fs.String("idjag-resource", "", "ID-JAG: resource the person may reach with that client")
 	)
 	fs.Var(claims, "claim", "claim added to every grant, name=value (repeatable)")
 	if err := fs.Parse(args); err != nil {
@@ -96,12 +101,23 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	time.Sleep(*wait)
 
+	var idjag *conformance.IDJAGTarget
+	if *idjagSub != "" {
+		b, err := os.ReadFile(*idjagSecret) //nolint:gosec // operator-supplied path
+		if err != nil || *idjagClient == "" || *idjagRes == "" {
+			fmt.Fprintln(stderr, "-idjag-subject needs -idjag-client-id, a readable -idjag-client-secret-file and -idjag-resource")
+			return 2
+		}
+		idjag = &conformance.IDJAGTarget{Subject: *idjagSub, ClientID: *idjagClient,
+			ClientSecret: strings.TrimRight(string(b), "\r\n"), Resource: *idjagRes}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	results, err := conformance.Run(ctx, conformance.Target{
 		TokenEndpoint: *tokenURL, Audience: *audience, Resource: *resource, DisallowedResource: *badResource,
 		Scope: *scope, DisallowedScope: *badScope, SubjectPrefix: *subPrefix, Claims: claims,
-		TenantClaim: *tenantClaim, SkipRotation: *skipRotation,
+		TenantClaim: *tenantClaim, SkipRotation: *skipRotation, IDJAG: idjag,
 	}, wip)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
