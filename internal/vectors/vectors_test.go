@@ -44,7 +44,7 @@ type file struct {
 
 type vcase struct {
 	ID            string                `json:"id"`
-	Verifier      verifier              `json:"verifier"`
+	Verifier      json.RawMessage       `json:"verifier"`
 	Registrations []json.RawMessage     `json:"registrations"`
 	HTTP          map[string][]fakeResp `json:"http"`
 	ExpectFetches map[string]int        `json:"expect_fetches"`
@@ -61,6 +61,28 @@ type verifier struct {
 	RequireResource    bool    `json:"require_resource"`
 	KeyCacheTTL        float64 `json:"key_cache_ttl"`
 	KeyRefetchInterval float64 `json:"key_refetch_interval"`
+}
+
+// parseVerifier reads the shared config's verifier object strictly: unknown
+// members, wrong types and nulls (other than token_endpoint) are
+// verifier_invalid.
+func parseVerifier(raw json.RawMessage) (verifier, error) {
+	var v verifier
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return v, errors.New("verifier_invalid")
+	}
+	for k, val := range m {
+		if string(val) == "null" && k != "token_endpoint" {
+			return v, errors.New("verifier_invalid: null " + k)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return v, fmt.Errorf("verifier_invalid: %w", err)
+	}
+	return v, nil
 }
 
 type registration struct {
@@ -195,11 +217,17 @@ type built struct {
 }
 
 func build(c *vcase) (*built, error) {
+	vr, err := parseVerifier(c.Verifier)
+	if err != nil {
+		return nil, err
+	}
+	if wag.CheckURL(vr.Issuer, true, false) != nil {
+		return nil, errors.New("issuer_invalid: verifier issuer")
+	}
 	clock := time.Unix(0, 0)
-	b := &built{fake: &fakeHTTP{resp: c.HTTP, counts: map[string]int{}}, clock: &clock, pols: map[string]*pol{}, reqRes: c.Verifier.RequireResource}
+	b := &built{fake: &fakeHTTP{resp: c.HTTP, counts: map[string]int{}}, clock: &clock, pols: map[string]*pol{}, reqRes: vr.RequireResource}
 	now := func() time.Time { return *b.clock }
 	client := &http.Client{Transport: b.fake, Timeout: 5 * time.Second}
-	vr := c.Verifier
 	if vr.ClockSkew < 0 || vr.ClockSkew > 60 || vr.MaxLifetime < 1 || vr.KeyCacheTTL < 1 || vr.KeyRefetchInterval < 1 {
 		return nil, errors.New("verifier_invalid")
 	}
@@ -207,6 +235,26 @@ func build(c *vcase) (*built, error) {
 	var rules []policy.Rule
 	names := map[string]bool{}
 	for _, rawReg := range c.Registrations {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rawReg, &fields); err != nil || fields == nil {
+			return nil, errors.New("policy_invalid: registration is not an object")
+		}
+		for k, val := range fields {
+			switch {
+			case string(val) != "null":
+			case k == "policy":
+				return nil, errors.New("policy_missing")
+			default:
+				return nil, errors.New("policy_invalid: null " + k)
+			}
+		}
+		// The contract checks the issuer before the policy.
+		if raw, ok := fields["issuer"]; ok {
+			var iss string
+			if json.Unmarshal(raw, &iss) != nil || wag.CheckURL(iss, false, false) != nil {
+				return nil, errors.New("issuer_invalid: registration issuer")
+			}
+		}
 		var r registration
 		dec := json.NewDecoder(bytes.NewReader(rawReg))
 		dec.DisallowUnknownFields()
@@ -326,7 +374,6 @@ func build(c *vcase) (*built, error) {
 		m.SetClock(now)
 		opt.Replay = m
 	}
-	var err error
 	if b.v, err = wag.New(regs, opt); err != nil {
 		return nil, err
 	}
@@ -357,6 +404,25 @@ func (b *built) decide(g *wag.Grant, s *step) (*policy.Decision, error) {
 	return b.eng.Decide(g, res, scope, present)
 }
 
+// gatewayRules are vector cases where wag-gateway deliberately keeps a
+// stricter rule than the shared contract, with the refusal it gives instead.
+// oauth-wag removed these limits from its library (its design.md D15); the
+// gateway keeps them as its own policy: they bound what reaches its logs and
+// replay store.
+var gatewayRules = map[string]string{
+	"long-sub-and-jti": "claim_invalid", // sub at most 1024 bytes, jti at most 256
+}
+
+func isCategory(s string) bool {
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && r != '_' {
+			return false
+		}
+	}
+	return strings.HasSuffix(s, "_invalid") || strings.HasSuffix(s, "_missing") || strings.HasSuffix(s, "_required") ||
+		strings.HasSuffix(s, "_forbidden")
+}
+
 func TestVectors(t *testing.T) {
 	f := load(t)
 	pass := 0
@@ -367,6 +433,11 @@ func TestVectors(t *testing.T) {
 			if c.ConfigError != "" {
 				if err == nil {
 					t.Fatalf("configuration accepted; want %s", c.ConfigError)
+				}
+				// The harness's own checks name the category as a prefix;
+				// wag.New's errors are free text and can't be compared.
+				if cat, _, _ := strings.Cut(err.Error(), ":"); isCategory(cat) && cat != c.ConfigError {
+					t.Fatalf("configuration refused as %s; want %s (%v)", cat, c.ConfigError, err)
 				}
 				pass++
 				return
@@ -385,6 +456,13 @@ func TestVectors(t *testing.T) {
 				}
 				if err == nil {
 					err = b.v.Consume(context.Background(), g)
+				}
+				if want, ok := gatewayRules[c.ID]; ok && s.Expect.OK {
+					if we := wag.AsError(err); err == nil || string(we.Reason) != want {
+						t.Fatalf("step %d: gateway rule: got %v; want %s", si, err, want)
+					}
+					t.Logf("gateway rule: refused with %s where the contract accepts", want)
+					continue
 				}
 				if !s.Expect.OK {
 					if err == nil {
