@@ -30,9 +30,10 @@ type Person struct {
 	ClientID string
 	// SSHPrincipals are the user's SSH certificate principals.
 	SSHPrincipals []string
-	// LinkEmail is the email link the person was resolved through, or ""
-	// when linked by subject; recorded so the link can be re-checked.
-	LinkEmail string
+	// EmailLink is the opaque id of the email link the person was resolved
+	// through (people.EmailLinkID), or "" when linked by subject; recorded
+	// so the link can be re-checked without carrying the address.
+	EmailLink string
 }
 
 // Request is a policy-approved token request: for an agent (Grant and Agent

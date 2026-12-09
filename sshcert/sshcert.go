@@ -155,8 +155,8 @@ type Handler struct {
 	// issued to a removed client get no certificates).
 	ClientKnown func(string) bool
 	// IdentityProviderAllows reports whether the identity provider is still
-	// configured with this issuer and still accepts this client.
-	IdentityProviderAllows func(idp, issuer, client string) bool
+	// configured with this issuer and tenant and still accepts this client.
+	IdentityProviderAllows func(idp, issuer, tenant, client string) bool
 	Log                    func(msg string, args ...any)
 	Now                    func() time.Time
 }
@@ -356,8 +356,8 @@ func (h *Handler) authorizePerson(c *jwtbackend.Claims) (*policy.Rule, Signer, [
 		return nil, nil, nil, 0, "the access token was not issued for this policy's SSH resource"
 	}
 	user, ok := h.People().User(p.User)
-	if !ok || !h.People().Linked(p.IdentityProvider, p.Subject, p.LinkEmail, p.User) || h.ClientKnown == nil || !h.ClientKnown(p.ClientID) ||
-		h.IdentityProviderAllows == nil || !h.IdentityProviderAllows(p.IdentityProvider, p.Issuer, p.ClientID) ||
+	if !ok || !h.People().Linked(p.IdentityProvider, p.Subject, p.EmailLink, p.User) || h.ClientKnown == nil || !h.ClientKnown(p.ClientID) ||
+		h.IdentityProviderAllows == nil || !h.IdentityProviderAllows(p.IdentityProvider, p.Issuer, p.Tenant, p.ClientID) ||
 		!rule.MatchesPerson(p.IdentityProvider, p.User, p.ClientID) {
 		return nil, nil, nil, 0, "the person no longer matches the policy"
 	}

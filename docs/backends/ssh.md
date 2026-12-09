@@ -98,7 +98,8 @@ policies:
 At every request the gateway checks again that:
 
 - the policy still exists and is a policy for people;
-- the user is still in `users`, still linked to the subject the token was issued for (for a user linked by email:
-  still linked by email at that identity provider);
+- the user is still in `users` and still linked exactly as when the token was issued: by the same subject, or by
+  the same email address (the token records an opaque id of that email link, never the address);
+- the identity provider still has the same issuer and tenant, and still accepts the client;
 - the client is still in `clients`;
 - the policy still allows that user and client.

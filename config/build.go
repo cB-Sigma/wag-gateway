@@ -250,8 +250,8 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
 			People:      func() *people.Directory { return directory },
 			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Has(id) },
-			IdentityProviderAllows: func(idp, iss, client string) bool {
-				return idjagInfo != nil && idjagInfo.allows(idp, iss, client)
+			IdentityProviderAllows: func(idp, iss, tenant, client string) bool {
+				return idjagInfo != nil && idjagInfo.allows(idp, iss, tenant, client)
 			},
 			Log: func(msg string, args ...any) { logger.Info(msg, args...) },
 		}

@@ -88,9 +88,10 @@ type PersonClaims struct {
 	User             string `json:"user"`
 	ClientID         string `json:"client_id"`
 	Policy           string `json:"policy"`
-	// LinkEmail is set when the person was linked to User by this email
-	// address rather than by subject.
-	LinkEmail string `json:"link_email,omitempty"`
+	// EmailLink is set when the person was linked to User by an email
+	// address rather than by subject: an opaque id of that link (a hash),
+	// never the address.
+	EmailLink string `json:"email_link,omitempty"`
 }
 
 // Actor is the RFC 8693 act claim: the client acting for the subject.
@@ -131,7 +132,7 @@ func (b *Backend) issuePerson(req *backend.Request) (*backend.Token, error) {
 		JTI: randomID(), ClientID: p.ClientID, Scope: strings.Join(req.Scopes, " "),
 		Act: &Actor{Subject: p.ClientID},
 		Person: &PersonClaims{IdentityProvider: p.IdentityProvider, Issuer: p.Issuer, Subject: p.Subject, Tenant: p.Tenant,
-			User: p.User, ClientID: p.ClientID, Policy: req.Policy, LinkEmail: p.LinkEmail},
+			User: p.User, ClientID: p.ClientID, Policy: req.Policy, EmailLink: p.EmailLink},
 	}
 	tok, err := b.opt.Keys.Sign(TypAccessToken, c)
 	if err != nil {

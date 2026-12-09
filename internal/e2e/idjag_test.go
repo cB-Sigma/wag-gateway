@@ -14,6 +14,7 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/config"
 	"github.com/cB-Sigma/wag-gateway/mockissuer"
+	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/protectedresource"
 	"github.com/cB-Sigma/wag-gateway/wag/keys"
 )
@@ -281,6 +282,16 @@ func TestIDJAGEmailLink(t *testing.T) {
 	c, err := e.verifier(true).Verify(context.Background(), body["access_token"].(string))
 	if err != nil || c.Subject != "bob" {
 		t.Fatalf("%v %+v", err, c)
+	}
+	// The token records which email link was used, as an id, never the address.
+	if c.Person.EmailLink != people.EmailLinkID("corp", "BOB@example.com") || strings.Contains(body["access_token"].(string), "example.com") {
+		t.Fatalf("email link %q", c.Person.EmailLink)
+	}
+	// A person linked by subject has none.
+	_, b2, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, nil)))
+	c2, err := e.verifier(true).Verify(context.Background(), b2["access_token"].(string))
+	if err != nil || c2.Person.EmailLink != "" {
+		t.Fatalf("%v %+v", err, c2.Person)
 	}
 }
 

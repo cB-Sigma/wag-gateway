@@ -83,12 +83,14 @@ func TestLinked(t *testing.T) {
 		want             bool
 	}{
 		{"00u1", "", "alice", true},
-		{"00u-gone", "", "alice", false},        // a subject link that no longer exists
-		{"00u1", "", "ops", false},              // subject linked to someone else
-		{"S-a", "A@corp.com", "ops", true},      // the email link used
-		{"S-b", "b@corp.com", "ops", false},     // an email link that was removed
-		{"00u1", "alice@x.com", "alice", false}, // now linked by subject: the token must be re-issued
-		{"S-x", "alice@x.com", "ops", false},    // the email belongs to someone else
+		{"00u-gone", "", "alice", false},                             // a subject link that no longer exists
+		{"00u1", "", "ops", false},                                   // subject linked to someone else
+		{"S-a", EmailLinkID("corp", "A@corp.com"), "ops", true},      // the email link used
+		{"S-b", EmailLinkID("corp", "b@corp.com"), "ops", false},     // an email link that was removed
+		{"00u1", EmailLinkID("corp", "alice@x.com"), "alice", false}, // now linked by subject: re-issue
+		{"S-x", EmailLinkID("corp", "alice@x.com"), "ops", false},    // the email belongs to someone else
+		{"S-y", EmailLinkID("other", "a@corp.com"), "ops", false},    // the same email at another provider
+		{"S-z", "a@corp.com", "ops", false},                          // a raw address is not a link id
 	} {
 		if got := d.Linked("corp", tc.sub, tc.email, tc.user); got != tc.want {
 			t.Errorf("Linked(%q, %q, %q) = %v", tc.sub, tc.email, tc.user, got)

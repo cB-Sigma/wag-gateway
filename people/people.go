@@ -7,6 +7,8 @@
 package people
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -49,11 +51,15 @@ type Directory struct {
 	bySubject map[key]*User
 	byEmail   map[key]*User
 	byName    map[string]*User
+	// byEmailLink indexes email links by EmailLinkID.
+	byEmailLink  map[string]*User
+	emailLinkIDP map[string]string
 }
 
 // New checks and indexes the link table.
 func New(users []User, idps map[string]IdentityProvider) (*Directory, error) {
-	d := &Directory{bySubject: map[key]*User{}, byEmail: map[key]*User{}, byName: map[string]*User{}}
+	d := &Directory{bySubject: map[key]*User{}, byEmail: map[key]*User{}, byName: map[string]*User{},
+		byEmailLink: map[string]*User{}, emailLinkIDP: map[string]string{}}
 	for i := range users {
 		u := users[i]
 		if u.Name == "gateway" {
@@ -93,6 +99,8 @@ func New(users []User, idps map[string]IdentityProvider) (*Directory, error) {
 			idx, k := d.bySubject, key{l.IdentityProvider, l.Subject}
 			if l.Email != "" {
 				idx, k = d.byEmail, key{l.IdentityProvider, normEmail(l.Email)}
+				id := EmailLinkID(l.IdentityProvider, l.Email)
+				d.byEmailLink[id], d.emailLinkIDP[id] = up, l.IdentityProvider
 			}
 			if prev := idx[k]; prev != nil {
 				return nil, fmt.Errorf("users %q and %q both claim %s at %q", prev.Name, u.Name, k.value, l.IdentityProvider)
@@ -114,9 +122,9 @@ func (d *Directory) Resolve(r *wag.IDJAGResult) (*User, error) {
 	return u, err
 }
 
-// ResolveLink is Resolve that also returns the email link used ("" when the
-// person was linked by subject), so a later re-check can test exactly the
-// link that was used.
+// ResolveLink is Resolve that also returns an opaque id of the email link
+// used ("" when the person was linked by subject), so a later re-check can
+// test exactly that link without the token carrying the address.
 func (d *Directory) ResolveLink(r *wag.IDJAGResult) (*User, string, error) {
 	if u := d.bySubject[key{r.Registration, r.User.Subject}]; u != nil {
 		return u, "", nil
@@ -124,11 +132,18 @@ func (d *Directory) ResolveLink(r *wag.IDJAGResult) (*User, string, error) {
 	if r.Email != nil && r.EmailVerified {
 		if e := normEmail(*r.Email); e != "" {
 			if u := d.byEmail[key{r.Registration, e}]; u != nil {
-				return u, e, nil
+				return u, EmailLinkID(r.Registration, e), nil
 			}
 		}
 	}
 	return nil, "", ErrUnknown
+}
+
+// EmailLinkID is the opaque id of an email link: base64url(SHA-256(identity
+// provider, 0, normalised email)).
+func EmailLinkID(idp, email string) string {
+	h := sha256.Sum256([]byte(idp + "\x00" + normEmail(email)))
+	return base64.RawURLEncoding.EncodeToString(h[:])
 }
 
 // normEmail returns an email address folded to lower case, or "" if it is
@@ -152,18 +167,18 @@ func normEmail(s string) string {
 }
 
 // Linked reports whether user is still linked the way a token was issued:
-// by subject at the identity provider when linkEmail is "", else by that
-// email address there.
-func (d *Directory) Linked(idp, subject, linkEmail, user string) bool {
-	if linkEmail == "" {
+// by subject at the identity provider when emailLink is "", else by the
+// email link with that id (EmailLinkID) there.
+func (d *Directory) Linked(idp, subject, emailLink, user string) bool {
+	if emailLink == "" {
 		u := d.bySubject[key{idp, subject}]
 		return u != nil && u.Name == user
 	}
 	if d.bySubject[key{idp, subject}] != nil {
 		return false // now linked by subject (possibly to someone else): re-issue
 	}
-	u := d.byEmail[key{idp, normEmail(linkEmail)}]
-	return u != nil && u.Name == user
+	u := d.byEmailLink[emailLink]
+	return u != nil && u.Name == user && d.emailLinkIDP[emailLink] == idp
 }
 
 // User returns a user by name.

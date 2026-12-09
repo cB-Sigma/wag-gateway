@@ -25,13 +25,14 @@ type idjagParts struct {
 	idpNames        map[string]bool
 	idpScopes       map[string][]string
 	idpIssuer       map[string]string
+	idpTenant       map[string]string
 	idpClients      map[string][]string // nil: any client
 	clientIDs       map[string]bool
 	keySources      []wag.Registration // for warming remote keys at startup
 }
 
 func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger *slog.Logger) (*idjagParts, error) {
-	id := &idjagParts{idpNames: map[string]bool{}, idpScopes: map[string][]string{}, idpIssuer: map[string]string{}, idpClients: map[string][]string{}, clientIDs: map[string]bool{}, defaultResource: map[string]string{}}
+	id := &idjagParts{idpNames: map[string]bool{}, idpScopes: map[string][]string{}, idpIssuer: map[string]string{}, idpTenant: map[string]string{}, idpClients: map[string][]string{}, clientIDs: map[string]bool{}, defaultResource: map[string]string{}}
 	fail := func(format string, a ...any) (*idjagParts, error) {
 		return nil, fmt.Errorf("config: "+format, a...)
 	}
@@ -205,6 +206,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		id.idpScopes[ic.Name] = ic.Scopes
 		id.idpIssuer[ic.Name] = ic.Issuer
+		id.idpTenant[ic.Name] = ic.Tenant
 		id.idpClients[ic.Name] = ic.Clients
 		if ic.Scopes != nil {
 			for _, sc := range ic.Scopes {
@@ -316,9 +318,9 @@ func normIssuer(s string) string {
 
 // allows reports whether identity provider idp is still configured with
 // issuer and accepts client (for re-checks of issued tokens).
-func (id *idjagParts) allows(idp, issuer, client string) bool {
+func (id *idjagParts) allows(idp, issuer, tenant, client string) bool {
 	iss, ok := id.idpIssuer[idp]
-	if !ok || iss != issuer || !id.clientIDs[client] {
+	if !ok || iss != issuer || id.idpTenant[idp] != tenant || !id.clientIDs[client] {
 		return false
 	}
 	cs := id.idpClients[idp]

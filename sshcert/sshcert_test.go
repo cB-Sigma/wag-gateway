@@ -241,7 +241,10 @@ func TestSignForPeople(t *testing.T) {
 		Signers:     map[string]Signer{"vault-ssh": fs},
 		People:      func() *people.Directory { return dir },
 		ClientKnown: func(id string) bool { return id == "desk-agent" || id == "other-client" || id == "idp-revoked" },
-		IdentityProviderAllows: func(idp, iss, client string) bool {
+		IdentityProviderAllows: func(idp, iss, tenant, client string) bool {
+			if tenant != "" {
+				return false
+			}
 			return idp == "corp" && iss == "https://idp.example.com" && client != "idp-revoked"
 		},
 	}
