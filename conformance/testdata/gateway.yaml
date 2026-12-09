@@ -1,0 +1,21 @@
+# Gateway configuration for the CI conformance run (local, plain HTTP).
+issuer: http://127.0.0.1:8080
+listen: 127.0.0.1:8080
+insecure_dev: true
+signing:
+  generate: true
+issuers:
+  - name: conformance
+    issuer: http://127.0.0.1:9000/issuers/conformance
+    keys:
+      discovery: true
+      min_refetch_interval: 2s
+policies:
+  - name: conformance
+    issuer: conformance
+    match:
+      workspace: [wrkspc_conformance]
+    resources: [https://mcp.example.com/mcp]
+    scopes:
+      allowed: [read]
+      default: [read]
