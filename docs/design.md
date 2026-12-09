@@ -342,6 +342,26 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
   `sub` (`<registration>:<sub>`) and `client_id` (`wag:<registration>`)
   cannot collide across registrations.
 
+- Vault: after every login or token creation the gateway calls
+  `lookup-self` and revokes and refuses a token that never expires,
+  outlives the policy TTL (5 s slack), is periodic, or is renewable without
+  an explicit max TTL within the policy. Login audiences are plain names
+  (no `:`), reserved against policy resources, and the gateway's own login
+  uses a separate audience.
+- `/ssh/sign` accepts only access tokens issued for the policy's dedicated
+  `params.ssh_resource`, so a resource server that receives an agent's
+  token cannot mint certificates. Certificates never outlive the access
+  token; the CA's certificate is parsed and checked before it is returned.
+- Downstream-decided lifetimes (Entra; upstreams with
+  `accept_downstream_lifetime`) are passed through up to
+  `max_downstream_token_ttl` (2 h); every other backend must stay within the
+  policy TTL. Backends reserve the audiences of their own credentials
+  (`api://AzureADTokenExchange`, upstream assertion audiences, Vault login
+  audiences) and no jwt-backend policy may issue tokens for them.
+- The `inspect` package (decode + lint, no verification) backs both
+  `wag decode` and the in-browser decoder; the browser decoder verifies
+  only against a JWK Set the page holds and never sends the token.
+
 ## 13. Open questions tracked against the draft
 
 - `aud` as one-element array (Anthropic) vs single value (draft): we accept
