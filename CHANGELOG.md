@@ -2,7 +2,15 @@
 
 Each release's notes start with its section here; `release.yml` refuses to
 release a version without one and puts GitHub's generated list of pull
-requests after it. Use `###` and below inside a section.
+requests after it. Use `###` and below inside a section. Changes not yet released go under
+`## Unreleased`; rename it to the version before releasing.
+
+## Unreleased
+
+- Install from prebuilt releases: a new [Install](https://cb-sigma.github.io/wag-gateway/install/) page, and an
+  install script (`scripts/install.sh`) that checks each binary against `SHA256SUMS`. The README and the quick start
+  now use the release binaries or the container image; building from source moved to `CONTRIBUTING.md`.
+- `wag-gateway version` and `wag version` print the module version when installed with `go install`.
 
 ## v0.3.0
 

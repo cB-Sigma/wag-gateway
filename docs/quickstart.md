@@ -1,21 +1,23 @@
 # Quick start
 
-From nothing to a working access token in a few minutes, on your own machine. You build the gateway, let it trust a
+From nothing to a working access token in a few minutes, on your own machine. You install the gateway, let it trust a
 **mock issuer** (the `wag` command-line tool, standing in for an agent platform such as Claude Managed Agents), mint
 a Workload Authorization Grant (WAG) and exchange it for the gateway's own signed JWT. No account anywhere is needed.
 
-You need Go 1.26 or later, `git`, and `jq` for one optional step.
+You need Linux or macOS with `curl`, and `jq` for one optional step. On Windows, install the binaries as in
+[Install](install.md); the commands are the same.
 
-## 1. Build
+## 1. Install
 
 ```sh
-git clone https://github.com/cB-Sigma/wag-gateway
-cd wag-gateway
-make build                 # bin/wag-gateway, bin/wag, bin/wag-conformance
-export PATH="$PWD/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+wag-gateway version
 ```
 
-(Release binaries and the container image `ghcr.io/cb-sigma/wag-gateway` contain the same commands.)
+This puts `wag-gateway`, `wag` and `wag-conformance` from the latest release in `~/.local/bin`, after checking them
+against the release's checksums. [Install](install.md) has the other ways: by hand, `go install`, or the container
+image. Step 3 shows how to run the gateway in the container instead.
 
 ## 2. A signing key and a mock issuer
 
@@ -65,6 +67,18 @@ the gateway. Here the gateway listens on plain HTTP on localhost, which needs no
 wag-gateway check -config gateway.yaml     # prints: configuration OK
 wag-gateway serve -config gateway.yaml &   # JSON logs on stderr
 ```
+
+??? note "Or run the gateway in its container"
+    Instead of `wag-gateway serve`, with Docker:
+
+    ```sh
+    docker run --rm -d --name wag-gateway -p 127.0.0.1:8080:8080 -e WAG_LISTEN=:8080 \
+      -v "$PWD:/quickstart:ro" -w /quickstart ghcr.io/cb-sigma/wag-gateway:latest serve -config gateway.yaml
+    ```
+
+    `WAG_LISTEN` overrides `listen`: inside the container the gateway must listen on all interfaces. Docker publishes
+    the port on this machine only. Stop it with `docker stop wag-gateway`. The `wag` commands below run on your machine
+    as before.
 
 ## 4. Get a token
 

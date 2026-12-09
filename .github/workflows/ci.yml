@@ -50,6 +50,7 @@ jobs:
 
   conformance:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -70,17 +71,30 @@ jobs:
       - name: gateway log
         if: always()
         run: cat gateway.log
+      - name: quick start (docs/quickstart.md, step by step)
+        run: |
+          pkill -x wag-gateway || true    # the conformance gateway above holds port 8080
+          scripts/quickstart-test.sh
 
   container:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
           context: .
           push: false
+          load: true
           tags: wag-gateway:ci
+      - name: quick start with the gateway in this image
+        run: |
+          make build
+          QUICKSTART_IMAGE=wag-gateway:ci scripts/quickstart-test.sh
 
   examples:
     # Runs every integration example in examples/ against real Vault, OpenBao,

@@ -69,12 +69,26 @@ tested against a fake Entra only).
 - **The `wag` tool**: decode a grant and flag every rule it breaks, verify it against the real issuer, mint test
   grants, redeem one at any token endpoint, lint authorization server and MCP metadata, run the conformance suite.
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/install.sh | sh   # Linux, macOS
+docker pull ghcr.io/cb-sigma/wag-gateway:latest                                                  # container
+go install github.com/cB-Sigma/wag-gateway/cmd/...@latest                                        # Go 1.26+
+```
+
+The script installs `wag-gateway`, `wag` and `wag-conformance` from the
+[latest release](https://github.com/cB-Sigma/wag-gateway/releases/latest) into `~/.local/bin`, after checking them
+against the release's checksums. Release binaries (Linux, macOS, Windows; amd64 and arm64) and the distroless,
+non-root image have build provenance. [Install](https://cb-sigma.github.io/wag-gateway/install/) covers downloading
+by hand, verifying with `gh attestation verify`, Docker Compose and Windows. To build from source, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Quick start
 
 A token in a few minutes, with the `wag` tool as a mock agent platform:
 
 ```sh
-make build && export PATH="$PWD/bin:$PATH"
 mkdir quickstart && cd quickstart
 wag-gateway keygen > signing.pem
 wag mint -seed quickstart -print-jwks > issuer-jwks.json
@@ -85,8 +99,6 @@ wag mint -seed quickstart -aud https://wag.example.com -claim workspace=wrkspc_d
 ```
 
 The [quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) has the configuration and what to try next.
-Release binaries are on the [releases page](https://github.com/cB-Sigma/wag-gateway/releases), and the container is
-`ghcr.io/cb-sigma/wag-gateway` (distroless, non-root, with build provenance).
 
 ## Integration examples
 
