@@ -69,7 +69,8 @@ main() {
 	esac
 
 	tmp=$(mktemp -d)
-	trap 'rm -rf "$tmp"' EXIT
+	stage=
+	trap 'rm -rf "$tmp" ${stage:+"$stage"}' EXIT
 	trap 'exit 129' HUP
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
@@ -87,19 +88,20 @@ main() {
 
 	mkdir -p "$bindir" 2>/dev/null && [ -w "$bindir" ] ||
 		fail "can't write to $bindir; set BINDIR, or: curl ... | sudo env BINDIR=$bindir sh"
-	# Copy next to the destination first, then rename: each command is replaced
-	# in one step, and only once all three are in place.
+	# Copy into a new private directory beside the destination first, then
+	# rename: each command is replaced in one step, and only once all three
+	# have been copied.
 	for cmd in $commands; do
 		[ ! -d "$bindir/$cmd" ] || fail "$bindir/$cmd is a directory"
 	done
+	stage=$(mktemp -d "$bindir/.wag-install.XXXXXX") || fail "can't write to $bindir"
 	for cmd in $commands; do
-		if ! cp "$tmp/${cmd}_${version}_${os}_${arch}" "$bindir/.$cmd.new" || ! chmod 0755 "$bindir/.$cmd.new"; then
-			rm -f "$bindir"/.wag*.new
+		if ! cp "$tmp/${cmd}_${version}_${os}_${arch}" "$stage/$cmd" || ! chmod 0755 "$stage/$cmd"; then
 			fail "can't copy to $bindir"
 		fi
 	done
 	for cmd in $commands; do
-		mv -f "$bindir/.$cmd.new" "$bindir/$cmd"
+		mv -f "$stage/$cmd" "$bindir/$cmd"
 		echo "  $bindir/$cmd"
 	done
 
