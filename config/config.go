@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -148,6 +149,40 @@ type Match struct {
 	AllAgents bool                `yaml:"all_agents"`
 }
 
+// UnmarshalYAML refuses matcher keys that are present but null or empty:
+// "workspace:" or "workspace: []" (for example from an empty ${VAR}) would
+// otherwise silently drop that restriction and widen the policy.
+func (m *Match) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: match must be a mapping", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		switch k.Value {
+		case "workspace", "agent_id", "sub", "sub_prefix", "aud_tenant", "claims":
+			if v.Tag == "!!null" || len(v.Content) == 0 {
+				return fmt.Errorf("line %d: match.%s is empty; remove it or list values", k.Line, k.Value)
+			}
+			for _, item := range v.Content {
+				if item.Kind == yaml.ScalarNode && item.Value == "" {
+					return fmt.Errorf("line %d: match.%s contains an empty value", item.Line, k.Value)
+				}
+				if item.Kind == yaml.SequenceNode && len(item.Content) == 0 {
+					return fmt.Errorf("line %d: match.%s has an empty list", item.Line, k.Value)
+				}
+			}
+		}
+	}
+	type plain Match
+	b, err := yaml.Marshal(n)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	return dec.Decode((*plain)(m))
+}
+
 // Scopes configures scopes.
 type Scopes struct {
 	Allowed []string `yaml:"allowed"`
@@ -159,7 +194,7 @@ var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // Parse expands ${VAR} references and decodes YAML strictly.
 func Parse(b []byte) (*File, error) {
-	var missing []string
+	var missing, bad []string
 	lines := bytes.Split(b, []byte("\n"))
 	for i, line := range lines {
 		if bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
@@ -168,8 +203,13 @@ func Parse(b []byte) (*File, error) {
 		lines[i] = envRef.ReplaceAllFunc(line, func(m []byte) []byte {
 			name := string(envRef.FindSubmatch(m)[1])
 			v, ok := os.LookupEnv(name)
-			if !ok {
+			switch {
+			case !ok:
 				missing = append(missing, name)
+			case v == "" || strings.ContainsAny(v, "\r\n"):
+				// An empty value would silently remove whatever it fills in;
+				// a newline could inject YAML structure.
+				bad = append(bad, name)
 			}
 			return []byte(v)
 		})
@@ -178,11 +218,18 @@ func Parse(b []byte) (*File, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("config: environment variables not set: %v", missing)
 	}
+	if len(bad) > 0 {
+		return nil, fmt.Errorf("config: environment variables are empty or contain line breaks: %v", bad)
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	var f File
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return nil, errors.New("config: the file must contain a single YAML document")
 	}
 	f.applyEnv()
 	f.defaults()

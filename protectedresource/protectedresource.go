@@ -95,6 +95,9 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*jwtbackend.Claims
 		}
 		return fmt.Errorf("%w: %s", ErrInvalidToken, msg)
 	}
+	if v.Keys == nil || v.Issuer == "" || (!v.AnyAudience && len(v.Audiences) == 0) {
+		return nil, fail("verifier is not configured (issuer, keys and audiences are required)", nil)
+	}
 	if len(token) > 16<<10 || strings.Count(token, ".") != 2 {
 		return nil, fail("not a compact JWS", nil)
 	}

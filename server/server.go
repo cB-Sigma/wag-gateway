@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -77,8 +78,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.TokenPath == "" {
 		cfg.TokenPath = "/token"
 	}
-	if !strings.HasPrefix(cfg.TokenPath, "/") {
-		return nil, errors.New("server: token path must start with /")
+	if !validPath(cfg.TokenPath) {
+		return nil, errors.New("server: token path must start with / and contain only letters, digits, '/', '.', '_' or '-'")
+	}
+	if p := issuerPath(cfg.Issuer); p != "" && !validPath(p) {
+		return nil, errors.New("server: the issuer path may contain only letters, digits, '/', '.', '_' or '-'")
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -87,24 +91,47 @@ func New(cfg Config) (*Server, error) {
 		cfg.RateBurst = int(cfg.RateLimit*2) + 1
 	}
 	s := &Server{cfg: cfg, mux: http.NewServeMux()}
-	s.mux.HandleFunc("POST "+cfg.TokenPath, s.token)
-	s.mux.HandleFunc(cfg.TokenPath, func(w http.ResponseWriter, _ *http.Request) {
+	// Endpoints live under the issuer's path so that the URLs advertised in
+	// metadata (issuer + path) resolve.
+	base := issuerPath(cfg.Issuer)
+	s.mux.HandleFunc("POST "+base+cfg.TokenPath, s.token)
+	s.mux.HandleFunc(base+cfg.TokenPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, &wag.Error{Code: wag.CodeInvalidRequest, Description: "use POST"})
 	})
-	s.mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.asMetadata)
-	if p := issuerPath(cfg.Issuer); p != "" {
-		s.mux.HandleFunc("GET /.well-known/oauth-authorization-server"+p, s.asMetadata)
-		s.mux.HandleFunc("GET "+p+"/.well-known/openid-configuration", s.oidcMetadata)
+	// RFC 8414 path insertion and both OIDC discovery forms; for a root
+	// issuer these collapse to the plain well-known paths.
+	s.mux.HandleFunc("GET /.well-known/oauth-authorization-server"+base, s.asMetadata)
+	s.mux.HandleFunc("GET "+base+"/.well-known/openid-configuration", s.oidcMetadata)
+	if base != "" {
+		s.mux.HandleFunc("GET /.well-known/openid-configuration"+base, s.oidcMetadata)
 	}
-	s.mux.HandleFunc("GET /.well-known/openid-configuration", s.oidcMetadata)
-	s.mux.HandleFunc("GET /jwks.json", s.jwks)
+	// Some MCP clients require authorization_endpoint in metadata; this one
+	// only answers that interactive flows are not supported.
+	s.mux.HandleFunc(base+"/authorize", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusBadRequest, &wag.Error{Code: "unsupported_response_type",
+			Description: "this authorization server only accepts Workload Authorization Grants at its token endpoint"})
+	})
+	s.mux.HandleFunc("GET "+base+"/jwks.json", s.jwks)
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	s.mux.HandleFunc("GET /readyz", s.ready)
 	for p, h := range cfg.Extra {
 		s.mux.Handle(p, h)
 	}
 	return s, nil
+}
+
+func validPath(p string) bool {
+	if !strings.HasPrefix(p, "/") || strings.Contains(p, "//") {
+		return false
+	}
+	for _, r := range p {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func issuerPath(iss string) string {
@@ -130,6 +157,7 @@ func (s *Server) Metadata() map[string]any {
 	base := strings.TrimSuffix(s.cfg.Issuer, "/")
 	return map[string]any{
 		"issuer":                                 s.cfg.Issuer,
+		"authorization_endpoint":                 base + "/authorize",
 		"token_endpoint":                         s.TokenEndpoint(),
 		"jwks_uri":                               base + "/jwks.json",
 		"grant_types_supported":                  []string{GrantTypeJWTBearer},
@@ -148,13 +176,16 @@ func (s *Server) asMetadata(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) oidcMetadata(w http.ResponseWriter, _ *http.Request) {
 	base := strings.TrimSuffix(s.cfg.Issuer, "/")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                                s.cfg.Issuer,
-		"jwks_uri":                              base + "/jwks.json",
-		"token_endpoint":                        s.TokenEndpoint(),
-		"response_types_supported":              []string{"id_token"},
-		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"ES256", "EdDSA"},
-		"grant_types_supported":                 []string{GrantTypeJWTBearer},
+		"issuer":                                 s.cfg.Issuer,
+		"jwks_uri":                               base + "/jwks.json",
+		"token_endpoint":                         s.TokenEndpoint(),
+		"authorization_endpoint":                 base + "/authorize",
+		"response_types_supported":               []string{"id_token"},
+		"subject_types_supported":                []string{"public"},
+		"id_token_signing_alg_values_supported":  []string{"ES256", "EdDSA"},
+		"grant_types_supported":                  []string{GrantTypeJWTBearer},
+		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
+		"token_endpoint_auth_methods_supported":  []string{"none"},
 	}, "public, max-age=300")
 }
 
@@ -178,11 +209,10 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 type tokenResponse struct {
-	AccessToken     string `json:"access_token"`
-	TokenType       string `json:"token_type"`
-	ExpiresIn       int64  `json:"expires_in"`
-	Scope           string `json:"scope,omitempty"`
-	IssuedTokenType string `json:"issued_token_type,omitempty"`
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	ExpiresIn   int64  `json:"expires_in"`
+	Scope       string `json:"scope,omitempty"`
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
@@ -219,11 +249,13 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Empty parameters are treated as omitted (RFC 6749 section 3.1).
 	resource := form.Get("resource")
-	if _, present := form["resource"]; !present {
+	if resource == "" {
 		resource = s.cfg.DefaultResource[g.Registration]
 	}
-	scope, scopePresent := form.Get("scope"), form.Has("scope")
+	scope := form.Get("scope")
+	scopePresent := scope != ""
 	dec, err := s.cfg.Policy.Decide(g, resource, scope, scopePresent)
 	if err != nil {
 		s.refuse(w, log, wag.AsError(err), start)
@@ -245,16 +277,15 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, log, backend.ToOAuth(err), start)
 		return
 	}
-	if tok.ExpiresIn <= 0 || tok.AccessToken == "" {
+	if tok.ExpiresIn <= 0 || tok.AccessToken == "" || tok.ExpiresIn > dec.TTL+time.Minute {
 		s.refuse(w, log, &wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
-			Err: errors.New("backend returned an empty token or no lifetime")}, start)
+			Err: fmt.Errorf("backend returned an empty token or a lifetime (%s) outside the policy's %s", tok.ExpiresIn, dec.TTL)}, start)
 		return
 	}
 	resp := tokenResponse{
-		AccessToken:     tok.AccessToken,
-		TokenType:       tok.TokenType,
-		ExpiresIn:       int64(tok.ExpiresIn / time.Second),
-		IssuedTokenType: tok.IssuedTokenType,
+		AccessToken: tok.AccessToken,
+		TokenType:   tok.TokenType,
+		ExpiresIn:   int64((tok.ExpiresIn + time.Second/2) / time.Second),
 	}
 	if resp.TokenType == "" {
 		resp.TokenType = "Bearer"
@@ -286,6 +317,9 @@ func (s *Server) refuse(w http.ResponseWriter, log *slog.Logger, e *wag.Error, s
 		status = http.StatusInternalServerError
 	case wag.CodeTemporarilyUnavailable:
 		status = http.StatusServiceUnavailable
+		if w.Header().Get("Retry-After") == "" {
+			w.Header().Set("Retry-After", "5")
+		}
 	}
 	level := slog.LevelInfo
 	if status >= 500 {
