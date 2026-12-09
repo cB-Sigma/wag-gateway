@@ -3,7 +3,6 @@ package vault
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,7 +22,7 @@ func (b *Backend) Sign(ctx context.Context, req *sshcert.SignRequest) (*sshcert.
 	body := map[string]any{
 		"public_key":       req.PublicKey,
 		"valid_principals": strings.Join(req.Principals, ","),
-		"ttl":              strconv.FormatInt(int64(ttl/time.Second), 10) + "s",
+		"ttl":              seconds(ttl),
 		"cert_type":        "user",
 		"key_id":           req.KeyID,
 	}

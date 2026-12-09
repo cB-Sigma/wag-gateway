@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,11 @@ type Config struct {
 	// Ready reports readiness (e.g. Redis ping). Optional.
 	Ready  func(ctx context.Context) error
 	Logger *slog.Logger
+	// MaxDownstreamTTL caps tokens whose lifetime a downstream system sets
+	// (Entra, opted-in upstreams). Default 2h.
+	MaxDownstreamTTL time.Duration
+	// BackendTimeout bounds one backend call. Default 20s.
+	BackendTimeout time.Duration
 	// InsecureHTTPIssuer allows an http:// issuer for local development.
 	InsecureHTTPIssuer bool
 	// Extra handlers mounted on the mux (e.g. /ssh/sign).
@@ -86,6 +92,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
+	}
+	if cfg.MaxDownstreamTTL <= 0 {
+		cfg.MaxDownstreamTTL = 2 * time.Hour
+	}
+	if cfg.BackendTimeout <= 0 {
+		cfg.BackendTimeout = 20 * time.Second
 	}
 	if cfg.RateBurst <= 0 {
 		cfg.RateBurst = int(cfg.RateLimit*2) + 1
@@ -269,7 +281,9 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b := s.cfg.Backends[dec.Rule.Backend]
-	tok, err := b.Issue(r.Context(), &backend.Request{
+	bctx, cancel := context.WithTimeout(r.Context(), s.cfg.BackendTimeout)
+	defer cancel()
+	tok, err := b.Issue(bctx, &backend.Request{
 		Grant: g, Agent: g.Agent, Registration: g.Registration, Policy: dec.Rule.Name,
 		Resource: dec.Resource, Scopes: dec.Scopes, TTL: dec.TTL, Params: dec.Rule.Params,
 	})
@@ -277,11 +291,20 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, log, backend.ToOAuth(err), start)
 		return
 	}
-	if tok.LifetimeSetDownstream && tok.ExpiresIn > dec.TTL+time.Minute {
-		log.Info("downstream token outlives the policy TTL; its lifetime is set by the downstream identity system",
-			"expires_in", tok.ExpiresIn.String(), "policy_ttl", dec.TTL.String())
+	limit := dec.TTL + 5*time.Second
+	if tok.LifetimeSetDownstream {
+		limit = s.cfg.MaxDownstreamTTL
+		if tok.ExpiresIn > dec.TTL+5*time.Second {
+			log.Warn("downstream token outlives the policy TTL; its lifetime is set by the downstream identity system",
+				"expires_in", tok.ExpiresIn.String(), "policy_ttl", dec.TTL.String())
+		}
 	}
-	if tok.ExpiresIn <= 0 || tok.AccessToken == "" || (!tok.LifetimeSetDownstream && tok.ExpiresIn > dec.TTL+time.Minute) {
+	for _, sc := range tok.Scopes {
+		if !slices.Contains(dec.Scopes, sc) && !tok.LifetimeSetDownstream {
+			log.Warn("backend granted a scope the policy did not", "scope", sc)
+		}
+	}
+	if tok.ExpiresIn <= 0 || tok.AccessToken == "" || tok.ExpiresIn > limit {
 		s.refuse(w, log, &wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
 			Err: fmt.Errorf("backend returned an empty token or a lifetime (%s) outside the policy's %s", tok.ExpiresIn, dec.TTL)}, start)
 		return

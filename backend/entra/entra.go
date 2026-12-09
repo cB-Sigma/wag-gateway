@@ -15,6 +15,11 @@
 //     is then the client assertion for the agent identity's own
 //     client_credentials request. Unmapped agents are refused.
 //
+// Scopes: Entra's app roles decide what a token can do. The token response
+// reports the Entra scope requested ("<resource>/.default"), not the
+// policy's scopes. In app mode every admitted agent receives the same cached
+// token for a scope; it cannot be attributed or revoked per agent downstream.
+//
 // The gateway's own credential is a client assertion from one of:
 //
 //   - "self": a JWT signed by the gateway under its own issuer. Configure a
@@ -77,7 +82,8 @@ type Config struct {
 // Credential configures the gateway's client assertion.
 type Credential struct {
 	Source string `yaml:"source"`
-	// Subject of self-signed assertions. Default "wag-gateway".
+	// Subject of self-signed assertions. Default
+	// "urn:wag-gateway:backend:<backend name>".
 	Subject string `yaml:"subject"`
 	// ManagedIdentityClientID selects a user-assigned identity.
 	ManagedIdentityClientID string `yaml:"managed_identity_client_id"`
@@ -151,7 +157,8 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 			return nil, errors.New("entra: the self credential needs the gateway's issuer and keys")
 		}
 		if c.Subject == "" {
-			c.Subject = "wag-gateway"
+			// A namespace no agent subject can take, even with subject: original.
+			c.Subject = "urn:wag-gateway:backend:" + name
 		}
 	case CredManagedIdentity:
 		if c.IMDSEndpoint == "" {
@@ -203,7 +210,7 @@ func (b *Backend) issueApp(ctx context.Context, scope string) (*backend.Token, e
 	b.mu.Lock()
 	if c, ok := b.cache[scope]; ok && b.now().Add(2*time.Minute).Before(c.expires) {
 		b.mu.Unlock()
-		return b.token(c), nil
+		return b.token(c, scope), nil
 	}
 	b.mu.Unlock()
 	assertion, err := b.credential(ctx)
@@ -218,12 +225,18 @@ func (b *Backend) issueApp(ctx context.Context, scope string) (*backend.Token, e
 	b.mu.Lock()
 	b.cache[scope] = c
 	b.mu.Unlock()
-	return b.token(c), nil
+	return b.token(c, scope), nil
 }
 
-func (b *Backend) token(c cached) *backend.Token {
-	return &backend.Token{AccessToken: c.token, TokenType: "Bearer", ExpiresIn: c.expires.Sub(b.now()), LifetimeSetDownstream: true}
+// token reports the Entra scope actually requested: Entra's app roles, not
+// the policy's scopes, decide what the token can do.
+func (b *Backend) token(c cached, scope string) *backend.Token {
+	return &backend.Token{AccessToken: c.token, TokenType: "Bearer", ExpiresIn: c.expires.Sub(b.now()),
+		Scopes: []string{scope}, LifetimeSetDownstream: true}
 }
+
+// ReservedAudiences implements backend.AudienceReserver.
+func (b *Backend) ReservedAudiences() []string { return []string{exchangeAudience} }
 
 func (b *Backend) issueAgentID(ctx context.Context, req *backend.Request, scope string) (*backend.Token, error) {
 	identity := ""
@@ -253,7 +266,7 @@ func (b *Backend) issueAgentID(ctx context.Context, req *backend.Request, scope 
 	if err != nil {
 		return nil, err
 	}
-	return &backend.Token{AccessToken: tok, TokenType: "Bearer", ExpiresIn: exp, LifetimeSetDownstream: true}, nil
+	return &backend.Token{AccessToken: tok, TokenType: "Bearer", ExpiresIn: exp, Scopes: []string{scope}, LifetimeSetDownstream: true}, nil
 }
 
 // credential returns the gateway's client assertion.
@@ -319,8 +332,8 @@ func (b *Backend) clientCredentials(ctx context.Context, clientID, scope, assert
 	if err := b.doJSON(req, &out); err != nil {
 		return "", 0, err
 	}
-	if out.AccessToken == "" || out.ExpiresIn <= 0 {
-		return "", 0, errors.New("entra: token response without access_token or expires_in")
+	if out.AccessToken == "" || out.ExpiresIn <= 0 || out.ExpiresIn > backend.MaxDownstreamExpiresIn {
+		return "", 0, errors.New("entra: token response without access_token or with an invalid expires_in")
 	}
 	return out.AccessToken, time.Duration(out.ExpiresIn) * time.Second, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -47,9 +48,13 @@ type AuthConfig struct {
 	// Role is the Vault auth role (jwt, kubernetes, or ignored for approle).
 	// Policies may override it per rule with params.vault_role (jwt only).
 	Role string `yaml:"role"`
-	// Audience of login JWTs (jwt method). Must match the role's
-	// bound_audiences. Default "vault".
+	// Audience of per-agent login JWTs (jwt method). Must match the role's
+	// bound_audiences. Default "vault". Never a resource URL.
 	Audience string `yaml:"audience"`
+	// GatewayAudience is the audience of the gateway's own login JWT (ssh
+	// mode, jwt method). Default "vault-gateway", distinct from Audience so
+	// an agent role never accepts the gateway's login and vice versa.
+	GatewayAudience string `yaml:"gateway_audience"`
 	// AppRole credentials, from files.
 	RoleIDFile   string `yaml:"role_id_file"`
 	SecretIDFile string `yaml:"secret_id_file"`
@@ -85,7 +90,11 @@ type Backend struct {
 	keys   *signing.Keyset
 	self   *selfToken
 	now    func() time.Time
+	log    func(msg string, args ...any)
 }
+
+// SetLogger sets a logger for events that do not fail the request.
+func (b *Backend) SetLogger(f func(msg string, args ...any)) { b.log = f }
 
 // New validates cfg and returns a Backend. issuer and keys are the
 // gateway's own (used to sign login JWTs for the jwt method).
@@ -105,6 +114,15 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset, insecureH
 		}
 		if a.Audience == "" {
 			a.Audience = "vault"
+		}
+		if a.GatewayAudience == "" {
+			a.GatewayAudience = "vault-gateway"
+		}
+		if a.GatewayAudience == a.Audience {
+			return nil, errors.New("vault: auth.gateway_audience must differ from auth.audience")
+		}
+		if strings.Contains(a.Audience, "://") || strings.Contains(a.GatewayAudience, "://") {
+			return nil, errors.New("vault: login audiences must not be URLs, so gateway access tokens (aud = a resource URL) can never log in to Vault")
 		}
 		if a.Role == "" {
 			return nil, errors.New("vault: auth.role is required for the jwt method")
@@ -194,9 +212,14 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 
 // loginJWT signs a short login JWT for subject with extra claims.
 func (b *Backend) loginJWT(sub string, extra map[string]any) (string, error) {
+	extra["wag_gateway"] = false
+	return b.loginJWTAud(sub, b.cfg.Auth.Audience, extra)
+}
+
+func (b *Backend) loginJWTAud(sub, aud string, extra map[string]any) (string, error) {
 	now := b.now()
 	c := map[string]any{
-		"iss": b.issuer, "sub": sub, "aud": b.cfg.Auth.Audience,
+		"iss": b.issuer, "sub": sub, "aud": aud,
 		"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(60 * time.Second).Unix(), "jti": randomID(),
 	}
 	for k, v := range extra {
@@ -230,13 +253,12 @@ func (b *Backend) issueJWTLogin(ctx context.Context, req *backend.Request) (*bac
 	if s.Auth == nil || s.Auth.ClientToken == "" {
 		return nil, errors.New("vault: login returned no token")
 	}
-	lease := time.Duration(s.Auth.LeaseDuration) * time.Second
-	// The Vault role decides the TTL. Fail closed if it outlives the policy:
-	// revoke the token and refuse rather than hand out a longer credential.
-	if lease <= 0 || lease > req.TTL+time.Minute {
-		_, _ = b.c.post(context.WithoutCancel(ctx), "auth/token/revoke-self", s.Auth.ClientToken, nil)
-		return nil, fmt.Errorf("vault: role %q issues tokens for %s (0 = no expiry), longer than the policy's %s; lower the role's token_ttl/token_max_ttl", role, lease, req.TTL)
+	// The Vault role decides the TTL. Fail closed if the token could live
+	// longer than the policy, now or by renewal: revoke it and refuse.
+	if err := b.checkLifetime(ctx, s.Auth.ClientToken, req.TTL); err != nil {
+		return nil, fmt.Errorf("vault: role %q: %w; set the role's token_ttl and token_explicit_max_ttl (or token_type=batch) to at most the policy's token_ttl", role, err)
 	}
+	lease := time.Duration(s.Auth.LeaseDuration) * time.Second
 	return &backend.Token{AccessToken: s.Auth.ClientToken, TokenType: "Bearer", ExpiresIn: lease, Scopes: req.Scopes}, nil
 }
 
@@ -256,8 +278,8 @@ func (b *Backend) issueChildToken(ctx context.Context, req *backend.Request) (*b
 	g := req.Grant
 	body := map[string]any{
 		"policies":         policies,
-		"ttl":              strconv.FormatInt(int64(req.TTL/time.Second), 10) + "s",
-		"explicit_max_ttl": strconv.FormatInt(int64(req.TTL/time.Second), 10) + "s",
+		"ttl":              seconds(req.TTL),
+		"explicit_max_ttl": seconds(req.TTL),
 		"renewable":        false,
 		"display_name":     "wag-" + req.Registration,
 		"meta": map[string]string{
@@ -275,12 +297,70 @@ func (b *Backend) issueChildToken(ctx context.Context, req *backend.Request) (*b
 	if s.Auth == nil || s.Auth.ClientToken == "" {
 		return nil, errors.New("vault: token create returned no token")
 	}
-	lease := time.Duration(s.Auth.LeaseDuration) * time.Second
-	if lease <= 0 || lease > req.TTL+time.Minute {
-		_, _ = b.c.post(context.WithoutCancel(ctx), "auth/token/revoke-self", s.Auth.ClientToken, nil)
-		return nil, fmt.Errorf("vault: created token lives %s, longer than the policy's %s", lease, req.TTL)
+	if s.Auth.Renewable {
+		b.revoke(ctx, s.Auth.ClientToken)
+		return nil, errors.New("vault: created token is renewable; the token role must not allow renewal")
 	}
+	if err := b.checkLifetime(ctx, s.Auth.ClientToken, req.TTL); err != nil {
+		return nil, fmt.Errorf("vault: created token: %w", err)
+	}
+	lease := time.Duration(s.Auth.LeaseDuration) * time.Second
 	return &backend.Token{AccessToken: s.Auth.ClientToken, TokenType: "Bearer", ExpiresIn: lease, Scopes: req.Scopes}, nil
+}
+
+// ttlSlack tolerates Vault rounding lifetimes to whole seconds.
+const ttlSlack = 5 * time.Second
+
+// checkLifetime looks the token up and refuses it (revoking it) unless it
+// expires, cannot be renewed past the policy TTL, and is not periodic.
+func (b *Backend) checkLifetime(ctx context.Context, token string, limit time.Duration) error {
+	s, err := b.c.get(ctx, "auth/token/lookup-self", token)
+	if err != nil {
+		b.revoke(ctx, token)
+		return fmt.Errorf("lookup-self: %w", err)
+	}
+	num := func(k string) time.Duration {
+		switch v := s.Data[k].(type) {
+		case float64:
+			return time.Duration(v) * time.Second
+		case json.Number:
+			n, _ := v.Int64()
+			return time.Duration(n) * time.Second
+		}
+		return 0
+	}
+	ttl, explicitMax, period := num("ttl"), num("explicit_max_ttl"), num("period")
+	renewable, _ := s.Data["renewable"].(bool)
+	var reason string
+	switch {
+	case ttl <= 0:
+		reason = "the token never expires"
+	case ttl > limit+ttlSlack:
+		reason = fmt.Sprintf("the token lives %s, longer than the policy's %s", ttl, limit)
+	case period > 0:
+		reason = "the token is periodic and can be renewed indefinitely"
+	case renewable && (explicitMax <= 0 || explicitMax > limit+ttlSlack):
+		reason = fmt.Sprintf("the token is renewable without an explicit max TTL of at most %s", limit)
+	}
+	if reason != "" {
+		b.revoke(ctx, token)
+		return errors.New(reason)
+	}
+	return nil
+}
+
+func (b *Backend) revoke(ctx context.Context, token string) {
+	if _, err := b.c.post(context.WithoutCancel(ctx), "auth/token/revoke-self", token, nil); err != nil && b.log != nil {
+		b.log("vault: could not revoke a refused token; it stays valid until it expires", "err", err.Error())
+	}
+}
+
+func seconds(d time.Duration) string {
+	s := int64((d + time.Second - 1) / time.Second)
+	if s < 1 {
+		s = 1
+	}
+	return strconv.FormatInt(s, 10) + "s"
 }
 
 // withSelf runs f with the gateway's own token, re-logging in once on 403
@@ -292,8 +372,7 @@ func (b *Backend) withSelf(ctx context.Context, f func(token string) (*secret, e
 	}
 	s, err := f(tok)
 	var ae *apiError
-	if err != nil && errors.As(err, &ae) && ae.Status == 403 {
-		b.self.invalidate()
+	if err != nil && errors.As(err, &ae) && ae.Status == 403 && b.self.invalidate() {
 		if tok, err = b.self.get(ctx); err != nil {
 			return nil, err
 		}
@@ -324,7 +403,7 @@ func (b *Backend) loginSelf(ctx context.Context) (string, time.Duration, error) 
 		}
 		body = map[string]any{"role": a.Role, "jwt": jwt}
 	case AuthJWT:
-		jwt, err := b.loginJWT("gateway", map[string]any{"wag_gateway": true})
+		jwt, err := b.loginJWTAud("gateway", a.GatewayAudience, map[string]any{"wag_gateway": true})
 		if err != nil {
 			return "", 0, err
 		}

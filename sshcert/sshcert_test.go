@@ -22,11 +22,28 @@ import (
 	"github.com/cB-Sigma/wag-gateway/wag/keys"
 )
 
-type fakeSigner struct{ got *SignRequest }
+type fakeSigner struct {
+	got    *SignRequest
+	mutate func(*ssh.Certificate)
+}
 
 func (f *fakeSigner) Sign(_ context.Context, r *SignRequest) (*Certificate, error) {
 	f.got = r
-	return &Certificate{Certificate: "ssh-ed25519-cert-v01@openssh.com AAAA", Serial: "1"}, nil
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.PublicKey))
+	if err != nil {
+		return nil, err
+	}
+	_, caKey, _ := ed25519.GenerateKey(rand.Reader)
+	ca, _ := ssh.NewSignerFromKey(caKey)
+	c := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: r.KeyID, Serial: 1, ValidPrincipals: r.Principals,
+		ValidAfter: uint64(time.Now().Add(-time.Minute).Unix()), ValidBefore: uint64(time.Now().Add(r.TTL).Unix())}
+	if f.mutate != nil {
+		f.mutate(c)
+	}
+	if err := c.SignCert(rand.Reader, ca); err != nil {
+		return nil, err
+	}
+	return &Certificate{Certificate: string(ssh.MarshalAuthorizedKey(c)), Serial: "1"}, nil
 }
 func (f *fakeSigner) MaxTTL() time.Duration { return 10 * time.Minute }
 
@@ -36,7 +53,7 @@ func setup(t *testing.T, params map[string]string) (*Handler, *fakeSigner, func(
 	t.Helper()
 	ks, _ := signing.Generate("ES256")
 	rules := []policy.Rule{
-		{Name: "shell", Registration: "acme", Backend: "default", Resources: []string{res}, Match: policy.Match{Workspace: []string{"w1"}}, Params: params},
+		{Name: "shell", Registration: "acme", Backend: "default", Resources: []string{res, "https://mcp.example.com"}, Match: policy.Match{Workspace: []string{"w1"}}, Params: params},
 		{Name: "noshell", Registration: "acme", Backend: "default", Resources: []string{"https://other.example"}, Match: policy.Match{Workspace: []string{"w1"}}},
 	}
 	eng, err := policy.New(rules, map[string]bool{"acme": true}, map[string]bool{"default": true}, time.Hour)
@@ -51,10 +68,11 @@ func setup(t *testing.T, params map[string]string) (*Handler, *fakeSigner, func(
 		Policy:   func() *policy.Engine { return eng },
 		Signers:  map[string]Signer{"vault-ssh": fs},
 	}
+	ttl := 10 * time.Minute
 	mint := func(workspace, resource, policyName string) string {
 		tok, err := jb.Issue(context.Background(), &backend.Request{
 			Grant: &wag.Grant{Workspace: workspace}, Agent: wag.AgentKey{Issuer: "https://wip.example", Subject: "agent/1"},
-			Registration: "acme", Policy: policyName, Resource: resource, TTL: time.Minute,
+			Registration: "acme", Policy: policyName, Resource: resource, TTL: ttl,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -84,7 +102,7 @@ func call(h http.Handler, token, body string) (int, map[string]any) {
 }
 
 func TestSign(t *testing.T) {
-	h, fs, mint := setup(t, map[string]string{"ssh_backend": "vault-ssh", "ssh_principals": "deploy, ops", "ssh_ttl": "2m"})
+	h, fs, mint := setup(t, map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "deploy, ops", "ssh_ttl": "2m"})
 	key := pubKey(t)
 	code, body := call(h, mint("w1", res, "shell"), `{"public_key":"`+key+`","principals":["ops"]}`)
 	if code != 200 || body["certificate"] == "" {
@@ -101,7 +119,7 @@ func TestSign(t *testing.T) {
 }
 
 func TestRefusals(t *testing.T) {
-	h, _, mint := setup(t, map[string]string{"ssh_backend": "vault-ssh", "ssh_principals": "deploy"})
+	h, fs, mint := setup(t, map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "deploy"})
 	key := pubKey(t)
 	good := `{"public_key":"` + key + `"}`
 	cases := []struct {
@@ -116,6 +134,8 @@ func TestRefusals(t *testing.T) {
 		{"agent no longer matches", mint("w2", res, "shell"), good, 403},
 		{"policy without ssh", mint("w1", "https://other.example", "noshell"), good, 403},
 		{"audience not in policy", mint("w1", "https://other.example", "shell"), good, 403},
+		{"token for another resource of the same policy", mint("w1", "https://mcp.example.com", "shell"), good, 403},
+		{"trailing data", mint("w1", res, "shell"), good + "{}", 400},
 		{"unknown policy", mint("w1", res, "gone"), good, 403},
 		{"bad key", mint("w1", res, "shell"), `{"public_key":"ssh-rsa AAAA"}`, 400},
 		{"unknown field", mint("w1", res, "shell"), `{"public_key":"` + key + `","ttl":"1h"}`, 400},
@@ -124,6 +144,54 @@ func TestRefusals(t *testing.T) {
 		code, body := call(h, c.token, c.body)
 		if code != c.code {
 			t.Errorf("%s: %d %v", c.name, code, body)
+		}
+	}
+	// The CA's answer is checked.
+	for name, m := range map[string]func(*ssh.Certificate){
+		"host cert":       func(c *ssh.Certificate) { c.CertType = ssh.HostCert },
+		"extra principal": func(c *ssh.Certificate) { c.ValidPrincipals = append(c.ValidPrincipals, "root") },
+		"too long":        func(c *ssh.Certificate) { c.ValidBefore = uint64(time.Now().Add(24 * time.Hour).Unix()) },
+		"forever":         func(c *ssh.Certificate) { c.ValidBefore = ssh.CertTimeInfinity },
+	} {
+		fs.mutate = m
+		if code, _ := call(h, mint("w1", res, "shell"), good); code != 502 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	fs.mutate = func(c *ssh.Certificate) {
+		other, _, _ := ed25519.GenerateKey(rand.Reader)
+		c.Key, _ = ssh.NewPublicKey(other)
+	}
+	if code, _ := call(h, mint("w1", res, "shell"), good); code != 502 {
+		t.Errorf("wrong key: %d", code)
+	}
+}
+
+func TestCertNeverOutlivesToken(t *testing.T) {
+	h, fs, mint := setup(t, map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "deploy", "ssh_ttl": "1h"})
+	if code, body := call(h, mint("w1", res, "shell"), `{"public_key":"`+pubKey(t)+`"}`); code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	if fs.got.TTL > 10*time.Minute {
+		t.Fatalf("certificate TTL %s exceeds the 10m access token", fs.got.TTL)
+	}
+}
+
+func TestCheckPolicy(t *testing.T) {
+	signers := map[string]Signer{"vault-ssh": &fakeSigner{}}
+	ok := &policy.Rule{Name: "r", Resources: []string{res}, Params: map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "a"}}
+	if err := CheckPolicy(ok, signers); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []map[string]string{
+		{"ssh_backend": "nope", "ssh_resource": res, "ssh_principals": "a"},
+		{"ssh_backend": "vault-ssh", "ssh_principals": "a"},
+		{"ssh_backend": "vault-ssh", "ssh_resource": "https://x", "ssh_principals": "a"},
+		{"ssh_backend": "vault-ssh", "ssh_resource": res},
+		{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "a", "ssh_ttl": "1ms"},
+	} {
+		if err := CheckPolicy(&policy.Rule{Name: "r", Resources: []string{res}, Params: p}, signers); err == nil {
+			t.Errorf("accepted %v", p)
 		}
 	}
 }

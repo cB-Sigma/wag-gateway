@@ -92,8 +92,17 @@ type secret struct {
 	} `json:"auth"`
 }
 
-// post calls a Vault API path. Every call the backend makes is a POST.
+// post calls a Vault API path with POST.
 func (c *client) post(ctx context.Context, path, token string, body any) (*secret, error) {
+	return c.call(ctx, http.MethodPost, path, token, body)
+}
+
+// get calls a Vault API path with GET.
+func (c *client) get(ctx context.Context, path, token string) (*secret, error) {
+	return c.call(ctx, http.MethodGet, path, token, nil)
+}
+
+func (c *client) call(ctx context.Context, method, path, token string, body any) (*secret, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -102,7 +111,7 @@ func (c *client) post(ctx context.Context, path, token string, body any) (*secre
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.addr+"/v1/"+strings.TrimPrefix(path, "/"), rd)
+	req, err := http.NewRequestWithContext(ctx, method, c.addr+"/v1/"+strings.TrimPrefix(path, "/"), rd)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +158,12 @@ func (c *client) post(ctx context.Context, path, token string, body any) (*secre
 // selfToken caches the gateway's own Vault token (approle, kubernetes, or
 // jwt as the gateway itself).
 type selfToken struct {
-	mu      sync.Mutex
-	token   string
-	expires time.Time
-	login   func(ctx context.Context) (string, time.Duration, error)
-	now     func() time.Time
+	mu        sync.Mutex
+	token     string
+	expires   time.Time
+	lastLogin time.Time
+	login     func(ctx context.Context) (string, time.Duration, error)
+	now       func() time.Time
 }
 
 func (s *selfToken) get(ctx context.Context) (string, error) {
@@ -169,12 +179,18 @@ func (s *selfToken) get(ctx context.Context) (string, error) {
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
-	s.token, s.expires = tok, s.now().Add(ttl)
+	s.token, s.expires, s.lastLogin = tok, s.now().Add(ttl), s.now()
 	return tok, nil
 }
 
-func (s *selfToken) invalidate() {
+// invalidate drops the cached token so the next call logs in again, at most
+// once every 30 seconds (a plain ACL denial must not cause a login storm).
+func (s *selfToken) invalidate() bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.lastLogin.IsZero() && s.now().Sub(s.lastLogin) < 30*time.Second {
+		return false
+	}
 	s.token = ""
-	s.mu.Unlock()
+	return true
 }
