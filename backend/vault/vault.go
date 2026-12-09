@@ -93,6 +93,14 @@ type Backend struct {
 	log    func(msg string, args ...any)
 }
 
+// ReservedAudiences implements backend.AudienceReserver.
+func (b *Backend) ReservedAudiences() []string {
+	if b.cfg.Auth.Method != AuthJWT {
+		return nil
+	}
+	return []string{b.cfg.Auth.Audience, b.cfg.Auth.GatewayAudience}
+}
+
 // SetLogger sets a logger for events that do not fail the request.
 func (b *Backend) SetLogger(f func(msg string, args ...any)) { b.log = f }
 
@@ -121,8 +129,8 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset, insecureH
 		if a.GatewayAudience == a.Audience {
 			return nil, errors.New("vault: auth.gateway_audience must differ from auth.audience")
 		}
-		if strings.Contains(a.Audience, "://") || strings.Contains(a.GatewayAudience, "://") {
-			return nil, errors.New("vault: login audiences must not be URLs, so gateway access tokens (aud = a resource URL) can never log in to Vault")
+		if strings.Contains(a.Audience, ":") || strings.Contains(a.GatewayAudience, ":") {
+			return nil, errors.New("vault: login audiences must be plain names without ':', so no policy resource (always an absolute URI) can equal them")
 		}
 		if a.Role == "" {
 			return nil, errors.New("vault: auth.role is required for the jwt method")
@@ -372,7 +380,7 @@ func (b *Backend) withSelf(ctx context.Context, f func(token string) (*secret, e
 	}
 	s, err := f(tok)
 	var ae *apiError
-	if err != nil && errors.As(err, &ae) && ae.Status == 403 && b.self.invalidate() {
+	if err != nil && errors.As(err, &ae) && ae.Status == 403 && b.self.invalidate(tok) {
 		if tok, err = b.self.get(ctx); err != nil {
 			return nil, err
 		}

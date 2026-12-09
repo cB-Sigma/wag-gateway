@@ -44,8 +44,12 @@ policy. Set the role's `token_ttl` and `token_explicit_max_ttl` to at most the p
 `token_type=batch`).
 
 Login JWTs for agents carry `wag_gateway: false` and audience `audience`; the gateway's own login (ssh mode) uses
-`gateway_audience` (default `vault-gateway`). Audiences may not be URLs, so the gateway's access tokens (whose
-audience is a resource URL) can never log in to Vault. Bind roles with `bound_claims` on `wag_*`.
+`gateway_audience` (default `vault-gateway`). Audiences are plain names without `:`, so no policy resource (always an
+absolute URI) can equal them and the gateway's access tokens can never log in to Vault. Bind agent roles with
+`bound_claims` including `"wag_gateway": false`, and the gateway's own role with `"wag_gateway": true`.
+
+The gateway calls `auth/token/lookup-self` with every issued token, which uses one of its `num_uses`; do not set
+`token_num_uses=1`, and keep the default policy (or grant `lookup-self`) on the roles.
 
 ## AppRole or Kubernetes, with child tokens
 

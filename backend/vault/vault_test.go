@@ -284,6 +284,7 @@ func TestConfigValidation(t *testing.T) {
 		{Address: "https://vault:8200", Mode: ModeSSH, Auth: AuthConfig{Method: AuthKubernetes, Role: "r"}},
 		{Address: "https://vault:8200", Mode: "x", Auth: AuthConfig{Method: AuthJWT, Role: "r"}},
 		{Address: "https://vault:8200", Auth: AuthConfig{Method: AuthJWT, Role: "../sys"}},
+		{Address: "https://vault:8200", Auth: AuthConfig{Method: AuthJWT, Role: "r", Audience: "urn:vault"}},
 	}
 	for i, c := range bad {
 		if _, err := New("v", c, gwIssuer, ks, false); err == nil {
