@@ -269,23 +269,24 @@ func TestCacheTTLFromSend(t *testing.T) {
 // A PDP that is slow gets at most max_concurrent requests at once; a request
 // that finds no slot within the timeout is refused as unavailable.
 func TestMaxConcurrent(t *testing.T) {
-	var inFlight, peak atomic.Int32
 	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		n := inFlight.Add(1)
-		defer inFlight.Add(-1)
-		for {
-			p := peak.Load()
-			if n <= p || peak.CompareAndSwap(p, n) {
-				break
-			}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
 		}
-		<-release
 		_, _ = w.Write([]byte(`{"decision": true}`))
 	}))
 	defer srv.Close()
 	defer close(release)
-	c := client(t, KindAuthZEN, srv.URL, func(o *Options) { o.MaxConcurrent = 2; o.Timeout = 200 * time.Millisecond })
+	// Counted where the client sends: a request is in flight from the
+	// moment it is sent until the client has its answer or gives up.
+	ct := &countingTransport{next: http.DefaultTransport}
+	c := client(t, KindAuthZEN, srv.URL, func(o *Options) {
+		o.MaxConcurrent = 2
+		o.Timeout = 200 * time.Millisecond
+		o.HTTPClient = &http.Client{Transport: ct}
+	})
 	results := make(chan Decision, 5)
 	for range 5 {
 		go func() { results <- c.Decide(context.Background(), req()) }()
@@ -295,7 +296,7 @@ func TestMaxConcurrent(t *testing.T) {
 			t.Fatalf("%+v", d)
 		}
 	}
-	if p := peak.Load(); p > 2 {
+	if p := ct.peak.Load(); p > 2 || p == 0 {
 		t.Fatalf("%d requests in flight; max_concurrent is 2", p)
 	}
 	for _, n := range []int{-1, MaxMaxConcurrent + 1} {
@@ -426,4 +427,31 @@ func TestInvalidUTF8Refused(t *testing.T) {
 			t.Errorf("%s: %+v", name, d)
 		}
 	}
+}
+
+type countingTransport struct {
+	next           http.RoundTripper
+	inFlight, peak atomic.Int32
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	n := c.inFlight.Add(1)
+	defer c.inFlight.Add(-1)
+	for {
+		p := c.peak.Load()
+		if n <= p || c.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	resp, err := c.next.RoundTrip(r)
+	if err == nil {
+		// Count until the body is read, as the client does.
+		b, rerr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		resp.Body = io.NopCloser(strings.NewReader(string(b)))
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	return resp, err
 }
