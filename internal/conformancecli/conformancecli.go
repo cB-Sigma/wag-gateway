@@ -54,6 +54,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		skipRotation = fs.Bool("skip-rotation", false, "skip the key rotation case (server uses an inline JWK Set)")
 		wait         = fs.Duration("wait", 0, "wait this long after starting the mock issuer before running")
 		asJSON       = fs.Bool("json", false, "print results as JSON")
+		idjagIssuer  = fs.String("idjag-issuer-url", "", "ID-JAG: issuer of the mock enterprise identity provider, served next to the mock WIP (default: -issuer-url + \"-idp\")")
 		idjagSub     = fs.String("idjag-subject", "", "ID-JAG: a person's sub the server links to a local user (enables the ID-JAG cases)")
 		idjagClient  = fs.String("idjag-client-id", "", "ID-JAG: a client_secret_basic client allowed to act for that person")
 		idjagSecret  = fs.String("idjag-client-secret-file", "", "ID-JAG: file holding that client's secret")
@@ -76,8 +77,21 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if *idjagIssuer == "" {
+		*idjagIssuer = strings.TrimSuffix(*issuerURL, "/") + "-idp"
+	}
+	var idpSeed []byte
+	if seedBytes != nil {
+		idpSeed = append([]byte("idp:"), seedBytes...)
+	}
+	idp, err := mockissuer.New(*idjagIssuer, idpSeed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	if *printConfig {
 		fmt.Fprintf(stdout, "issuer: %s\njwks_uri: %s\njwks: %s\n", wip.IssuerURL(), wip.JWKSURL(), wip.JWKS())
+		fmt.Fprintf(stdout, "\n# ID-JAG: the enterprise identity provider\nidentity_provider_issuer: %s\njwks_uri: %s\njwks: %s\n", idp.IssuerURL(), idp.JWKSURL(), idp.JWKS())
 		return 0
 	}
 	if *tokenURL == "" || *audience == "" || *resource == "" {
@@ -85,7 +99,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *listen != "" {
-		srv := &http.Server{Addr: *listen, Handler: wip.Handler(), ReadHeaderTimeout: 5 * time.Second}
+		srv := &http.Server{Addr: *listen, Handler: mockissuer.Serve(wip, idp), ReadHeaderTimeout: 5 * time.Second}
 		go func() {
 			var err error
 			if *tlsCert != "" {
@@ -108,7 +122,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "-idjag-subject needs -idjag-client-id, a readable -idjag-client-secret-file and -idjag-resource")
 			return 2
 		}
-		idjag = &conformance.IDJAGTarget{Subject: *idjagSub, ClientID: *idjagClient,
+		idjag = &conformance.IDJAGTarget{IDP: idp, Subject: *idjagSub, ClientID: *idjagClient,
 			ClientSecret: strings.TrimRight(string(b), "\r\n"), Resource: *idjagRes}
 	}
 

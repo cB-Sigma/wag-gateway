@@ -220,7 +220,7 @@ func Run(ctx context.Context, t Target, wip *mockissuer.Issuer) ([]Result, error
 			c.ID == "scope-not-allowed" && t.DisallowedScope == "",
 			c.ID == "tenant-mismatch" && t.TenantClaim == "",
 			c.ID == "resource-not-allowed" && t.DisallowedResource == "",
-			strings.HasPrefix(c.ID, "idjag-") && t.IDJAG == nil:
+			strings.HasPrefix(c.ID, "idjag-") && (t.IDJAG == nil || t.IDJAG.IDP == nil):
 			r.Skipped, r.Pass, r.Detail = true, true, "not configured"
 		default:
 			r.Pass, r.Detail = c.run(ctx, e)

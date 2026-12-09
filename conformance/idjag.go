@@ -7,13 +7,17 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/cB-Sigma/wag-gateway/mockissuer"
 )
 
-// IDJAGTarget enables the ID-JAG cases: the server trusts the mock issuer
-// as an enterprise identity provider too, links Subject to a local user,
-// and lets the client_secret_basic client ClientID (ClientSecret) act for
-// that person at Resource.
+// IDJAGTarget enables the ID-JAG cases: the server trusts IdP (a mock
+// issuer other than the workload identity provider) as an enterprise
+// identity provider, links Subject to a local user, and lets the
+// client_secret_basic client ClientID (ClientSecret) act for that person at
+// Resource.
 type IDJAGTarget struct {
+	IDP          *mockissuer.Issuer
 	Subject      string
 	ClientID     string
 	ClientSecret string
@@ -26,7 +30,7 @@ func (e *env) idjag(header, overrides map[string]any) (string, error) {
 	it := e.t.IDJAG
 	now := time.Now()
 	c := map[string]any{
-		"iss": e.wip.IssuerURL(), "sub": it.Subject, "aud": e.t.Audience, "client_id": it.ClientID,
+		"iss": it.IDP.IssuerURL(), "sub": it.Subject, "aud": e.t.Audience, "client_id": it.ClientID,
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "jti": fmt.Sprintf("idjag-%d-%d", now.UnixNano(), e.next()),
 		"resource": it.Resource,
 	}
@@ -37,7 +41,7 @@ func (e *env) idjag(header, overrides map[string]any) (string, error) {
 			c[k] = v
 		}
 	}
-	h := e.wip.Header()
+	h := it.IDP.Header()
 	h["typ"] = "oauth-id-jag+jwt"
 	for k, v := range header {
 		if v == nil {
@@ -46,7 +50,7 @@ func (e *env) idjag(header, overrides map[string]any) (string, error) {
 			h[k] = v
 		}
 	}
-	return e.wip.Sign(h, c)
+	return it.IDP.Sign(h, c)
 }
 
 func (e *env) next() int { e.n++; return e.n }
