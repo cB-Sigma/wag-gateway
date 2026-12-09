@@ -8,15 +8,9 @@ Claude Tag give every agent a short-lived signed JWT, a **Workload Authorization
 The agent presents it at an OAuth token endpoint. wag-gateway is that token endpoint: it checks the grant, applies
 your policy, and returns a token from a backend you choose.
 
-![An AI agent, working on its own or acting for a signed-in person, gets a signed ID that lasts minutes from its platform or identity provider (Claude, Okta, Entra or your own) and shows it to wag-gateway, which runs in your network. The gateway checks the ID is genuine and not reused, applies your rules about which agent or person may get what, gets a short-lived credential from your system and logs who got what. The agent gets an SSH certificate (Vault or OpenBao), AWS or Google Cloud credentials, a token for your MCP servers and APIs, or a Keycloak or Entra token, and uses it with your servers and APIs; it is short-lived. Without it, long-lived API keys are copied into every agent; with it, there are no long-lived keys anywhere, and every credential is short-lived and tied to one agent or person.](media/overview.png)
+![wag-gateway, two lanes. Top: an agent working on its own (WAG) - the agent platform (Claude Managed Agents, Claude Tag, Defakto or your own) gives the AI agent triage-bot a signed ID (1). Bottom: an agent working for a person (ID-JAG) - Alice signs in once to her company sign-in (Okta, Entra ID or your own), which gives the app desk-agent a signed note naming Alice (1). Each shows it to wag-gateway (2), which fetches the issuer's public keys, checks the ID is genuine, not expired and not reused (and, for a person, which app is asking), then applies your rules (3). It asks Vault, OpenBao, Keycloak, Ory Hydra, Microsoft Entra ID, AWS IAM or Google Cloud for a short-lived credential, or signs its own token (4), hands the credential back (5) and logs who got what (agent triage-bot; Alice via desk-agent). The agent uses it on your servers and APIs: MCP servers, Kubernetes, SSH servers, cloud APIs (6).](media/architecture.png)
 
-It is used in two ways:
-
-![An agent working on its own: its platform (Claude Managed Agents, Claude Tag or yours) gives it a signed ID that lasts minutes; it shows the ID to wag-gateway, which checks it is genuine and not reused and that your rules allow this agent, logs it, and hands it a credential such as AWS credentials or an MCP server token, used with your servers and short-lived.](media/flow-agent.png)
-
-![An agent working for a person: Alice signs in once to Okta, Entra or your identity provider, which gives the app a signed note naming her; the app shows the note and proves which app it is; wag-gateway checks the note and the app, that Alice is on your list and that your rules allow Alice with this app, logs 'alice via desk-agent', and hands it a credential such as an SSH certificate for Alice's own login only.](media/flow-person.png)
-
-[How it works, step by step, with the detailed diagram](how-it-works.md).
+[How it works, step by step](how-it-works.md).
 
 ## Why
 

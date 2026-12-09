@@ -1,58 +1,48 @@
 # How it works
 
-This is the detailed picture: every system wag-gateway talks to, and each step of a token request, numbered.
-The two lanes on the left are the two kinds of caller. At the top, an AI agent acts as itself. Below it, a client
-acts for a person who signed in. Both use the same gateway. For the short version, see the [overview](index.md).
+The diagram shows the two ways wag-gateway is used, one lane each, and the six steps of a token request, numbered
+the same in both lanes.
 
-![wag-gateway architecture, two paths. Agents: a grant issuer (Claude Managed Agents, Claude Tag, Defakto or your own) signs a Workload Authorization Grant for one AI agent (1), which presents it to wag-gateway (2). People: an enterprise identity provider (Okta, Entra ID or yours) issues an ID-JAG after the person signs in (1), and a client acting for that person presents it with its own credentials (2). The gateway fetches the issuers' public keys (3), checks the grant and your policy using its replay cache (4), asks a system for a credential (Vault, OpenBao, Keycloak, Ory Hydra, Microsoft Entra ID, AWS IAM, Google Cloud) or signs its own token (5), and returns the credential (6). The agent or client then calls an MCP server or API, the Kubernetes API, an SSH server, or an API behind Entra, Keycloak, AWS or Google (7).](media/architecture.png)
+![wag-gateway, two lanes. Top: an agent working on its own (WAG) - the agent platform (Claude Managed Agents, Claude Tag, Defakto or your own) gives the AI agent triage-bot a signed ID (1). Bottom: an agent working for a person (ID-JAG) - Alice signs in once to her company sign-in (Okta, Entra ID or your own), which gives the app desk-agent a signed note naming Alice (1). Each shows it to wag-gateway (2), which fetches the issuer's public keys, checks the ID is genuine, not expired and not reused (and, for a person, which app is asking), then applies your rules (3). It asks Vault, OpenBao, Keycloak, Ory Hydra, Microsoft Entra ID, AWS IAM or Google Cloud for a short-lived credential, or signs its own token (4), hands the credential back (5) and logs who got what (agent triage-bot; Alice via desk-agent). The agent uses it on your servers and APIs: MCP servers, Kubernetes, SSH servers, cloud APIs (6).](media/architecture.png)
 
-The numbers match the diagram's arrows. There are two paths into the same token endpoint, told apart only by the
-grant's `typ`:
+The gateway tells the two lanes apart only by the grant's `typ` header:
 
-- An **agent** acting as itself, with a Workload Authorization Grant (WAG).
-- A **client acting for a person**, with an Identity Assertion JWT Authorization Grant (ID-JAG; see
-  [People (ID-JAG)](guides/id-jag.md)).
+- An **agent working on its own** presents a Workload Authorization Grant (WAG, `typ: oauth-wag+jwt`).
+- An **agent working for a person** (a client acting for someone who signed in) presents an Identity Assertion JWT
+  Authorization Grant (ID-JAG, `typ: oauth-id-jag+jwt`) and also authenticates as itself. See
+  [People (ID-JAG)](guides/id-jag.md).
 
-1. **A grant is signed.**
-    - *Agents:* Claude Managed Agents, Claude Tag, an agentic identity provider such as Defakto, or your own platform
-      signs a short-lived WAG naming one agent. The agent holds no secret of yours.
-    - *People:* after the person signs in with single sign-on, your enterprise identity provider (Okta, Entra ID or
-      another) issues an ID-JAG saying this client may act for this person at the gateway.
-2. **The grant is presented** at wag-gateway's token endpoint, with
-   `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` and, optionally, the `resource` it wants a credential
-   for.
+1. **It gets a signed ID.**
+    - *On its own:* Claude Managed Agents, Claude Tag, an agentic identity provider such as Defakto, or your own
+      platform signs a short-lived WAG naming one agent.
+    - *For a person:* after the person signs in with single sign-on, your identity provider (Okta, Entra ID or
+      another) issues an ID-JAG naming the person and the client that may act for them.
+2. **It shows the ID to the gateway** at the token endpoint (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`,
+   optionally `resource` and `scope`).
     - An agent needs no client ID and no secret.
-    - A client acting for a person must also authenticate as itself, with `client_secret_basic` or `private_key_jwt`.
-3. **The gateway fetches the issuer's public keys** from the issuer's discovery document and JWKS, or uses keys you
-   configured, and caches them. It uses only keys from the one registration the grant matches. An issuer is either
-   an agent grant issuer or an enterprise identity provider, never both.
-4. **It checks the grant, then your policy** (inside the gateway). The issuer (and, for a shared issuer, the tenant)
-   must match exactly one registration. The signature must verify with that issuer's keys, and `typ`, audience,
-   expiry and lifetime must be valid; see the [security model](security.md). A policy rule must then match the agent
-   by tenant, workspace, agent ID, subject or a claim, and list the requested resource and scopes.
-
-   For a person, the grant must also name the client that authenticated, and the person must be linked to a local
-   user in your `users` table. A policy for people must then allow that user, with that client, for the resource.
-
-   Only then does the replay cache (memory or Redis) record the grant as used, so it works once.
-5. **It gets a credential, as itself.** It never forwards the grant:
-    - **Vault / OpenBao**: it logs in (with a login JWT it signs for the agent, AppRole or Kubernetes) and gets a
-      scoped token, or an SSH certificate through `POST /ssh/sign`.
-    - **Keycloak / Ory Hydra**: it signs a fresh assertion for the agent and gets that server's token as a
-      confidential client.
-    - **Microsoft Entra ID**: it presents its federated credential and gets an Entra token for its app, or for the
-      agent's own Agent ID.
-    - **AWS IAM**: it signs a web identity token for the agent and calls STS for temporary credentials.
-    - **Google Cloud**: it exchanges a JWT for the agent through Workload Identity Federation, then impersonates a
-      service account or returns the federated token.
-    - **Or no system at all:** it signs its own RFC 9068 access token, which MCP servers, APIs and Kubernetes API
-      servers verify against its `/jwks.json`. A person's token has the local user as `sub` and the client in
+    - A client acting for a person must also authenticate (`client_secret_basic` or `private_key_jwt`).
+3. **The gateway checks the ID, then your rules.**
+    - *Keys:* the dashed arrow. The gateway fetches the issuer's public keys (JWKS) from its discovery document, or
+      uses keys you configured. An issuer is either an agent platform or an identity provider, never both.
+    - *Checks:* the signature, `typ`, audience, expiry and lifetime must be valid, and the `jti` must not have been
+      used before (replay cache, memory or Redis). For a person, the grant must also name the client that
+      authenticated. See the [security model](security.md).
+    - *Your rules:* a policy must allow this agent (by tenant, workspace, agent ID, subject or a claim), or this
+      person (linked to a local user in `users`) with this client, for the resource and scopes requested.
+4. **It gets or signs the credential**, always as itself; it never forwards the grant.
+    - **Vault / OpenBao**: a scoped token through a per-agent or per-person login, or an SSH certificate through
+      `POST /ssh/sign`.
+    - **Keycloak / Ory Hydra**: that server's token, using an assertion the gateway signs.
+    - **Microsoft Entra ID**: an Entra token, through the gateway's federated credential.
+    - **AWS IAM**: temporary credentials from STS, using a web identity token the gateway signs.
+    - **Google Cloud**: a federated token, or a service-account token through impersonation.
+    - **Or no system at all**: the gateway signs its own RFC 9068 access token, which MCP servers, APIs and
+      Kubernetes verify against its `/jwks.json`. A person's token has the local user as `sub` and the client in
       `client_id` and `act`.
-6. **It returns the credential** to the agent or client: short-lived, limited to the policy's lifetime and resource, never
-   with a refresh token.
-7. **The agent or client calls the resource** with it: an MCP server or API, the Kubernetes API, an SSH server (with the
-   certificate), or an API behind Entra, Keycloak, AWS or Google (the systems from step 5). Those services verify what they receive the way they
-   always do. Every token is logged: which agent, or which person through which client.
+5. **It hands the credential back**: short-lived, limited to the policy's lifetime and resource, never with a
+   refresh token. Each issuance is logged: `agent triage-bot`, or `person alice via client desk-agent`.
+6. **The agent uses it** on your servers and APIs: an MCP server, the Kubernetes API, an SSH server (with the
+   certificate), or an API behind Entra, Keycloak, AWS or Google. They verify it the way they always do.
 
 See [Federation](federation.md) for how each system trusts the gateway. The diagram is generated from
 `scripts/diagram/render.cjs` (HTML and SVG rendered with Playwright).
