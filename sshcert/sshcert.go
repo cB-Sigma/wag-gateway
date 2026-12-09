@@ -154,8 +154,11 @@ type Handler struct {
 	// ClientKnown reports whether a client is still configured (tokens
 	// issued to a removed client get no certificates).
 	ClientKnown func(string) bool
-	Log         func(msg string, args ...any)
-	Now         func() time.Time
+	// IdentityProviderAllows reports whether the identity provider is still
+	// configured with this issuer and still accepts this client.
+	IdentityProviderAllows func(idp, issuer, client string) bool
+	Log                    func(msg string, args ...any)
+	Now                    func() time.Time
 }
 
 // DefaultTTL is used when a policy sets no ssh_ttl.
@@ -353,7 +356,8 @@ func (h *Handler) authorizePerson(c *jwtbackend.Claims) (*policy.Rule, Signer, [
 		return nil, nil, nil, 0, "the access token was not issued for this policy's SSH resource"
 	}
 	user, ok := h.People().User(p.User)
-	if !ok || !h.People().Linked(p.IdentityProvider, p.Subject, p.User) || h.ClientKnown == nil || !h.ClientKnown(p.ClientID) ||
+	if !ok || !h.People().Linked(p.IdentityProvider, p.Subject, p.LinkEmail, p.User) || h.ClientKnown == nil || !h.ClientKnown(p.ClientID) ||
+		h.IdentityProviderAllows == nil || !h.IdentityProviderAllows(p.IdentityProvider, p.Issuer, p.ClientID) ||
 		!rule.MatchesPerson(p.IdentityProvider, p.User, p.ClientID) {
 		return nil, nil, nil, 0, "the person no longer matches the policy"
 	}

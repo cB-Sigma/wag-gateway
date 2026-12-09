@@ -110,17 +110,25 @@ var ErrUnknown = errors.New("people: person not linked to a local user")
 // by email when the verifier returned one (it does so only for identity
 // providers with trust_email) and email_verified is true.
 func (d *Directory) Resolve(r *wag.IDJAGResult) (*User, error) {
+	u, _, err := d.ResolveLink(r)
+	return u, err
+}
+
+// ResolveLink is Resolve that also returns the email link used ("" when the
+// person was linked by subject), so a later re-check can test exactly the
+// link that was used.
+func (d *Directory) ResolveLink(r *wag.IDJAGResult) (*User, string, error) {
 	if u := d.bySubject[key{r.Registration, r.User.Subject}]; u != nil {
-		return u, nil
+		return u, "", nil
 	}
 	if r.Email != nil && r.EmailVerified {
 		if e := normEmail(*r.Email); e != "" {
 			if u := d.byEmail[key{r.Registration, e}]; u != nil {
-				return u, nil
+				return u, e, nil
 			}
 		}
 	}
-	return nil, ErrUnknown
+	return nil, "", ErrUnknown
 }
 
 // normEmail returns an email address folded to lower case, or "" if it is
@@ -143,23 +151,19 @@ func normEmail(s string) string {
 	return string(b)
 }
 
-// Linked reports whether user is still linked to subject at the identity
-// provider. A user linked there by email (the subject is not recorded)
-// counts as linked if any email link at that provider remains.
-func (d *Directory) Linked(idp, subject, user string) bool {
-	if u := d.bySubject[key{idp, subject}]; u != nil {
-		return u.Name == user
+// Linked reports whether user is still linked the way a token was issued:
+// by subject at the identity provider when linkEmail is "", else by that
+// email address there.
+func (d *Directory) Linked(idp, subject, linkEmail, user string) bool {
+	if linkEmail == "" {
+		u := d.bySubject[key{idp, subject}]
+		return u != nil && u.Name == user
 	}
-	u := d.byName[user]
-	if u == nil {
-		return false
+	if d.bySubject[key{idp, subject}] != nil {
+		return false // now linked by subject (possibly to someone else): re-issue
 	}
-	for _, l := range u.Links {
-		if l.IdentityProvider == idp && l.Email != "" {
-			return true
-		}
-	}
-	return false
+	u := d.byEmail[key{idp, normEmail(linkEmail)}]
+	return u != nil && u.Name == user
 }
 
 // User returns a user by name.

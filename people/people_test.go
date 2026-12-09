@@ -69,3 +69,29 @@ func TestNewRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestLinked(t *testing.T) {
+	d, err := New([]User{
+		{Name: "alice", Links: []Link{{IdentityProvider: "corp", Subject: "00u1"}, {IdentityProvider: "corp", Email: "alice@x.com"}}},
+		{Name: "ops", Links: []Link{{IdentityProvider: "corp", Email: "a@corp.com"}}},
+	}, map[string]IdentityProvider{"corp": {TrustEmail: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sub, email, user string
+		want             bool
+	}{
+		{"00u1", "", "alice", true},
+		{"00u-gone", "", "alice", false},        // a subject link that no longer exists
+		{"00u1", "", "ops", false},              // subject linked to someone else
+		{"S-a", "A@corp.com", "ops", true},      // the email link used
+		{"S-b", "b@corp.com", "ops", false},     // an email link that was removed
+		{"00u1", "alice@x.com", "alice", false}, // now linked by subject: the token must be re-issued
+		{"S-x", "alice@x.com", "ops", false},    // the email belongs to someone else
+	} {
+		if got := d.Linked("corp", tc.sub, tc.email, tc.user); got != tc.want {
+			t.Errorf("Linked(%q, %q, %q) = %v", tc.sub, tc.email, tc.user, got)
+		}
+	}
+}

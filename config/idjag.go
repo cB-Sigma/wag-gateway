@@ -24,12 +24,14 @@ type idjagParts struct {
 	defaultResource map[string]string
 	idpNames        map[string]bool
 	idpScopes       map[string][]string
+	idpIssuer       map[string]string
+	idpClients      map[string][]string // nil: any client
 	clientIDs       map[string]bool
 	keySources      []wag.Registration // for warming remote keys at startup
 }
 
 func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger *slog.Logger) (*idjagParts, error) {
-	id := &idjagParts{idpNames: map[string]bool{}, idpScopes: map[string][]string{}, clientIDs: map[string]bool{}, defaultResource: map[string]string{}}
+	id := &idjagParts{idpNames: map[string]bool{}, idpScopes: map[string][]string{}, idpIssuer: map[string]string{}, idpClients: map[string][]string{}, clientIDs: map[string]bool{}, defaultResource: map[string]string{}}
 	fail := func(format string, a ...any) (*idjagParts, error) {
 		return nil, fmt.Errorf("config: "+format, a...)
 	}
@@ -202,6 +204,8 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			pol.SubjectPrefix = &ic.SubPrefix
 		}
 		id.idpScopes[ic.Name] = ic.Scopes
+		id.idpIssuer[ic.Name] = ic.Issuer
+		id.idpClients[ic.Name] = ic.Clients
 		if ic.Scopes != nil {
 			for _, sc := range ic.Scopes {
 				if p, err := wag.ParseScope(sc); err != nil || len(p) != 1 {
@@ -281,15 +285,15 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 			}
 		}
 		b := backends[r.Backend]
-		if pp, ok := b.(interface{ PeopleParam() string }); ok && strings.TrimSpace(r.Params[pp.PeopleParam()]) == "" {
-			return fmt.Errorf("config: policy %q: a policy for people on backend %q must set params.%s, so people never get the agents' default", r.Name, r.Backend, pp.PeopleParam())
-		}
 		if !backend.SupportsPeople(b) {
 			hint := ""
 			if _, ok := b.(*jwtbackend.Backend); ok {
 				hint = " (a jwt backend with subject: original cannot tell users from agents)"
 			}
 			return fmt.Errorf("config: policy %q: backend %q does not issue tokens for people%s", r.Name, r.Backend, hint)
+		}
+		if pp, ok := b.(interface{ PeopleParam() string }); ok && strings.TrimSpace(r.Params[pp.PeopleParam()]) == "" {
+			return fmt.Errorf("config: policy %q: a policy for people on backend %q must set params.%s, so people never get the agents' default", r.Name, r.Backend, pp.PeopleParam())
 		}
 	}
 	return nil
@@ -308,4 +312,15 @@ func normIssuer(s string) string {
 		}
 	}
 	return s
+}
+
+// allows reports whether identity provider idp is still configured with
+// issuer and accepts client (for re-checks of issued tokens).
+func (id *idjagParts) allows(idp, issuer, client string) bool {
+	iss, ok := id.idpIssuer[idp]
+	if !ok || iss != issuer || !id.clientIDs[client] {
+		return false
+	}
+	cs := id.idpClients[idp]
+	return cs == nil || slices.Contains(cs, client)
 }

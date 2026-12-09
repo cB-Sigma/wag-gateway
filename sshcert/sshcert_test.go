@@ -240,7 +240,10 @@ func TestSignForPeople(t *testing.T) {
 		Policy:      func() *policy.Engine { return eng },
 		Signers:     map[string]Signer{"vault-ssh": fs},
 		People:      func() *people.Directory { return dir },
-		ClientKnown: func(id string) bool { return id == "desk-agent" || id == "other-client" },
+		ClientKnown: func(id string) bool { return id == "desk-agent" || id == "other-client" || id == "idp-revoked" },
+		IdentityProviderAllows: func(idp, iss, client string) bool {
+			return idp == "corp" && iss == "https://idp.example.com" && client != "idp-revoked"
+		},
 	}
 	subjects := map[string]string{"alice": "00u1", "bob": "00u2", "carol": "00u3", "dave": "00u4"}
 	mintAs := func(user, subject, client, policyName, resource string) string {
@@ -277,6 +280,7 @@ func TestSignForPeople(t *testing.T) {
 		"subject no longer linked":   {mintAs("alice", "00u-old", "desk-agent", "people-shell", res), good},
 		"client removed":             {mint("alice", "gone-client", "people-all", res), good},
 		"user in policy, not linked": {mint("dave", "desk-agent", "people-all", res), good},
+		"client revoked at the IdP":  {mint("alice", "idp-revoked", "people-all", res), good},
 	} {
 		if code, body := call(h, tc.tok, tc.body); code != 403 {
 			t.Errorf("%s: %d %v", name, code, body)

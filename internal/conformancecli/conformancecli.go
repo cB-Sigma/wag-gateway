@@ -116,8 +116,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	time.Sleep(*wait)
 
 	var idjag *conformance.IDJAGTarget
-	if n := countSet(*idjagSub, *idjagClient, *idjagSecret, *idjagRes); n != 0 && n != 4 {
+	if n := countSet(*idjagSub, *idjagClient, *idjagSecret, *idjagRes); n != 0 && n != 4 ||
+		n == 0 && idjagIssuerSet(fs) {
 		fmt.Fprintln(stderr, "the ID-JAG cases need all of -idjag-subject, -idjag-client-id, -idjag-client-secret-file and -idjag-resource")
+		return 2
+	}
+	if strings.TrimSuffix(*idjagIssuer, "/") == strings.TrimSuffix(*issuerURL, "/") {
+		fmt.Fprintln(stderr, "-idjag-issuer-url must differ from -issuer-url: an issuer is either kind, not both")
 		return 2
 	}
 	if *idjagSub != "" {
@@ -175,4 +180,10 @@ func countSet(vals ...string) int {
 		}
 	}
 	return n
+}
+
+func idjagIssuerSet(fs *flag.FlagSet) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == "idjag-issuer-url" })
+	return set
 }

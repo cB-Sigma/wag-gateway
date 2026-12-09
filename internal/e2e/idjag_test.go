@@ -349,20 +349,21 @@ func TestIDJAGConfigErrors(t *testing.T) {
 	base := "issuer: " + gwIssuer + "\ninsecure_dev: true\nsigning:\n  generate: true\nissuers:\n  - name: acme\n    issuer: " + wipIss +
 		"\n    keys:\n      jwks_file: ${WIP_JWKS}\npolicies:\n  - name: triage\n    issuer: acme\n    match:\n      workspace: [w]\n    resources: [" + mcp + "]\n"
 	for name, tc := range map[string]struct{ yml, want string }{
-		"unknown user in policy":                 {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice, carol]", 1), `user "carol" is not in users`},
-		"identity provider named like an issuer": {strings.Replace(idjagYAML(""), "name: corp", "name: acme", 1), "unique across issuers"},
-		"short secret":                           {strings.Replace(idjagYAML(""), "${CLIENT_SECRET}", filepath.Join(dir, "short"), 1), "at least 32"},
-		"agent matcher in a person policy":       {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice]\n      workspace: [w]", 1), "not agent matchers"},
-		"original-subject jwt backend":           {idjagYAML("") + "backends:\n  - name: default\n    type: jwt\n    config:\n      subject: original\n", "cannot tell users from agents"},
-		"email link without trust_email":         {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: false", 1), "does not set trust_email"},
-		"no clients":                             {"\nidentity_providers:\n  - name: corp\n    issuer: " + idpIss + "\n    keys:\n      jwks_file: ${IDP_JWKS}\n", "need clients"},
-		"same issuer as a WAG issuer":            {strings.Replace(idjagYAML(""), "issuer: "+idpIss, "issuer: "+wipIss, 1), "either a workload identity provider or"},
-		"client id reserved for agents":          {strings.Replace(idjagYAML(""), "client_id: "+secretID, "client_id: wag:acme", 1), "reserved"},
-		"client id is an issuer":                 {strings.Replace(idjagYAML(""), "client_id: "+keyClient, "client_id: "+idpIss, 1), "is the issuer of"},
-		"null clients on a provider":             {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    clients:", 1), "is empty"},
-		"policy scope outside provider":          {strings.Replace(idjagYAML(""), "allowed: [docs:read]\n      default: [docs:read]\n      mode: subset", "allowed: [docs:read, docs:admin]\n      default: [docs:read]\n      mode: subset", 1), "not in identity provider"},
-		"client assertion lifetime cap":          {idjagYAML("") + "id_jag:\n  max_client_assertion_lifetime: 24h\n", "at most"},
-		"person policy without users":            {strings.Replace(idjagYAML(""), "users: [alice, bob]", "all_users: false", 1), "list users"},
+		"unknown user in policy":                     {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice, carol]", 1), `user "carol" is not in users`},
+		"identity provider named like an issuer":     {strings.Replace(idjagYAML(""), "name: corp", "name: acme", 1), "unique across issuers"},
+		"short secret":                               {strings.Replace(idjagYAML(""), "${CLIENT_SECRET}", filepath.Join(dir, "short"), 1), "at least 32"},
+		"agent matcher in a person policy":           {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice]\n      workspace: [w]", 1), "not agent matchers"},
+		"original-subject jwt backend":               {idjagYAML("") + "backends:\n  - name: default\n    type: jwt\n    config:\n      subject: original\n", "cannot tell users from agents"},
+		"email link without trust_email":             {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: false", 1), "does not set trust_email"},
+		"no clients":                                 {"\nidentity_providers:\n  - name: corp\n    issuer: " + idpIss + "\n    keys:\n      jwks_file: ${IDP_JWKS}\n", "need clients"},
+		"same issuer as a WAG issuer":                {strings.Replace(idjagYAML(""), "issuer: "+idpIss, "issuer: "+wipIss, 1), "either a workload identity provider or"},
+		"client id reserved for agents":              {strings.Replace(idjagYAML(""), "client_id: "+secretID, "client_id: wag:acme", 1), "reserved"},
+		"client id is an issuer":                     {strings.Replace(idjagYAML(""), "client_id: "+keyClient, "client_id: "+idpIss, 1), "is the issuer of"},
+		"null clients on a provider":                 {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    clients:", 1), "is empty"},
+		"policy scope outside provider":              {strings.Replace(idjagYAML(""), "allowed: [docs:read]\n      default: [docs:read]\n      mode: subset", "allowed: [docs:read, docs:admin]\n      default: [docs:read]\n      mode: subset", 1), "not in identity provider"},
+		"client assertion lifetime cap":              {idjagYAML("") + "id_jag:\n  max_client_assertion_lifetime: 24h\n", "at most"},
+		"vault policy for people without vault_role": {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: vault\n", 1) + "backends:\n  - name: default\n    type: jwt\n  - name: vault\n    type: vault\n    config:\n      address: https://vault.example.com:8200\n      mode: token\n      auth:\n        method: jwt\n        mount: jwt\n        role: wag-agents\n        audience: vault\n", "must set params.vault_role"},
+		"person policy without users":                {strings.Replace(idjagYAML(""), "users: [alice, bob]", "all_users: false", 1), "list users"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := config.Parse([]byte(base + tc.yml))

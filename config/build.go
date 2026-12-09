@@ -218,6 +218,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	var engine *policy.Engine
 	var directory *people.Directory
 	var clientSet *server.Clients
+	var idjagInfo *idjagParts
 	deps := &Deps{
 		Issuer: f.Issuer, Keys: ks, Logger: logger, InsecureDev: f.InsecureDev,
 		AddHandler: func(p string, h http.Handler) { extra[p] = h },
@@ -249,7 +250,10 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
 			People:      func() *people.Directory { return directory },
 			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Has(id) },
-			Log:         func(msg string, args ...any) { logger.Info(msg, args...) },
+			IdentityProviderAllows: func(idp, iss, client string) bool {
+				return idjagInfo != nil && idjagInfo.allows(idp, iss, client)
+			},
+			Log: func(msg string, args ...any) { logger.Info(msg, args...) },
 		}
 	}
 
@@ -271,7 +275,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, err
 	}
-	directory, clientSet = id.people, id.clients
+	directory, clientSet, idjagInfo = id.people, id.clients, id
 	engine, err = policy.NewEngine(rules, policy.Known{Registrations: regNames, IdentityProviders: id.idpNames, Backends: backendNames}, f.MaxTokenTTL)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)

@@ -130,8 +130,14 @@ func idjagCases() []Case {
 			run: idjagCase(nil, nil, nil, []string{"invalid_request"}, "actor_token", "x", "actor_token_type", "urn:ietf:params:oauth:token-type:jwt")},
 		{ID: "idjag-bad-signature", Description: "ID-JAG: a grant whose payload was changed after signing is refused",
 			run: func(ctx context.Context, e *env) (bool, string) {
-				a, _ := e.idjag(nil, nil)
-				b, _ := e.idjag(nil, map[string]any{"sub": "someone-else"})
+				a, err := e.idjag(nil, nil)
+				if err != nil {
+					return false, "signing: " + err.Error()
+				}
+				b, err := e.idjag(nil, map[string]any{"sub": "someone-else"})
+				if err != nil {
+					return false, "signing: " + err.Error()
+				}
 				pa, pb := strings.Split(a, "."), strings.Split(b, ".")
 				it := e.t.IDJAG
 				r, err := e.postClient(ctx, it.ClientID, it.ClientSecret, pa[0]+"."+pb[1]+"."+pa[2])
