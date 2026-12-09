@@ -72,14 +72,18 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 			return nil
 		}
 		// The caller is not authenticated yet: say nothing about the grant
-		// (which identity providers are trusted, why it failed). The reason
-		// stays in the log. Only "retry later" passes through.
+		// (which identity providers are trusted, why it failed, whether an
+		// identity provider's keys are unreachable). The reason is logged
+		// here, with the claimed client.
 		e := wag.AsError(wag.FromIDJAG(err))
-		if e.Code == wag.CodeTemporarilyUnavailable {
-			return e
+		level := slog.LevelInfo
+		if e.Code == wag.CodeServerError || e.Code == wag.CodeTemporarilyUnavailable {
+			level = slog.LevelError
 		}
+		log.Log(ctx, level, "ID-JAG refused before the client's document was fetched", "claimed_client", clientID,
+			"grant_error", e.Code, "grant_reason", string(e.Reason), "grant_description", e.Description, "cause", errString(e.Err))
 		return &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
-			Description: "client authentication failed", Err: fmt.Errorf("grant refused before the client document was fetched: %s: %w", e.Reason, e)}
+			Description: "client authentication failed", Err: fmt.Errorf("grant refused before the client document was fetched (%s)", e.Reason)}
 	}
 	auth, werr := s.cfg.Clients.AuthenticateWith(r.Context(), r, form, precheck)
 	if werr != nil {

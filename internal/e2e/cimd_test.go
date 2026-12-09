@@ -182,16 +182,16 @@ cimd:
 		t.Fatalf("forged ID-JAGs caused %d fetches", fetches.Load()-before)
 	}
 	// Before client authentication nothing is said about the grant: an
-	// unknown issuer and a bad signature look the same as for a client that
+	// unknown issuer and a key the identity provider doesn't have look the same as for a client that
 	// isn't a document client at all.
 	unknown, _ := mockissuer.New("https://unknown-idp.example.org", nil)
 	refusal := func(idp *mockissuer.Issuer, id string) string {
 		c, _ := mockissuer.New(id, nil)
 		a, _ := c.MintClientAssertion(id, gwIssuer, nil)
 		g, _ := idp.MintIDJAG("00u-alice", gwIssuer, id, nil)
-		status, body, _ := e.postAs("", "", form(g, "client_id", id, "client_assertion_type",
+		status, body, h := e.postAs("", "", form(g, "client_id", id, "client_assertion_type",
 			"urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", a))
-		return fmt.Sprint(status, body)
+		return fmt.Sprint(status, body, h.Get("Retry-After"), h.Get("WWW-Authenticate"))
 	}
 	if a, b, c := refusal(unknown, srv.URL+"/x.json"), refusal(fakeIDP, srv.URL+"/y.json"), refusal(fakeIDP, "https://elsewhere.example.net/z.json"); a != b || b != c {
 		t.Fatalf("precheck refusals differ:\n%s\n%s\n%s", a, b, c)
