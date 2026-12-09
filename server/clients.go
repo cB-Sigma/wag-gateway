@@ -263,7 +263,9 @@ func (c *Clients) AuthenticateWith(ctx context.Context, r *http.Request, form ur
 		if subtle.ConstantTimeCompare(got[:], want[:]) != 1 || cl == nil || cl.Method != AuthClientSecretBasic {
 			return fail("client authentication failed", nil)
 		}
-		id = uid
+		// The configured spelling, not the header's: the id that is
+		// logged and bound to tokens comes from the gateway's own config.
+		id = cl.ID
 	case jwt:
 		if form.Get("client_assertion_type") != wag.ClientAssertionType || form.Get("client_assertion") == "" {
 			return fail("client_assertion_type must be "+wag.ClientAssertionType+" with a client_assertion", nil)
@@ -291,7 +293,7 @@ func (c *Clients) AuthenticateWith(ctx context.Context, r *http.Request, form ur
 			}
 			return fail("client authentication failed", err)
 		}
-		id = uid
+		id = cl.ID
 	default:
 		return res, nil
 	}

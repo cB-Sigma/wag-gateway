@@ -5,9 +5,9 @@ Manager, your own app registrations). Entra can't accept a WAG itself: the gatew
 then gets an app-only token with its **own federated credential**, so there is no client secret anywhere. Reference:
 [Entra ID backend](../backends/entra.md).
 
-This is for agents only. The `entra` backend can't serve policies for people (ID-JAG): Entra's on-behalf-of flow needs
-an Entra-issued user token, and an ID-JAG from another identity provider isn't one. See
-[Entra on-behalf-of](entra-obo.md).
+These modes are for agents only. For people signed in with Entra, the same backend type has `mode: on_behalf_of`,
+which exchanges the person's own Entra access token; an ID-JAG can't be used for that. See
+[People signed in with Entra](entra-obo.md).
 
 !!! note "What has been tested"
     Entra must fetch the gateway's discovery document from a public `https` issuer, so there is no runnable example:

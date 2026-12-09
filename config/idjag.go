@@ -18,6 +18,7 @@ import (
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
 	"github.com/cB-Sigma/wag-gateway/backend/upstream"
+	"github.com/cB-Sigma/wag-gateway/entrapeople"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/replay"
@@ -41,6 +42,9 @@ type idjagParts struct {
 	cimd            *cimd.Settings // nil unless metadata-document clients are enabled
 	cimdX           *server.CIMD
 	keySources      []wag.Registration // for warming remote keys at startup
+	entra           *entrapeople.Verifier
+	entraIssuer     map[string]string // entra_people name -> issuer
+	entraAppID      map[string]string // entra_people name -> app_id
 }
 
 func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger *slog.Logger) (*idjagParts, error) {
@@ -48,10 +52,12 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	fail := func(format string, a ...any) (*idjagParts, error) {
 		return nil, fmt.Errorf("config: "+format, a...)
 	}
-	if len(f.IdentityProviders) == 0 {
+	if len(f.IdentityProviders) == 0 && len(f.EntraPeople) == 0 {
 		switch {
+		case f.EntraClientRateLimit != (RateLimit{}):
+			return fail("entra_client_rate_limit is for entra_people")
 		case len(f.Clients) > 0 || len(f.Users) > 0 || f.CIMD.Enabled:
-			return fail("clients, users and cimd are for ID-JAGs; configure identity_providers too")
+			return fail("clients, users and cimd are for ID-JAGs (or entra_people); configure identity_providers or entra_people too")
 		}
 		for _, p := range f.Policies {
 			if p.IdentityProvider != "" {
@@ -60,8 +66,15 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		return id, nil
 	}
+	if len(f.IdentityProviders) == 0 && f.CIMD.Enabled {
+		return fail("cimd is for ID-JAG clients; entra_people need registered clients")
+	}
 	if len(f.Clients) == 0 && !f.CIMD.Enabled {
-		return fail("identity_providers need clients (or cimd): an ID-JAG is presented by an authenticated client")
+		return fail("identity_providers and entra_people need clients (or cimd, for ID-JAGs): a grant is presented by an authenticated client")
+	}
+	entraNames := map[string]bool{}
+	for _, ec := range f.EntraPeople {
+		entraNames[ec.Name] = true
 	}
 
 	// Issuer URLs of both kinds: one issuer is either a workload identity
@@ -81,6 +94,13 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			return fail("identity provider %q has the same issuer as %s; an issuer is either a workload identity provider or an enterprise identity provider", ic.Name, prev)
 		}
 		issuerURLs[normIssuer(ic.Issuer)] = "identity provider " + ic.Name
+	}
+	for _, ec := range f.EntraPeople {
+		iss := normIssuer(entrapeople.IssuerFor(entraAuthority(ec), strings.ToLower(ec.TenantID)))
+		if prev, dup := issuerURLs[iss]; dup {
+			return fail("entra_people %q: the tenant's issuer is also that of %s", ec.Name, prev)
+		}
+		issuerURLs[iss] = "entra_people " + ec.Name
 	}
 
 	// Clients. Assertions name the issuer identifier alone (rfc7523bis).
@@ -178,7 +198,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	// Resources governed for people: those of the policies for people.
 	var resources []string
 	for _, p := range f.Policies {
-		if p.IdentityProvider == "" {
+		if p.IdentityProvider == "" || entraNames[p.IdentityProvider] {
 			continue
 		}
 		for _, r := range p.Resources {
@@ -187,7 +207,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			}
 		}
 	}
-	if len(resources) == 0 {
+	if len(resources) == 0 && len(f.IdentityProviders) > 0 {
 		return fail("identity_providers are configured but no policy for people (identity_provider) lists resources")
 	}
 
@@ -329,15 +349,20 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	if maxLife == 0 {
 		maxLife = wag.DefaultIDJAGMaxLifetime
 	}
-	id.verifier, err = idjag.New(idjag.Options{
-		Issuer: f.Issuer, Resources: resources, RequireResource: f.IDJAG.RequireResource,
-		MaxLifetime: maxLife, ClockSkew: skew, Replay: cache,
-		// Development only: identity providers at http://localhost,
-		// 127.0.0.1 or [::1] (mock IdPs). Any other http issuer is refused.
-		AllowLoopbackHTTP: f.InsecureDev,
-	}, regs)
-	if err != nil {
-		return fail("identity_providers: %v", err)
+	if len(f.IdentityProviders) > 0 {
+		id.verifier, err = idjag.New(idjag.Options{
+			Issuer: f.Issuer, Resources: resources, RequireResource: f.IDJAG.RequireResource,
+			MaxLifetime: maxLife, ClockSkew: skew, Replay: cache,
+			// Development only: identity providers at http://localhost,
+			// 127.0.0.1 or [::1] (mock IdPs). Any other http issuer is refused.
+			AllowLoopbackHTTP: f.InsecureDev,
+		}, regs)
+		if err != nil {
+			return fail("identity_providers: %v", err)
+		}
+	}
+	if err := id.buildEntra(f, wagRegs, dirIDPs, skew); err != nil {
+		return nil, err
 	}
 
 	// Users.
@@ -354,7 +379,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		return fail("users: %v", err)
 	}
 	if len(users) == 0 {
-		logger.Warn("identity_providers are configured but no users are linked: every ID-JAG will be refused")
+		logger.Warn("identity_providers or entra_people are configured but no users are linked: every request for a person will be refused")
 	}
 	return id, nil
 }
@@ -363,6 +388,22 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 // backends.
 func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.Backend) error {
 	for _, r := range e.Rules() {
+		if po, ok := backends[r.Backend].(backend.PeopleOnly); ok && po.PeopleOnly() && !r.IsPerson() {
+			return fmt.Errorf("config: policy %q: backend %q issues tokens for people only", r.Name, r.Backend)
+		}
+		if r.IsPerson() && backend.UsesSubjectToken(backends[r.Backend]) {
+			// The on-behalf-of backend exchanges the person's own Entra
+			// token: only for that tenant's entra_people entry, and only for
+			// the application whose tokens they are.
+			iss, app := backends[r.Backend].(backend.SubjectTokenUser).OBOTarget()
+			name := r.IdentityProvider
+			if id.entraIssuer[name] == "" {
+				return fmt.Errorf("config: policy %q: backend %q acts on behalf of people signed in with Entra; its identity_provider must be an entra_people entry", r.Name, r.Backend)
+			}
+			if id.entraIssuer[name] != iss || id.entraAppID[name] != app {
+				return fmt.Errorf("config: policy %q: backend %q's authority, tenant_id and client_id must be those of entra_people %q (its tenant and app_id)", r.Name, r.Backend, name)
+			}
+		}
 		if !r.IsPerson() {
 			// Params only for people (e.g. a person's service account)
 			// must not end up on a policy for agents.

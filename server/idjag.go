@@ -34,21 +34,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 			Description: "this authorization server does not accept identity assertion grants (ID-JAG)"}, false)
 		return
 	}
-	// One description for every "this person may not" refusal, so a client
-	// cannot learn whether a person is linked or which policies exist; the
-	// reason stays in the log.
-	denied := func(e *wag.Error) *wag.Error {
-		if e.Code == wag.CodeAccessDenied || e.Code == wag.CodeInvalidTarget && e.Actor == wag.ActorAdministrator {
-			if e.Err != nil {
-				e.Err = fmt.Errorf("%s: %w", e.Description, e.Err)
-			} else {
-				e.Err = errors.New(e.Description)
-			}
-			e.Code, e.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
-			e.Description = "this person may not obtain this token with this client"
-		}
-		return e
-	}
+	denied := deniedPerson
 	baseReq := func(clientID *string) idjag.Request {
 		rq := idjag.Request{
 			ClientID:   clientID,
@@ -168,7 +154,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		return
 	}
 	b := s.cfg.Backends[dec.Rule.Backend]
-	if !backend.SupportsPeople(b) { // configuration prevents this
+	if !backend.SupportsPeople(b) || backend.UsesSubjectToken(b) { // configuration prevents this
 		refuse(&wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
 			Err: fmt.Errorf("backend %s does not issue tokens for people", dec.Rule.Backend)}, false)
 		return
@@ -202,6 +188,22 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	writeJSON(w, http.StatusOK, resp, "no-store")
 }
 
+// deniedPerson gives every "this person may not" refusal one description,
+// so a client cannot learn whether a person is linked or which policies
+// exist; the reason stays in the log.
+func deniedPerson(e *wag.Error) *wag.Error {
+	if e.Code == wag.CodeAccessDenied || e.Code == wag.CodeInvalidTarget && e.Actor == wag.ActorAdministrator {
+		if e.Err != nil {
+			e.Err = fmt.Errorf("%s: %w", e.Description, e.Err)
+		} else {
+			e.Err = errors.New(e.Description)
+		}
+		e.Code, e.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
+		e.Description = "this person may not obtain this token with this client"
+	}
+	return e
+}
+
 func personOf(res *idjag.Result, u *people.User, emailLink string) *backend.Person {
 	return &backend.Person{
 		User: u.Name, IdentityProvider: res.Registration, Issuer: res.User.Issuer, Tenant: res.User.Tenant,
@@ -221,7 +223,7 @@ func (s *Server) grantProfiles() []string {
 
 // authMetadata adds the client authentication members for ID-JAG clients.
 func (s *Server) authMetadata(m map[string]any) map[string]any {
-	if s.cfg.IDJAG == nil || s.cfg.Clients == nil {
+	if s.cfg.Clients == nil {
 		return m
 	}
 	methods := s.cfg.Clients.Methods()

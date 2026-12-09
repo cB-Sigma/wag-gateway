@@ -16,7 +16,7 @@ Every complete configuration in these guides is checked by the test suite with t
 | Defakto, or your own agent platform | [Self-hosted or Defakto issuer](self-hosted-issuer.md) |
 | An agent or app acting for a signed-in person (Okta, Entra ID, Keycloak as identity provider) | [ID-JAG with Okta, Entra or Keycloak](idjag-okta.md) |
 | ...whose clients publish a metadata document instead of registering | [CIMD clients](cimd.md) |
-| People signed in with Entra, through Entra's on-behalf-of flow | [Entra on-behalf-of](entra-obo.md) (coming in v0.3.0) |
+| People signed in with Entra, through Entra's on-behalf-of flow | [People signed in with Entra (on-behalf-of)](entra-obo.md) |
 
 Not sure which grant fits? See [Which grant do I need?](../choosing-a-grant.md).
 

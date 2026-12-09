@@ -84,6 +84,24 @@ failure: each refuses the request. Infrastructure failures return `temporarily_u
   `act` names the client. `protectedresource` refuses these tokens unless `AcceptPeople` is set. Only backends that
   support people can serve policies for people.
 
+## People signed in with Entra
+
+- **The client authenticates first**, as for ID-JAG; an Entra token alone is never accepted, and ID tokens are refused
+  by type and by shape.
+- **Only delegated v2.0 access tokens of a configured tenant for the gateway's own application** are accepted:
+  signature by the tenant's keys (RS256, by `kid`), exact `iss`, `tid`, `aud` = the gateway's app id, `ver` 2.0, a
+  non-empty `scp`; app-only tokens are refused.
+- **The calling Entra application (`azp`) is bound to one client**, with a minimum `azpacr` (default: no tokens
+  obtained by public clients); a client can't present another application's tokens. Members only unless
+  `allow_guests`. People are linked by `(tid, oid)`, by email only for members with `trust_email` and a
+  verified-domain email. Tokens living more than 24 hours are refused.
+- **Rate limits** apply per client before the token is verified, then per person and client, then per tenant.
+- **On-behalf-of tokens are fixed per policy** (`params.entra_scope`, never `offline_access`), cached per person,
+  client, calling application, target and presented token (so a new sign-in is always evaluated by Entra), and never
+  outlive the presenting token in the cache. They are bearer tokens returned
+  to the client, which Microsoft discourages; see the [guide](guides/entra-obo.md).
+- **Tokens are never logged**; the log carries a hash of `uti` and Entra's request ids.
+
 ## Not covered
 
 - **Bearer only.** A stolen grant is worth its remaining seconds (and one use). Proof of possession is an open issue

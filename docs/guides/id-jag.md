@@ -25,6 +25,11 @@ is handled:
     Identity provider issuers and key URLs must be `https://` URLs; with `insecure_dev`, `http://` is also
     accepted on `localhost`, `127.0.0.1` or `[::1]` (and nowhere else), for mock identity providers.
 
+!!! tip "People signed in with Microsoft Entra ID"
+    A client that already holds a person's Entra access token doesn't need an ID-JAG: it can exchange that token at
+    the same endpoint. The same `clients`, `users`, policies for people and external policy apply. See
+    [People signed in with Entra (on-behalf-of)](entra-obo.md).
+
 ## The request
 
 ```
@@ -246,7 +251,7 @@ if c.Person != nil { /* c.Subject is the user, c.Act.Subject the client */ }
 | Keycloak / Ory Hydra (`grant: jwt_bearer`) | yes: an assertion for `person@<identity provider>:<user>`, scope capped by `params.upstream_scope` | [Keycloak / Hydra](../backends/upstream.md#for-people-id-jag), [guide](keycloak-hydra.md) |
 | Keycloak / Ory Hydra (`grant: client_credentials`) | no: it would give every person one shared identity | |
 | `jwt` with `subject: original` | no: it can't tell users from agents | |
-| Microsoft Entra ID | no, agents only. Entra's on-behalf-of flow needs an Entra-issued user token, and an ID-JAG from another identity provider isn't one. | [Entra on-behalf-of](entra-obo.md) (coming in v0.3.0) |
+| Microsoft Entra ID (`mode: on_behalf_of`) | not for ID-JAGs: Entra's on-behalf-of flow needs the person's own Entra access token, and an ID-JAG isn't one. People signed in with Entra use a token exchange instead | [People signed in with Entra](entra-obo.md) |
 
 The configuration check refuses a policy for people that uses a backend without support, and one that doesn't set
 the backend's people parameter, so people never fall back to the agents' default role, policies, service account or

@@ -98,7 +98,7 @@ nav:
           - "People (ID-JAG)": guides/id-jag.md
           - "ID-JAG with Okta, Entra or Keycloak": guides/idjag-okta.md
           - CIMD clients: guides/cimd.md
-          - "Entra on-behalf-of (v0.3.0)": guides/entra-obo.md
+          - "People signed in with Entra (on-behalf-of)": guides/entra-obo.md
       - Credentials:
           - Vault / OpenBao tokens: guides/vault.md
           - SSH certificates: guides/ssh.md

@@ -8,8 +8,10 @@ package backend
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cB-Sigma/wag-gateway/wag"
@@ -57,6 +59,64 @@ type Request struct {
 	TTL time.Duration
 	// Params are backend-specific values from the policy (e.g. a Vault role).
 	Params map[string]string
+	// SubjectToken is the person's own Entra access token, set only for a
+	// token exchange by a person signed in with Entra, and only for a backend
+	// that implements SubjectTokenUser (the Entra on-behalf-of backend). It is
+	// a bearer credential: never log, store or forward it anywhere but Entra.
+	SubjectToken string
+	// SubjectTokenExpiry is the subject token's exp.
+	SubjectTokenExpiry time.Time
+	// SubjectTokenAzp is the Entra application that obtained the subject
+	// token (its azp).
+	SubjectTokenAzp string
+}
+
+// SubjectTokenUser is implemented by backends that need the person's own
+// Entra access token (on-behalf-of). OBOTarget names the Entra issuer
+// (<authority>/<tenant>/v2.0) and the application whose tokens it can
+// exchange; only policies for that Entra tenant entry may use the backend.
+type SubjectTokenUser interface {
+	UsesSubjectToken() bool
+	OBOTarget() (issuer, appID string)
+}
+
+// UsesSubjectToken reports whether b needs Request.SubjectToken.
+func UsesSubjectToken(b Backend) bool {
+	u, ok := b.(SubjectTokenUser)
+	return ok && u.UsesSubjectToken()
+}
+
+// PeopleOnly is implemented by backends that issue tokens only for people;
+// no policy for agents may use them.
+type PeopleOnly interface {
+	PeopleOnly() bool
+}
+
+// ClaimsChallenge is a downstream refusal that the person can resolve by
+// signing in again with additional claims (Entra Conditional Access: MFA,
+// sign-in frequency, authentication context). The server relays it to the
+// client as HTTP 401 with WWW-Authenticate: Bearer error="insufficient_claims".
+type ClaimsChallenge struct {
+	// Claims is the claims request, compact JSON.
+	Claims string
+	// AuthorizationURI is where the client signs the person in again.
+	AuthorizationURI string
+	// Err is the downstream error, for the log.
+	Err error
+}
+
+func (c *ClaimsChallenge) Error() string { return fmt.Sprintf("backend: claims challenge: %v", c.Err) }
+func (c *ClaimsChallenge) Unwrap() error { return c.Err }
+
+// Header returns the WWW-Authenticate value: the claims request base64
+// encoded (standard alphabet, padded) as Microsoft's claims challenge format
+// specifies, so it needs no quoting.
+func (c *ClaimsChallenge) Header() string {
+	h := `Bearer error="insufficient_claims", claims="` + base64.StdEncoding.EncodeToString([]byte(c.Claims)) + `"`
+	if c.AuthorizationURI != "" && !strings.ContainsAny(c.AuthorizationURI, "\\\"\r\n") {
+		h += `, authorization_uri="` + c.AuthorizationURI + `"`
+	}
+	return h
 }
 
 // Token is what a backend issues.
@@ -78,6 +138,9 @@ type Token struct {
 	// and the gateway cannot shorten. The server then accepts an ExpiresIn
 	// beyond the policy TTL and logs it.
 	LifetimeSetDownstream bool
+	// DownstreamRequestID correlates the issuance with the downstream
+	// system's logs (Entra's correlation id), for the audit log only.
+	DownstreamRequestID string
 	// Extra holds additional members for the token response (for example
 	// aws_credentials). Keys must not collide with the standard members
 	// (access_token, token_type, expires_in, scope, issued_token_type); the

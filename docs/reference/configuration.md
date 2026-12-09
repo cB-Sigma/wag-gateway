@@ -46,6 +46,8 @@ error. Changes take effect on restart; there is no reload.
 | `log_level` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON lines on stderr. |
 | `tls.cert_file` | off | PEM certificate (chain) to serve HTTPS directly. Usually TLS terminates at a proxy instead. |
 | `tls.key_file` | off | PEM private key for `tls.cert_file`. |
+| `entra_client_rate_limit.per_second` | `50` | Token exchanges (people signed in with Entra) per second per authenticated client, checked before the Entra token is verified. Only with `entra_people`. Can't be disabled. |
+| `entra_client_rate_limit.burst` | `100` | Burst for `entra_client_rate_limit`; defaults on its own when only `per_second` is set. |
 | `external_policy` | none | Name of the external policy every policy asks, unless it sets its own `external_policy`. Must be in `external_policies` (or `none`). |
 
 ## `signing`
@@ -172,7 +174,7 @@ parameter, the grant's scopes that the policy allows are granted; with neither, 
 | `ssh_resource` | with `ssh_backend` | The policy resource dedicated to SSH; only tokens for it may sign. Must be one of `resources`. |
 | `ssh_principals` | with `ssh_backend` | Comma-separated principals. Required for agents; refused for people (they use `users[].ssh_principals`). |
 | `ssh_ttl` | with `ssh_backend` | Certificate lifetime (at least `1s`), also capped by the backend's `ssh.max_ttl` and the access token's expiry. |
-| `entra_scope` | `entra` | Entra scope; default `<resource>/.default`. |
+| `entra_scope` | `entra` | App and agent_id modes: Entra scope; default `<resource>/.default`. `on_behalf_of` mode: required; the downstream API's delegated scopes, separated by single spaces, sent to Entra whatever resource the policy matched (one `entra_scope` serves every resource the policy lists). `offline_access`, `openid`, `profile`, `email` and scopes of the gateway's own application (`<client_id>/...`, `api://<client_id>/...`, `config.app_id_uris`) are refused. |
 | `upstream_scope` | `upstream`, `keycloak`, `hydra` | Space-separated ceiling on the scope sent upstream. Required on policies for people. |
 | `aws_role_arn` | `aws` | Role for this policy (overrides `role_arn`). Required on policies for people. |
 | `aws_session_policy` | `aws` | Inline session policy (JSON object, at most 2048 bytes). Not with `output: web_identity_token`. |
@@ -182,7 +184,7 @@ parameter, the grant's scopes that the policy allows are granted; with neither, 
 | `gcp_person_service_account` | `gcp` (impersonating) | Service account for this policy's people. Required on policies for people; refused on policies for agents. |
 | `gcp_person_federated_token` | `gcp` (`return_federated_token`) | Must be `"true"` on a policy for people; refused on policies for agents. |
 
-Unknown params are refused on `aws`, `gcp` and upstream backends.
+Unknown params are refused on `aws`, `gcp`, upstream backends and `entra` in `on_behalf_of` mode.
 
 ## `identity_providers`
 
@@ -279,6 +281,34 @@ Clients named by the URL of a Client ID Metadata Document, instead of being regi
 | `cimd.rate_limit.per_second` | `5` | Document and key set fetches per second per host (ten times that in total). |
 | `cimd.rate_limit.burst` | `20` | Burst for `cimd.rate_limit`. |
 
+## `entra_people`
+
+Microsoft Entra tenants whose signed-in people a client may act for by exchanging the person's Entra access token
+(RFC 8693 token exchange). Each entry is an identity provider for `users` links and policies for people. See
+[People signed in with Entra](../guides/entra-obo.md).
+
+| Field | Default | Meaning and rules |
+| --- | --- | --- |
+| `entra_people[].name` | required | Identity provider name for links and policies. Unique across `issuers`, `identity_providers` and `entra_people`; letters, digits, `.`, `_`, `-`. |
+| `entra_people[].tenant_id` | required | The tenant's GUID (not `common`, `organizations` or `consumers`). Tokens must carry it as `tid` and in `iss`. |
+| `entra_people[].authority` | `https://login.microsoftonline.com` | `https` URL without a path (`http` only on loopback with `insecure_dev`). The issuer is `<authority>/<tenant_id>/v2.0`; it may not be an `issuers` or `identity_providers` issuer. |
+| `entra_people[].app_id` | required | The gateway's Entra application (client) id, a GUID: the `aud` of accepted tokens. |
+| `entra_people[].keys.discovery` | `true` when no key source is set | The tenant's v2.0 OpenID Connect metadata. |
+| `entra_people[].keys.jwks_uri` | | As for `issuers`. |
+| `entra_people[].keys.jwks_file` | | As for `issuers`. |
+| `entra_people[].keys.jwks` | | As for `issuers`. |
+| `entra_people[].keys.refresh_interval` | `15m` | As for `issuers`. |
+| `entra_people[].keys.min_refetch_interval` | `30s` | As for `issuers`. |
+| `entra_people[].keys.max_stale` | `1h` | As for `issuers`. |
+| `entra_people[].clients[].azp` | required | A calling Entra application's client id (GUID), once per entry, never `app_id`. |
+| `entra_people[].clients[].client_id` | required | The registered client (not a CIMD client) that alone may present that application's tokens. |
+| `entra_people[].clients[].min_azpacr` | `1` | Weakest `azpacr` accepted: `0` public client, `1` secret, `2` certificate. `0` must be set explicitly. |
+| `entra_people[].scopes` | any | The token's `scp` must contain one of these (the gateway app's delegated scope, e.g. `access_as_user`). |
+| `entra_people[].trust_email` | `false` | Also link users by `email`, only for members' tokens with `xms_edov: true`. |
+| `entra_people[].allow_guests` | `false` | Accept guests (`acct` `1`, or no `acct`). Off: only members (`acct` `0`); guests are never linked by email. |
+| `entra_people[].rate_limit.per_second` | `1` | Token exchanges per second per person and client. |
+| `entra_people[].rate_limit.burst` | `10` | Burst for the per-person limit. |
+
 ## `external_policies`
 
 Policy decision points asked after a gateway policy allows a request. They can only refuse. See
@@ -334,14 +364,15 @@ Vault or OpenBao tokens, or SSH certificates ([Vault / OpenBao](../backends/vaul
 
 ### `entra`
 
-Microsoft Entra ID tokens for agents ([Entra ID](../backends/entra.md)).
+Microsoft Entra ID tokens for agents, or on behalf of people signed in with Entra ([Entra ID](../backends/entra.md),
+[People signed in with Entra](../guides/entra-obo.md)).
 
 | Field | Default | Meaning and rules |
 | --- | --- | --- |
 | `config.tenant_id` | required | Entra tenant id. |
 | `config.authority` | `https://login.microsoftonline.com` | `https` URL. |
-| `config.client_id` | required | The app registration (app mode) or agent identity blueprint (agent_id mode). |
-| `config.mode` | `app` | `app` (one shared identity) or `agent_id` (per-agent Entra Agent ID; experimental). |
+| `config.client_id` | required | The app registration (app mode), agent identity blueprint (agent_id mode), or the gateway's own application (`on_behalf_of`; the `entra_people` entry's `app_id`). |
+| `config.mode` | `app` | `app` (one shared identity), `agent_id` (per-agent Entra Agent ID; experimental) or `on_behalf_of` (people signed in with Entra only; its policies must name the `entra_people` entry with the same tenant, authority and app). |
 | `config.credential.source` | required | `self` (a JWT the gateway signs), `managed_identity` or `file`. |
 | `config.credential.subject` | `urn:wag-gateway:backend:<name>` | `self`: subject of the gateway's assertion (the federated credential's subject). |
 | `config.credential.managed_identity_client_id` | none | `managed_identity`: a user-assigned identity. |
@@ -351,6 +382,8 @@ Microsoft Entra ID tokens for agents ([Entra ID](../backends/entra.md)).
 | `config.agents[].agent_id` | | The agent's `agent_id` (set this or `sub`). |
 | `config.agents[].sub` | | The agent's `sub` (set this or `agent_id`). |
 | `config.agents[].agent_identity_id` | required | The Entra agent identity's id. |
+| `config.obo_cache_size` | `10000` | `on_behalf_of`: entries of the in-memory cache of on-behalf-of tokens (per presented token, person, client, app, policy, resource and scope); `-1` disables it. |
+| `config.app_id_uris` | none | `on_behalf_of`: the gateway application's custom identifier URIs (no trailing slash), refused in `params.entra_scope`. |
 
 ### `upstream`, `keycloak`, `hydra`
 

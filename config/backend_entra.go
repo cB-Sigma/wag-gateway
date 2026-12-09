@@ -13,6 +13,6 @@ func init() {
 		if err := DecodeNode(node, &c); err != nil {
 			return nil, err
 		}
-		return entra.New(name, c, d.Issuer, d.Keys)
+		return entra.NewWithOptions(name, c, entra.Options{Issuer: d.Issuer, Keys: d.Keys, AllowLoopbackHTTP: d.InsecureDev})
 	})
 }

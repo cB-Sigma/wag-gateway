@@ -58,6 +58,15 @@ type File struct {
 	Users             []User             `yaml:"users"`
 	IDJAG             IDJAGSettings      `yaml:"id_jag"`
 	CIMD              CIMDSettings       `yaml:"cimd"`
+	// EntraPeople are Microsoft Entra tenants whose signed-in people may be
+	// acted for by a client presenting their Entra access token in an RFC
+	// 8693 token exchange. Each entry is an identity provider for users'
+	// links and policies for people, apart from identity_providers.
+	EntraPeople []EntraPeople `yaml:"entra_people"`
+	// EntraClientRateLimit limits token exchanges per authenticated client,
+	// before the subject token is verified. Default 50/s and burst 100, each
+	// independently; it can't be disabled.
+	EntraClientRateLimit RateLimit `yaml:"entra_client_rate_limit"`
 
 	// ExternalPolicies are policy decision points (OpenID AuthZEN or Open
 	// Policy Agent) that can further restrict what policies allow.
@@ -147,6 +156,78 @@ func (p *IdentityProvider) UnmarshalYAML(n *yaml.Node) error {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	return dec.Decode((*plain)(p))
+}
+
+// EntraPeople is one Entra tenant whose people the gateway accepts, and the
+// gateway's own application there.
+type EntraPeople struct {
+	Name string `yaml:"name"`
+	// TenantID is the tenant's GUID.
+	TenantID string `yaml:"tenant_id"`
+	// Authority default https://login.microsoftonline.com.
+	Authority string `yaml:"authority"`
+	// AppID is the gateway's Entra application (client) id: the aud of the
+	// accepted access tokens.
+	AppID string `yaml:"app_id"`
+	// Keys default to discovery from <authority>/<tenant>/v2.0.
+	Keys Keys `yaml:"keys"`
+	// Clients bind each calling Entra application (azp) to the one gateway
+	// client that may present its tokens.
+	Clients []EntraClient `yaml:"clients"`
+	// Scopes, if set: the access token's scp must contain one of them (the
+	// delegated scope the gateway's app exposes, e.g. access_as_user).
+	Scopes []string `yaml:"scopes"`
+	// TrustEmail links users by email too, only for members' tokens whose
+	// email domain owner is verified (xms_edov). Off by default.
+	TrustEmail bool `yaml:"trust_email"`
+	// AllowGuests accepts guest users (acct 1, or no acct). Off by default:
+	// only members (acct 0) are accepted.
+	AllowGuests bool `yaml:"allow_guests"`
+	// RateLimit per person and client. Default 1/s, burst 10.
+	RateLimit RateLimit `yaml:"rate_limit"`
+}
+
+// UnmarshalYAML refuses keys that are present but null or empty, so an empty
+// ${VAR} can't drop a restriction.
+func (p *EntraPeople) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: an entra_people entry must be a mapping", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		switch k.Value {
+		case "clients", "scopes", "authority", "tenant_id", "app_id", "name":
+			empty := v.Tag == "!!null" || (v.Kind == yaml.ScalarNode && v.Value == "") ||
+				(v.Kind != yaml.ScalarNode && len(v.Content) == 0)
+			for _, item := range v.Content {
+				if item.Kind == yaml.ScalarNode && item.Value == "" {
+					empty = true
+				}
+			}
+			if empty {
+				return fmt.Errorf("line %d: entra_people %s is empty; remove it or give values", k.Line, k.Value)
+			}
+		}
+	}
+	type plain EntraPeople
+	b, err := yaml.Marshal(n)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	return dec.Decode((*plain)(p))
+}
+
+// EntraClient binds a calling Entra application to a client.
+type EntraClient struct {
+	Azp      string `yaml:"azp"`
+	ClientID string `yaml:"client_id"`
+	// MinAzpACR is the weakest authentication of the calling app the token
+	// may record (azpacr): 0 public client, 1 secret, 2 certificate.
+	// Default 1: tokens obtained by public clients are refused unless this
+	// is set to 0.
+	MinAzpACR *int `yaml:"min_azpacr"`
 }
 
 // Client is an OAuth client that presents ID-JAGs.

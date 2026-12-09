@@ -64,7 +64,7 @@ What exists today:
 | [People (ID-JAG)](guides/id-jag.md): clients acting for signed-in people, on every backend but Entra | done |
 | [CIMD clients](guides/cimd.md) for ID-JAG (opt-in) | done |
 | [External policy](external-policy.md): OpenID AuthZEN and Open Policy Agent | done |
-| Entra on-behalf-of for people | [coming in v0.3.0](guides/entra-obo.md) |
+| [Entra on-behalf-of](guides/entra-obo.md) for people signed in with Entra (tested against a fake Entra) | done |
 
 ## Who does it better
 

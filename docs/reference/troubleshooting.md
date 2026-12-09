@@ -95,6 +95,33 @@ Client authentication comes first: until the client has authenticated, every ref
 | `invalid_scope` | a requested scope is not allowed here / none of the grant's scopes is allowed here / requested scope exceeds the grant's scope | `scope_not_allowed` | The identity provider's `scopes` list (or the grant's own `scope`) excludes the requested scopes. Scopes refused by a policy for people read as `access_denied` instead. |
 | `temporarily_unavailable` | too many token requests for this identity provider; retry later | `internal` | `rate_limit` reached. |
 
+## People signed in with Entra (token exchange)
+
+See [People signed in with Entra](../guides/entra-obo.md). Client authentication comes first, then a per-client
+rate limit, before the Entra token is read. Subject-token refusals start with `subject_token:` and end with "(the
+client must correct the request)"; the log line `Entra subject token refused` has the claimed issuer.
+
+| `error` | Description | `reason` | Cause and fix |
+| --- | --- | --- | --- |
+| `unsupported_grant_type` | only urn:ietf:params:oauth:grant-type:jwt-bearer ... is supported | `malformed` | Token exchange without `entra_people` configured. |
+| `invalid_client` (401) | client authentication is required for a token exchange | `client_auth_required` | An Entra token alone is never accepted; authenticate the client too. CIMD clients can't be used. |
+| `temporarily_unavailable` | too many token exchanges for this client / ... for this person and client / ... for this identity provider; retry later | `internal` | `entra_client_rate_limit`, the entry's `rate_limit`, or the top-level `rate_limit`. `Retry-After: 1`. |
+| `invalid_request` | ID tokens are not accepted ... / subject_token_type must be ... / subject_token is required / requested_token_type must be ... / actor_token is not supported / DPoP is not supported | `malformed`, `actor_token_unsupported`, `dpop_unsupported` | Send the person's Entra **access** token for the gateway's app with `subject_token_type=urn:ietf:params:oauth:token-type:access_token`. |
+| `invalid_target` | the resource (or audience) parameter is required / resource and audience name different targets | `resource_missing`, `resource_mismatch` | Send one target: a resource of a policy for people. |
+| `invalid_grant` | subject_token: the token's issuer is not a trusted Entra tenant (v1.0 tokens are not accepted) | `issuer_unknown` | `iss` must be `<authority>/<tenant_id>/v2.0` of an entry. A `https://sts.windows.net/...` issuer is a v1.0 token: set `requestedAccessTokenVersion` to 2. |
+| `invalid_grant` | subject_token: only v2.0 access tokens are accepted ... | `entra_token_version` | Set `api.requestedAccessTokenVersion` to `2` in the gateway app's manifest. |
+| `invalid_grant` | subject_token: aud is not the gateway's Entra application | `entra_audience` | The client got a token for another API (Graph, say). Request a scope of the gateway's app (`api://<app_id>/access_as_user`). |
+| `invalid_grant` | subject_token: app-only tokens are not accepted ... / the token carries no delegated scope (scp) / oid and sub must identify a signed-in person | `entra_app_only_token` | A client-credentials token; a person must be signed in. |
+| `invalid_grant` | subject_token: ID tokens are not accepted ... / azp must name the calling application ... | `entra_id_token` | An ID token was sent as the subject token. |
+| `invalid_grant` | subject_token: guest users are not accepted, or the token lacks the acct claim | `entra_guest` | Add the optional claim `acct` to the gateway app's access tokens; set `allow_guests` to accept guests. |
+| `invalid_grant` | subject_token: the token does not carry the gateway's delegated scope | `scope_not_allowed` | `scp` lacks every scope in the entry's `scopes`. |
+| `invalid_grant` | subject_token: kid is required / kid is not a current signing key of the tenant / signature is invalid / alg must be RS256 / the token has expired / is not yet valid / iat is missing, invalid or in the future / the token lives longer than 24 hours / tid does not match the issuer's tenant | `key_not_found`, `signature_invalid`, `alg_not_allowed`, `expired`, `not_yet_valid`, `claim_invalid`, `lifetime_exceeded`, `tenant_unknown` | Token problems; check the token and clocks. Applications with custom signing keys can't be used. |
+| `temporarily_unavailable` | the Entra tenant's keys could not be obtained; retry later | `keys_unavailable` | The tenant's OpenID Connect metadata or keys can't be fetched. |
+| `access_denied` | this person may not obtain this token with this client | `client_mismatch`, `client_not_allowed`, `user_unknown`, ... | **One answer for every "this person may not"**: the token's `azp` isn't bound to this client (the log has `bound_client`), its `azpacr` is below the binding's `min_azpacr`, the person (`oid`) isn't linked, no policy allows it, or the external policy said no. |
+| `insufficient_claims` (401) | Entra requires the person to satisfy a Conditional Access policy ... | `claims_challenge` | Entra asked for step-up (MFA, sign-in frequency, ...). `WWW-Authenticate: Bearer error="insufficient_claims", claims="<base64>"`: sign the person in again with the decoded claims as the `claims` parameter, then exchange the new token. Not retried by the gateway. |
+| `invalid_grant` | the downstream identity system refused this request | `agent_not_allowed` | Entra refused the on-behalf-of request without a claims challenge: often missing consent (`AADSTS65001`) or an unsupported scope. The log has the AADSTS codes, `trace_id` and `correlation_id`. |
+| `temporarily_unavailable` | the downstream identity system is unavailable; retry later | `internal` | Entra returned 5xx or 429, or could not be reached. |
+
 ## Backends
 
 | `error` | Description | `reason` | Cause and fix |

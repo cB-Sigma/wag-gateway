@@ -32,12 +32,16 @@ an agent can get, and every error path fails closed.
 
 ## 2. Non-goals
 
-- No user login, no authorization code flow, no on-behalf-of. WAG is
-  workload-only.
+- No user login, no authorization code flow. WAG is workload-only. (People
+  arrive later with an ID-JAG, or, for people signed in with Entra, an RFC 8693
+  token exchange of their Entra access token that may use Entra's on-behalf-of
+  flow; see guides/id-jag.md and guides/entra-obo.md. The gateway never signs
+  anyone in.)
 - No dynamic client registration. Nothing is registered per agent.
 - No refresh tokens, ever.
 - Not a general-purpose OAuth server. Only the `jwt-bearer` grant carrying a WAG
-  is accepted at the token endpoint.
+  (or an ID-JAG) is accepted at the token endpoint, plus token exchange of Entra
+  access tokens when `entra_people` is configured.
 - The raw WAG is never forwarded to a downstream system.
 
 ## 3. Request flow
