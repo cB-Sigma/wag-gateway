@@ -13,6 +13,15 @@
 //   - "client_credentials": one shared identity for every admitted agent.
 //     Per-agent attribution exists only in the gateway's logs.
 //
+// People (ID-JAG): with jwt_bearer, a person's assertion has
+// sub = "person@<identity provider>:<user>" ('@' is in no registration,
+// identity provider or user name, so it never equals an agent's
+// "<registration>:<sub>"), subject_type "person", client_id and act.sub =
+// the client acting for the person, and idjag_* claims. A policy for people must set
+// params.upstream_scope: the scope sent upstream is never the backend's
+// default. client_credentials does not serve people (it cannot tell them
+// apart).
+//
 // Client authentication: client_secret_basic, client_secret_post,
 // private_key_jwt (signed with the gateway's key) or none.
 package upstream
@@ -33,6 +42,7 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	"github.com/cB-Sigma/wag-gateway/signing"
+	"github.com/cB-Sigma/wag-gateway/wag"
 )
 
 // Grants and client authentication methods.
@@ -44,7 +54,22 @@ const (
 	AuthPost          = "client_secret_post"
 	AuthPrivateKeyJWT = "private_key_jwt"
 	AuthNone          = "none"
+
+	// ParamScope is the policy parameter that sets the scope sent upstream
+	// for that policy (overriding config.scope and the granted scopes).
+	// Policies for people must set it.
+	ParamScope = "upstream_scope"
+	// PersonSubjectPrefix starts the subject of a person's assertion.
+	PersonSubjectPrefix = "person@"
 )
+
+// PersonSubject is the subject of a person's re-signed assertion:
+// "person@<identity provider>:<local user>". The upstream links it to its
+// own user (Keycloak: a federated identity link; Hydra: a trust relationship
+// for that subject).
+func PersonSubject(p *backend.Person) string {
+	return PersonSubjectPrefix + p.IdentityProvider + ":" + p.User
+}
 
 // Config is the backend configuration.
 type Config struct {
@@ -155,11 +180,77 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset, insecureH
 // Name implements backend.Backend.
 func (b *Backend) Name() string { return b.name }
 
+// SupportsPeople implements backend.PeopleSupporter: only the jwt_bearer
+// grant names the person upstream; client_credentials would give every
+// person one shared identity.
+func (b *Backend) SupportsPeople() bool { return b.cfg.Grant == GrantJWTBearer }
+
+// PeopleParam names the policy parameter a policy for people must set, so a
+// person's upstream scope is always chosen for people and never falls back
+// to the agents' default (config.scope or the granted scopes).
+func (b *Backend) PeopleParam() string { return ParamScope }
+
+// CheckPolicy implements backend.PolicyChecker: upstream_scope, if set, must
+// be a valid scope string.
+func (b *Backend) CheckPolicy(_ string, _ time.Duration, params map[string]string) error {
+	if v, ok := params[ParamScope]; ok {
+		sc, err := wag.ParseScope(v)
+		if err != nil || len(sc) == 0 {
+			return fmt.Errorf("upstream: params.%s must be a non-empty scope string", ParamScope)
+		}
+	}
+	return nil
+}
+
 // Issue implements backend.Backend.
 func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Token, error) {
+	if (req.Person == nil) == (req.Grant == nil) {
+		return nil, errors.New("upstream: a request names exactly one agent or person")
+	}
+	scope := b.cfg.Scope
+	if scope == "" {
+		scope = strings.Join(req.Scopes, " ")
+	}
+	if v := strings.Join(wag.SplitScope(req.Params[ParamScope]), " "); v != "" {
+		scope = v
+	}
 	form := url.Values{}
-	switch b.cfg.Grant {
-	case GrantJWTBearer:
+	switch {
+	case req.Person != nil:
+		p := req.Person
+		if !b.SupportsPeople() {
+			return nil, errors.New("upstream: the client_credentials grant does not issue tokens for people")
+		}
+		if p.User == "" || p.IdentityProvider == "" || p.ClientID == "" {
+			return nil, errors.New("upstream: person request without user, identity provider or client")
+		}
+		// Never the agents' default scope (configuration refuses such a
+		// policy; this is the backstop).
+		scope = strings.Join(wag.SplitScope(req.Params[ParamScope]), " ")
+		if scope == "" {
+			return nil, fmt.Errorf("upstream: policy %q for people does not set params.%s", req.Policy, ParamScope)
+		}
+		now := b.now()
+		c := map[string]any{
+			"iss": b.issuer, "sub": PersonSubject(p), "aud": b.cfg.Assertion.Audience,
+			"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(b.cfg.Assertion.Lifetime).Unix(), "jti": randomID(),
+			"subject_type": "person", "client_id": p.ClientID, "act": map[string]string{"sub": p.ClientID},
+			"idjag_identity_provider": p.IdentityProvider, "idjag_iss": p.Issuer, "idjag_sub": p.Subject,
+			"idjag_user": p.User, "idjag_policy": req.Policy, "idjag_resource": req.Resource, "scope": scope,
+		}
+		if p.Tenant != "" {
+			c["idjag_tenant"] = p.Tenant
+		}
+		if p.EmailLink != "" {
+			c["idjag_email_link"] = p.EmailLink
+		}
+		a, err := b.keys.Sign(b.cfg.Assertion.Typ, c)
+		if err != nil {
+			return nil, err
+		}
+		form.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+		form.Set("assertion", a)
+	case b.cfg.Grant == GrantJWTBearer:
 		g := req.Grant
 		now := b.now()
 		a, err := b.keys.Sign(b.cfg.Assertion.Typ, map[string]any{
@@ -174,12 +265,8 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		}
 		form.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
 		form.Set("assertion", a)
-	case GrantClientCredentials:
+	default:
 		form.Set("grant_type", "client_credentials")
-	}
-	scope := b.cfg.Scope
-	if scope == "" {
-		scope = strings.Join(req.Scopes, " ")
 	}
 	if scope != "" {
 		form.Set("scope", scope)

@@ -1,6 +1,7 @@
 # Keycloak
 
-An agent gets a **Keycloak access token for the Keycloak user linked to it**. The gateway uses Keycloak's
+An agent, or a client acting for a person (ID-JAG), gets a **Keycloak access token for the Keycloak user linked to
+it**. The gateway uses Keycloak's
 JWT authorization grant (RFC 7523), so Keycloak knows which agent is calling, not just that the gateway is.
 
 ```
@@ -25,6 +26,9 @@ docker compose down -v
 1. A token issued by `http://localhost:8180/realms/agents` to `agent_011demo`.
 2. An agent with no linked Keycloak user is refused.
 3. A replayed grant is refused.
+4. People (ID-JAG): the client `desk-agent`, acting for `alice` with an ID-JAG from the mock identity provider, gets a
+   Keycloak token for the Keycloak user `alice`. The same ID-JAG again, or without client authentication, is refused.
+5. `bob` is linked at the gateway but has no Keycloak link: Keycloak refuses him.
 
 ## The Keycloak side ([`realm.json`](realm.json))
 
@@ -37,6 +41,11 @@ Keycloak 26.6 has this built in. Nothing is enabled with feature flags.
 - **User per agent**, linked to the identity provider with `userId` set to the assertion's `sub`:
   `<registration>:<agent sub>`. Agents without a linked user get no token. Linking users is how you decide which
   agents Keycloak knows about.
+- **People** are linked the same way, with `userId` = `person@<identity provider>:<user>`: `alice` is linked as
+  `person@corp:alice`; `bob` exists but has no link, so Keycloak refuses him. The gateway's `keycloak-people` policy
+  sets `params.upstream_scope` (required for people) and the client `desk-agent` authenticates with
+  `client_secret_basic` (secret in `../common/desk-agent-secret`, an example value). The identity provider is a mock:
+  `wag mint-idjag` signs its ID-JAGs, with keys from `../common/setup.sh`.
 - The client's default scopes are `basic` and `profile`. The policy allows `profile`, so the gateway doesn't warn
   about scopes it didn't grant.
 

@@ -20,5 +20,6 @@ Lifetimes: the gateway refuses a token that would outlive the policy's `token_tt
 system decides lifetimes itself (Entra, and Keycloak or Hydra with `accept_downstream_lifetime`); those are passed through with their real `expires_in` and
 logged.
 
-Errors: a downstream refusal becomes `invalid_grant` ("the downstream identity system refused this agent"); an
+Errors: a downstream refusal becomes `invalid_grant` ("the downstream identity system refused this agent", or "this
+person" for an ID-JAG); an
 outage becomes `temporarily_unavailable` with `Retry-After`. Downstream error details are only logged.

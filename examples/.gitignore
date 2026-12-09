@@ -1,5 +1,6 @@
 common/bin/
 common/issuer-jwks.json
+common/idp-jwks.json
 */grant.jwt
 */token.txt
 */.last.json

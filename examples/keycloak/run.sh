@@ -23,4 +23,22 @@ expect '.status >= 400' "unlinked agent refused"
 echo "== a replayed grant gets nothing"
 mint_grant && get_token https://api.example.test >/dev/null && get_token https://api.example.test
 expect '.status == 400 and .body.error == "invalid_grant"' "replay refused"
+
+echo "== people (ID-JAG): desk-agent acting for alice gets a Keycloak token for alice"
+mint_idjag 00u-alice -resource https://api.example.test -scope profile && get_person_token https://api.example.test
+expect '.status == 200' "got a token for a person"
+claims '{iss, preferred_username, azp, exp}' | tee .last.json
+expect '.iss == "http://localhost:8180/realms/agents" and .preferred_username == "alice"' "Keycloak token for the linked user alice"
+
+echo "== the same ID-JAG again gets nothing"
+get_person_token https://api.example.test
+expect '.status == 400 and .body.error == "invalid_grant"' "ID-JAG replay refused"
+
+echo "== the ID-JAG without client authentication gets nothing"
+mint_idjag 00u-alice -resource https://api.example.test && get_token https://api.example.test
+expect '.status == 401 and .body.error == "invalid_client"' "unauthenticated client refused"
+
+echo "== bob is linked at the gateway but has no Keycloak link: Keycloak refuses"
+mint_idjag 00u-bob -resource https://api.example.test && get_person_token https://api.example.test
+expect '.status == 400 and .body.error == "invalid_grant" and (.body.error_description | test("refused this person"))' "unlinked person refused by Keycloak"
 echo PASS

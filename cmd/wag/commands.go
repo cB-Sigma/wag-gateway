@@ -297,6 +297,71 @@ func cmdMint(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// --- mint-idjag ---
+
+// cmdMintIDJAG signs a test ID-JAG (typ oauth-id-jag+jwt) as a mock
+// enterprise identity provider: the person -sub may use client -client-id at
+// the authorization server -aud.
+func cmdMintIDJAG(args []string, stdout, stderr io.Writer) int {
+	fs, asJSON := newFlags("mint-idjag", stderr)
+	iss := fs.String("iss", "https://idp.example.com", "the identity provider's issuer")
+	sub := fs.String("sub", "", "the person's subject at the identity provider (required)")
+	aud := fs.String("aud", "", "audience: the authorization server's issuer (required)")
+	clientID := fs.String("client-id", "", "the client that may act for the person (required)")
+	resource := fs.String("resource", "", "resource claim (optional)")
+	scope := fs.String("scope", "", "scope claim (optional)")
+	email := fs.String("email", "", "email claim (optional)")
+	emailVerified := fs.Bool("email-verified", false, "add email_verified: true")
+	tenant := fs.String("tenant", "", "tenant claim (optional)")
+	life := fs.Duration("lifetime", 5*time.Minute, "exp - iat")
+	seed := fs.String("seed", "", "derive the signing key from this seed (stable JWKS)")
+	printJWKS := fs.Bool("print-jwks", false, "print the identity provider's JWK Set instead of an ID-JAG")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	var seedBytes []byte
+	if *seed != "" {
+		seedBytes = []byte(*seed)
+	}
+	idp, err := mockissuer.New(*iss, seedBytes)
+	if err != nil {
+		fmt.Fprintln(stderr, "wag mint-idjag:", err)
+		return 2
+	}
+	if *printJWKS {
+		fmt.Fprintln(stdout, string(idp.JWKS()))
+		return 0
+	}
+	if *sub == "" || *aud == "" || *clientID == "" {
+		fmt.Fprintln(stderr, "wag mint-idjag: -sub, -aud and -client-id are required")
+		return 2
+	}
+	if *life <= 0 {
+		fmt.Fprintln(stderr, "wag mint-idjag: -lifetime must be positive")
+		return 2
+	}
+	ov := map[string]any{"exp": idp.Now().Add(*life).Unix()}
+	for k, v := range map[string]string{"resource": *resource, "scope": *scope, "email": *email, "tenant": *tenant} {
+		if v != "" {
+			ov[k] = v
+		}
+	}
+	if *emailVerified {
+		ov["email_verified"] = true
+	}
+	tok, err := idp.MintIDJAG(*sub, *aud, *clientID, ov)
+	if err != nil {
+		fmt.Fprintln(stderr, "wag mint-idjag:", err)
+		return 2
+	}
+	if *asJSON {
+		printJSON(stdout, map[string]any{"assertion": tok, "jwks": json.RawMessage(idp.JWKS()), "issuer": *iss})
+	} else {
+		fmt.Fprintln(stdout, tok)
+	}
+	return 0
+}
+
 // --- redeem ---
 
 func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -306,8 +371,27 @@ func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	scope := fs.String("scope", "", "scope")
 	credProcess := fs.Bool("aws-credential-process", false,
 		"print only the aws_credentials member (AWS credential_process output) and fail otherwise")
+	clientID := fs.String("client-id", "", "authenticate as this client with client_secret_basic (for an ID-JAG)")
+	secretFile := fs.String("client-secret-file", "", "file holding the client's secret (with -client-id)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if (*clientID == "") != (*secretFile == "") {
+		fmt.Fprintln(stderr, "wag redeem: -client-id and -client-secret-file go together")
+		return 2
+	}
+	var clientSecret string
+	if *secretFile != "" {
+		raw, err := os.ReadFile(*secretFile)
+		if err != nil {
+			fmt.Fprintln(stderr, "wag redeem: cannot read the client secret file")
+			return 2
+		}
+		clientSecret = strings.TrimSpace(string(raw))
+		if clientSecret == "" {
+			fmt.Fprintln(stderr, "wag redeem: the client secret file is empty")
+			return 2
+		}
 	}
 	endpoint := fs.Arg(0)
 	if endpoint == "" {
@@ -338,6 +422,10 @@ func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if *clientID != "" {
+		// RFC 6749 section 2.3.1: form-encode id and secret before Basic.
+		req.SetBasicAuth(url.QueryEscape(*clientID), url.QueryEscape(clientSecret))
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		fmt.Fprintln(stderr, "wag redeem:", err)

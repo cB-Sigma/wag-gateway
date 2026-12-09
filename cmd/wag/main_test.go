@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -114,5 +116,90 @@ policies:
 	code, out, _ = runCmd("", "check", "-json", "-insecure-http", gwURL)
 	if code != 0 || !strings.Contains(out, `"ok": true`) {
 		t.Fatalf("check: %d %s", code, out)
+	}
+}
+
+// TestMintIDJAGRedeem: an ID-JAG from mint-idjag, redeemed with client
+// authentication, at an in-process gateway.
+func TestMintIDJAGRedeem(t *testing.T) {
+	dir := t.TempDir()
+	code, jwks, _ := runCmd("", "mint-idjag", "-seed", "idp", "-iss", "https://idp.example.com", "-print-jwks")
+	if code != 0 {
+		t.Fatal("print-jwks failed")
+	}
+	const secret = "a-client-secret-of-at-least-32-bytes-0123"
+	for name, b := range map[string]string{"idp.jwks": jwks, "secret": secret + "\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gwURL := "https://wag.example.com"
+	f, err := config.Parse([]byte(`
+issuer: ` + gwURL + `
+insecure_dev: true
+signing: {generate: true}
+policies:
+  - name: people
+    identity_provider: corp
+    match: {users: [alice]}
+    resources: [https://docs.example.com]
+    scopes: {allowed: [docs:read], default: [docs:read]}
+identity_providers:
+  - name: corp
+    issuer: https://idp.example.com
+    keys: {jwks_file: ` + filepath.Join(dir, "idp.jwks") + `}
+clients:
+  - client_id: desk
+    auth_method: client_secret_basic
+    secret_file: ` + filepath.Join(dir, "secret") + `
+users:
+  - name: alice
+    links: [{identity_provider: corp, subject: 00u-alice}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := httptest.NewServer(rt.Handler)
+	defer gw.Close()
+
+	if code, _, _ := runCmd("", "mint-idjag", "-aud", gwURL, "-client-id", "desk"); code != 2 {
+		t.Fatal("missing -sub accepted")
+	}
+	mint := func(sub string) string {
+		code, tok, errs := runCmd("", "mint-idjag", "-seed", "idp", "-sub", sub, "-aud", gwURL, "-client-id", "desk", "-scope", "docs:read", "-resource", "https://docs.example.com")
+		if code != 0 {
+			t.Fatalf("mint-idjag: %s", errs)
+		}
+		return tok
+	}
+	tok := mint("00u-alice")
+	code, out, _ := runCmd(tok, "decode", "-json")
+	if !strings.Contains(out, "oauth-id-jag+jwt") || !strings.Contains(out, `"client_id": "desk"`) {
+		t.Fatalf("decode: %d %s", code, out)
+	}
+	secretFile := filepath.Join(dir, "secret")
+	code, out, _ = runCmd(tok, "redeem", "-json", "-client-id", "desk", "-client-secret-file", secretFile, gw.URL+"/token")
+	if code != 0 || !strings.Contains(out, "access_token") {
+		t.Fatalf("redeem: %d %s", code, out)
+	}
+	if strings.Contains(out, secret) {
+		t.Fatal("secret printed")
+	}
+	// Without client authentication the ID-JAG is refused.
+	code, out, _ = runCmd(mint("00u-alice"), "redeem", "-json", gw.URL+"/token")
+	if code != 1 || !strings.Contains(out, "invalid_client") {
+		t.Fatalf("unauthenticated: %d %s", code, out)
+	}
+	// An unlinked person is refused.
+	code, out, _ = runCmd(mint("00u-mallory"), "redeem", "-json", "-client-id", "desk", "-client-secret-file", secretFile, gw.URL+"/token")
+	if code != 1 || !strings.Contains(out, "access_denied") {
+		t.Fatalf("unlinked: %d %s", code, out)
+	}
+	if code, _, _ := runCmd(tok, "redeem", "-client-id", "desk", gw.URL+"/token"); code != 2 {
+		t.Fatal("-client-id without a secret file accepted")
 	}
 }
