@@ -1,97 +1,92 @@
 <!doctype html><html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; }
-  body { margin: 0; width: 1782px; height: 800px; background: #ffffff; position: relative; overflow: hidden;
+  body { margin: 0; width: 1280px; height: 800px; background: #ffffff; position: relative; overflow: hidden;
          font-family: Inter, Arial, sans-serif; color: #111827; -webkit-font-smoothing: antialiased; }
   .box { position: absolute; background: #fff; border: 1.5px solid #d1d5db; border-radius: 12px; padding: 0 16px;
          display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+  .box.own { border-style: dashed; }
   .t { font-size: 17px; font-weight: 700; line-height: 22px; }
-  .d { font-size: 14px; color: #4b5563; line-height: 19px; margin-top: 3px; }
+  .d { font-size: 14px; color: #4b5563; line-height: 19px; margin-top: 2px; }
+  .tags { display: flex; gap: 5px; margin-top: 5px; }
+  .tag { color: #fff; font-size: 11.5px; line-height: 17.5px; font-weight: 700; padding: 0 6px; border-radius: 5px; }
   .head { position: absolute; font-size: 13px; font-weight: 600; color: #6b7280; white-space: nowrap; letter-spacing: .01em; }
   .lane { position: absolute; font-size: 16px; line-height: 22px; white-space: nowrap; }
-  .lane b { font-weight: 700; }
-  .lane span { color: #4b5563; margin-left: 10px; }
-  .gw { position: absolute; background: #14161f; border-radius: 16px; color: #fff; padding: 22px 22px; }
+  .lane b { font-weight: 700; display: block; }
+  .lane span { color: #4b5563; display: block; }
+  .gw { position: absolute; background: #14161f; border-radius: 16px; color: #fff; padding: 20px; }
   .gw h1 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 800; letter-spacing: -.01em; }
-  .gw .p { font-size: 15px; line-height: 21px; color: #c7cad6; margin: 6px 0 18px; }
+  .gw .p { font-size: 15px; line-height: 21px; color: #c7cad6; margin: 6px 0 16px; }
   .gw .cell { background: #262a38; border: 1px solid #3a3f52; border-radius: 8px; padding: 8px 12px; font-size: 14px;
               line-height: 19px; font-weight: 600; margin-top: 8px; }
   .gw .cell span { font-weight: 400; color: #c7cad6; }
   .lbl { position: absolute; font-size: 14px; line-height: 18px; font-weight: 600; white-space: nowrap; background: #ffffff; padding: 0 3px; }
-  .lbl .n { display: inline-block; width: 18px; height: 18px; border-radius: 9px; color: #fff; font-size: 11.5px; line-height: 18px;
-            text-align: center; font-weight: 700; margin-right: 5px; vertical-align: top; }
-  .legend { position: absolute; left: 40px; top: 696px; display: flex; gap: 44px; font-size: 14.5px; line-height: 20px; color: #111827; }
-  .legend div { display: flex; align-items: flex-start; gap: 10px; max-width: 530px; }
-  .legend i { flex: none; width: 30px; height: 4px; border-radius: 2px; margin-top: 8px; }
+  .lbl .n { display: inline-block; width: 18px; height: 18px; border-radius: 50%; color: #fff; font-size: 11.5px;
+            line-height: 18px; text-align: center; font-weight: 700; margin-right: 5px; vertical-align: top; }
+  .legend { position: absolute; display: flex; font-size: 14.5px; line-height: 20.5px; color: #111827; }
+  .legend div { display: flex; align-items: flex-start; gap: 10px; }
+  .legend i { flex: none; width: 30px; height: 4px; border-radius: 2px; margin-top: 8.25px; }
   .legend b { font-weight: 700; }
-</style></head><body>
+  .foot { position: absolute; font-size: 13px; color: #6b7280; white-space: nowrap; }</style></head><body>
 
-<div class="head" style="left:40px;top:18px">Who vouches</div>
-<div class="head" style="left:382px;top:18px">Callers (no stored keys)</div>
-<div class="head" style="left:1252px;top:18px">Where credentials come from</div>
-<div class="head" style="left:1562px;top:18px">Where they're used</div>
-
-<div class="lane" style="left:40px;top:52px"><b style="color:#0f9488">Workload Authorization Grant (WAG)</b><span>the agent acts as itself</span></div>
-<div class="lane" style="left:40px;top:380px"><b style="color:#e8710a">Identity Assertion JWT Authorization Grant (ID-JAG)</b><span>the agent acts for a signed-in person</span></div>
-
-<div class="box " style="left:40px;top:136px;width:232px;height:88px;"><div class="t">Agent platform</div><div class="d">Claude, Defakto or your own</div></div>
-<div class="box " style="left:382px;top:136px;width:200px;height:88px;"><div class="t">triage-bot</div><div class="d">an agent on its own</div></div>
-<div class="box " style="left:1252px;top:136px;width:240px;height:88px;"><div class="t">AWS or Google Cloud</div><div class="d">temporary cloud credentials</div></div>
-<div class="box " style="left:1252px;top:254px;width:240px;height:88px;"><div class="t">Keycloak, Entra ID<br>or Ory Hydra</div><div class="d">a token your apps already trust</div></div>
-<div class="box " style="left:1562px;top:136px;width:180px;height:88px;padding:0 14px"><div class="t">MCP servers</div><div class="d">APIs, Kubernetes, cloud, your apps</div></div>
-
-<div class="box " style="left:40px;top:420px;width:232px;height:88px;"><div class="t">Your identity provider</div><div class="d">Okta, Entra ID or your own · Alice signs in once</div></div>
-<div class="box " style="left:382px;top:420px;width:200px;height:88px;"><div class="t">desk-agent</div><div class="d">an app acting for Alice</div></div>
-<div class="box " style="left:1252px;top:420px;width:240px;height:88px;"><div class="t">HashiCorp Vault<br>or OpenBao</div><div class="d">an SSH certificate for Alice</div></div>
-<div class="box " style="left:1562px;top:420px;width:180px;height:88px;padding:0 14px"><div class="t">SSH servers</div><div class="d">trust the Vault / OpenBao SSH CA</div></div>
-
-<div class="gw" id="gw" style="left:792px;top:136px;width:280px;height:386px">
+<div class="head" style="left:28px;top:12px">Who vouches</div>
+<div class="head" style="left:326px;top:12px">Callers (no stored keys)</div>
+<div class="head" style="left:990px;top:12px">Where credentials come from</div>
+<div class="lane" style="left:28px;top:36px;"><b style="color:#0f9488">Workload Authorization Grant (WAG)</b><span>the agent acts as itself</span></div>
+<div class="lane" style="left:28px;top:420px;"><b style="color:#e8710a">Identity Assertion JWT Authorization Grant <span style="white-space:nowrap;display:inline;color:inherit">(ID-JAG)</span></b><span>the agent acts for a signed-in person</span></div>
+<div class="box " style="left:400px;top:48px;width:480px;height:58px"><div class="t">MCP servers, APIs, Kubernetes, your apps</div><div class="d">and your cloud, with cloud credentials</div></div>
+<div class="box " style="left:28px;top:140px;width:204px;height:96px"><div class="t">Agent platform</div><div class="d">Claude, Defakto or your own</div></div>
+<div class="box " style="left:326px;top:140px;width:180px;height:96px"><div class="t">triage-bot</div><div class="d">an agent on its own</div></div>
+<div class="box " style="left:28px;top:482px;width:204px;height:96px"><div class="t">Your identity provider</div><div class="d">Okta, Entra ID or your own · Alice signs in once</div></div>
+<div class="box " style="left:326px;top:482px;width:180px;height:96px"><div class="t">desk-agent</div><div class="d">an app acting for Alice</div></div>
+<div class="box " style="left:300px;top:628px;width:310px;height:80px"><div class="t">SSH servers, your apps</div><div class="d">SSH servers trust the Vault / OpenBao CA; apps check the token</div></div>
+<div class="gw" id="gw" style="left:628px;top:140px;width:260px;height:452px">
   <h1>wag-gateway</h1>
   <div class="p">Trades an agent's signed ID for a short-lived credential from the systems you already run</div>
   <div class="cell">Checks the ID</div>
   <div class="cell">Applies your rules <span>(and your policy engine: OPA, Cedar… via AuthZEN)</span></div>
   <div class="cell">Logs who got what</div>
 </div>
-<div class="box " style="left:802px;top:562px;width:260px;height:56px;padding:0 14px"><div class="t">Your policy engine</div><div class="d">can only narrow your rules</div></div>
-
-<svg width="1782" height="800" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
-  <defs><marker id="m0f9488" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#0f9488"/></marker><marker id="me8710a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#e8710a"/></marker><marker id="m7c3aed" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#7c3aed"/></marker><marker id="m9ca3af" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#9ca3af"/></marker></defs>
-  <path class="flow" data-pts='[[272,180],[382,180]]' d="M272,180 L382,180" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[582,168],[792,168]]' d="M582,168 L792,168" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[1072,168],[1252,168]]' d="M1072,168 L1252,168" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[1252,192],[1072,192]]' d="M1252,192 L1072,192" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[1072,286],[1252,286]]' d="M1072,286 L1252,286" stroke="#7c3aed" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m7c3aed)"/>
-  <path class="flow" data-pts='[[1252,310],[1072,310]]' d="M1252,310 L1072,310" stroke="#7c3aed" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m7c3aed)"/>
-  <path class="flow" data-pts='[[792,192],[582,192]]' d="M792,192 L582,192" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[482,136],[482,104],[1652,104],[1652,136]]' d="M482,136 L482,126 Q482,104 504,104 L1630,104 Q1652,104 1652,126 L1652,136" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
-  <path class="flow" data-pts='[[272,464],[382,464]]' d="M272,464 L382,464" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[582,452],[792,452]]' d="M582,452 L792,452" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[1072,452],[1252,452]]' d="M1072,452 L1252,452" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[1252,476],[1072,476]]' d="M1252,476 L1072,476" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[792,476],[582,476]]' d="M792,476 L582,476" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[482,508],[482,644],[1652,644],[1652,508]]' d="M482,508 L482,622 Q482,644 504,644 L1630,644 Q1652,644 1652,622 L1652,508" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
-  <path class="flow" data-pts='[[908,522],[908,562]]' d="M908,522 L908,562" stroke="#9ca3af" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m9ca3af)"/>
-  <path class="flow" data-pts='[[956,562],[956,522]]' d="M956,562 L956,522" stroke="#9ca3af" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m9ca3af)"/>
-</svg>
-
-<div class="lbl s1" style="left:327px;transform:translateX(-50%);text-align:center;top:156px;color:#0f9488"><span class="n" style="background:#0f9488">1</span>signed ID</div>
-<div class="lbl s2" style="left:687px;transform:translateX(-50%);text-align:center;top:144px;color:#0f9488"><span class="n" style="background:#0f9488">2</span>shows it</div>
-<div class="lbl s3" style="left:1162px;transform:translateX(-50%);text-align:center;top:144px;color:#0f9488"><span class="n" style="background:#0f9488">3</span>asks your system</div>
-<div class="lbl " style="left:1162px;transform:translateX(-50%);text-align:center;top:262px;color:#7c3aed"><span class="n" style="background:#7c3aed">3</span>or asks your IdP</div>
-<div class="lbl s4" style="left:687px;transform:translateX(-50%);text-align:center;top:198px;color:#0f9488"><span class="n" style="background:#0f9488">4</span>short-lived credential</div>
-<div class="lbl s5" style="left:1067px;transform:translateX(-50%);text-align:center;top:80px;color:#0f9488"><span class="n" style="background:#0f9488">5</span>uses it</div>
-
-<div class="lbl s1" style="left:327px;transform:translateX(-50%);text-align:center;top:420px;color:#e8710a"><span class="n" style="background:#e8710a">1</span>signed ID<br>naming Alice</div>
-<div class="lbl s2" style="left:687px;transform:translateX(-50%);text-align:center;top:428px;color:#e8710a"><span class="n" style="background:#e8710a">2</span>shows it</div>
-<div class="lbl s3" style="left:1162px;transform:translateX(-50%);text-align:center;top:428px;color:#e8710a"><span class="n" style="background:#e8710a">3</span>asks your system</div>
-<div class="lbl s4" style="left:687px;transform:translateX(-50%);text-align:center;top:482px;color:#e8710a"><span class="n" style="background:#e8710a">4</span>short-lived credential</div>
-<div class="lbl s5" style="left:1067px;transform:translateX(-50%);text-align:center;top:650px;color:#e8710a"><span class="n" style="background:#e8710a">5</span>uses it</div>
-
-<div class="lbl " style="right:882px;text-align:right;top:533px;color:#6b7280">allowed?</div>
-<div class="lbl " style="left:964px;top:533px;color:#6b7280">yes / no</div>
-
-<div class="legend">
-  <div><i style="background:#0f9488"></i><span><b>Workload Authorization Grant (WAG):</b> the agent acts as itself (MCP: Workload Identity Federation). Its platform vouches for it; it gets cloud credentials, or the gateway's own token for an MCP server or API.</span></div>
-  <div><i style="background:#7c3aed"></i><span><b>Federation into your identity provider:</b> for WAG callers, the credential can be a Keycloak, Entra ID or Ory Hydra token.</span></div>
-  <div><i style="background:#e8710a"></i><span><b>Identity Assertion JWT Authorization Grant (ID-JAG):</b> the agent acts for a signed-in person (MCP: Enterprise-Managed Authorization). Alice signs in once; desk-agent gets an SSH certificate for her.</span></div>
+<div class="box " style="left:648px;top:628px;width:220px;height:60px"><div class="t">Your policy engine</div><div class="d">can only narrow your rules</div></div>
+<div class="box " style="left:990px;top:140px;width:262px;height:90px"><div class="t">HashiCorp Vault or OpenBao</div><div class="d">a token or an SSH certificate</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span><span class="tag" style="background:#e8710a">ID-JAG</span></div></div>
+<div class="box " style="left:990px;top:246.5px;width:262px;height:74px"><div class="t">AWS or Google Cloud</div><div class="d">temporary cloud credentials</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
+<div class="box " style="left:990px;top:337px;width:262px;height:74px"><div class="t">Keycloak or Ory Hydra</div><div class="d">a token your apps already trust</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
+<div class="box " style="left:990px;top:427.5px;width:262px;height:74px"><div class="t">Microsoft Entra ID</div><div class="d">an Entra ID token</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span></div></div>
+<div class="box own" style="left:990px;top:518px;width:262px;height:74px"><div class="t">or the gateway signs its own token</div><div class="tags"><span class="tag" style="background:#0f9488">WAG</span><span class="tag" style="background:#e8710a">ID-JAG</span></div></div>
+<div class="lbl s1" style="left:279px;transform:translateX(-50%);text-align:center;top:164px;color:#0f9488"><span class="n" style="background:#0f9488">1</span>signed ID</div>
+<div class="lbl s2" style="left:567px;transform:translateX(-50%);text-align:center;top:152px;color:#0f9488"><span class="n" style="background:#0f9488">2</span>shows it</div>
+<div class="lbl s4" style="left:567px;transform:translateX(-50%);text-align:center;top:206px;color:#0f9488"><span class="n" style="background:#0f9488">4</span>short-lived<br>credential</div>
+<div class="lbl s5" style="right:828px;text-align:right;top:114px;color:#0f9488"><span class="n" style="background:#0f9488">5</span>uses it</div>
+<div class="lbl s1" style="left:279px;transform:translateX(-50%);text-align:center;top:484px;color:#e8710a"><span class="n" style="background:#e8710a">1</span>signed ID<br>naming Alice</div>
+<div class="lbl s2" style="left:567px;transform:translateX(-50%);text-align:center;top:458px;color:#e8710a"><span class="n" style="background:#e8710a">2</span>shows it and<br>proves which<br>app it is</div>
+<div class="lbl s4" style="left:567px;transform:translateX(-50%);text-align:center;top:548px;color:#e8710a"><span class="n" style="background:#e8710a">4</span>short-lived<br>credential</div>
+<div class="lbl s5" style="right:828px;text-align:right;top:594px;color:#e8710a"><span class="n" style="background:#e8710a">5</span>uses it</div>
+<div class="lbl s3" style="left:939px;transform:translateX(-50%);text-align:center;top:131px;color:#6b7280"><span class="n" style="background:#6b7280">3</span>asks your<br>system</div>
+<div class="lbl " style="right:554px;text-align:right;top:601px;color:#6b7280">allowed?</div>
+<div class="lbl " style="left:790px;top:601px;color:#6b7280">yes / no</div>
+<div class="legend" style="left:28px;top:734px;width:1224px;flex-direction:row;gap:36px">
+  <div><i style="background:#0f9488"></i><span><b>WAG</b> (MCP: Workload Identity Federation): an agent acting as itself</span></div>
+  <div><i style="background:#e8710a"></i><span><b>ID-JAG</b> (MCP: Enterprise-Managed Authorization): an app acting for a signed-in person</span></div>
+  <div><i style="background:#6b7280"></i><span><b>Grey:</b> the gateway asks your system; tags show which grant each supports</span></div>
 </div>
+<svg width="1280" height="800" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="m0f9488" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#0f9488"/></marker><marker id="me8710a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#e8710a"/></marker><marker id="m6b7280" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#6b7280"/></marker><marker id="ma3a9b5" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#a3a9b5"/></marker></defs>
+  <path class="flow" data-pts='[[232,188],[326,188]]' d="M232,188 L326,188" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[506,176],[628,176]]' d="M506,176 L628,176" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[628,200],[506,200]]' d="M628,200 L506,200" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[460,140],[460,106]]' d="M460,140 L460,106" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[232,530],[326,530]]' d="M232,530 L326,530" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[506,518],[628,518]]' d="M506,518 L628,518" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[628,542],[506,542]]' d="M628,542 L506,542" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[460,578],[460,628]]' d="M460,578 L460,628" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[888,173],[990,173]]' d="M888,173 L990,173" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[990,197],[888,197]]' d="M990,197 L888,197" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[888,271.5],[990,271.5]]' d="M888,271.5 L990,271.5" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[990,295.5],[888,295.5]]' d="M990,295.5 L888,295.5" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[888,362],[990,362]]' d="M888,362 L990,362" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[990,386],[888,386]]' d="M990,386 L888,386" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[888,452.5],[990,452.5]]' d="M888,452.5 L990,452.5" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[990,476.5],[888,476.5]]' d="M990,476.5 L888,476.5" stroke="#6b7280" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m6b7280)"/>
+  <path class="flow" data-pts='[[734,592],[734,628]]' d="M734,592 L734,628" stroke="#a3a9b5" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ma3a9b5)"/>
+  <path class="flow" data-pts='[[782,628],[782,592]]' d="M782,628 L782,592" stroke="#a3a9b5" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ma3a9b5)"/>
+</svg>
 </body></html>
