@@ -154,7 +154,7 @@ ${box(A.x0, L1.y0, A.x1, L1.y1, "Agent platform", "Claude, Defakto or your own")
 ${box(B.x0, L1.y0, B.x1, L1.y1, "triage-bot", "an agent on its own")}
 ${box(D.x0, L1.y0, D.x1, L1.y1, "AWS or Google Cloud", "temporary cloud credentials")}
 ${box(D.x0, KC.y0, D.x1, KC.y1, "Keycloak, Entra ID<br>or Ory Hydra", "a token your apps already trust")}
-${box(E.x0, L1.y0, E.x1, L1.y1, "MCP servers", "APIs, Kubernetes, your apps", "", "padding:0 14px")}
+${box(E.x0, L1.y0, E.x1, L1.y1, "MCP servers", "APIs, Kubernetes, cloud, your apps", "", "padding:0 14px")}
 
 ${box(A.x0, L3.y0, A.x1, L3.y1, "Your identity provider", "Okta, Entra ID or your own · Alice signs in once")}
 ${box(B.x0, L3.y0, B.x1, L3.y1, "desk-agent", "an app acting for Alice")}
