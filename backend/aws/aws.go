@@ -24,6 +24,13 @@
 // and,
 // if session_tags is set, "https://aws.amazon.com/tags" with principal tags
 // taken from the agent's claims.
+//
+// For a person (an ID-JAG request) the token instead has sub
+// "person@<identity provider>:<user>", subject_type "person", client_id and
+// act.sub naming the client acting for the person, idjag_* claims, and
+// "https://aws.amazon.com/source_identity" = the user, so CloudTrail records
+// the person in every session (including chained ones). The role must come
+// from the policy's aws_role_arn, never from role_arn.
 package aws
 
 import (
@@ -70,6 +77,7 @@ const (
 	rolesClaim          = "https://aws.amazon.com/roles"
 	durationClaim       = "https://aws.amazon.com/session_duration"
 	sessionNameClaim    = "https://aws.amazon.com/role_session_name"
+	sourceIdentityClaim = "https://aws.amazon.com/source_identity"
 	maxSessionPolicy    = 2048
 )
 
@@ -86,9 +94,11 @@ type Config struct {
 	RoleARN string `yaml:"role_arn"`
 	// Output is "credentials" (default) or "web_identity_token".
 	Output string `yaml:"output"`
-	// SessionTags names agent attributes sent as session tags (principal
-	// tags): workspace, agent_id, registration, tenant, policy. The role's
-	// trust policy must allow sts:TagSession.
+	// SessionTags names attributes sent as session tags (principal tags):
+	// of agents workspace, agent_id, registration, tenant; of people user,
+	// client, identity_provider; of both policy. A tag that does not apply
+	// to the request (or is empty) is left out. The role's trust policy must
+	// allow sts:TagSession.
 	SessionTags []string `yaml:"session_tags"`
 	// TransitiveTags marks the session tags transitive (role chaining).
 	TransitiveTags bool `yaml:"transitive_tags"`
@@ -119,6 +129,10 @@ var (
 	tagValue   = regexp.MustCompile(`[^\p{L}\p{Z}\p{N}_.:/=+\-@]`)
 	tagSources = map[string]string{"workspace": "wag_workspace", "agent_id": "wag_agent_id", "registration": "wag_registration",
 		"tenant": "wag_tenant", "policy": "wag_policy"}
+	// personTags are the session tags of a person's session.
+	personTags = map[string]bool{"user": true, "client": true, "identity_provider": true, "policy": true}
+	// sourceIdentity is what STS accepts as a source identity.
+	sourceIdentity = regexp.MustCompile(`^[\w+=,.@-]{2,256}$`)
 )
 
 // New validates the configuration.
@@ -165,8 +179,8 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 		return nil, fmt.Errorf("aws: output must be credentials or web_identity_token (got %q)", cfg.Output)
 	}
 	for _, t := range cfg.SessionTags {
-		if _, ok := tagSources[t]; !ok {
-			return nil, fmt.Errorf("aws: unknown session tag %q (known: workspace, agent_id, registration, tenant, policy)", t)
+		if _, ok := tagSources[t]; !ok && !personTags[t] {
+			return nil, fmt.Errorf("aws: unknown session tag %q (known: workspace, agent_id, registration, tenant, policy, user, client, identity_provider)", t)
 		}
 	}
 	return &Backend{
@@ -177,6 +191,16 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 
 // Name implements backend.Backend.
 func (b *Backend) Name() string { return b.name }
+
+// SupportsPeople implements backend.PeopleSupporter: a person gets a session
+// of the policy's role whose web identity token names the person
+// ("person@<identity provider>:<user>") and the client, and whose source
+// identity is the user.
+func (b *Backend) SupportsPeople() bool { return true }
+
+// PeopleParam names the policy parameter a policy for people must set, so a
+// person never gets the agents' default role_arn.
+func (b *Backend) PeopleParam() string { return "aws_role_arn" }
 
 // ReservedAudiences implements backend.AudienceReserver: a gateway access
 // token for the STS audience would be a web identity token for every role
@@ -252,9 +276,22 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	if err := b.CheckPolicy(req.Policy, req.TTL, req.Params); err != nil {
 		return nil, err
 	}
+	if (req.Person == nil) == (req.Grant == nil) {
+		return nil, errors.New("aws: a request names exactly one agent or person")
+	}
 	role := b.cfg.RoleARN
 	if r := req.Params["aws_role_arn"]; r != "" {
 		role = r
+	}
+	if p := req.Person; p != nil {
+		if p.User == "" || p.ClientID == "" || p.IdentityProvider == "" {
+			return nil, errors.New("aws: person request without user, client or identity provider")
+		}
+		if req.Params["aws_role_arn"] == "" {
+			// The configuration check refuses such a policy; never fall
+			// back to the agents' role.
+			return nil, fmt.Errorf("aws: policy %q for people has no params.aws_role_arn", req.Policy)
+		}
 	}
 	if b.cfg.Output == OutputWebIdentityToken {
 		// The token itself lives at most 5 minutes; sessions the agent
@@ -312,12 +349,16 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	}, nil
 }
 
-// SessionName derives RoleSessionName from the agent:
+// SessionName derives RoleSessionName from the agent or person (see
+// personSessionName). For an agent:
 // "<registration>@<agent_id>.<hash>", where the hash covers the registration
 // and the full subject, so two agents never share a session name however the
 // parts are shortened. The agent_id part (dropped if it has characters STS
 // does not allow) only makes CloudTrail easier to read.
 func SessionName(req *backend.Request) string {
+	if req.Person != nil {
+		return personSessionName(req.Person)
+	}
 	h := sha256.Sum256([]byte(backend.AgentSubject(req)))
 	sum := hex.EncodeToString(h[:8])
 	reg := sessionChar.ReplaceAllString(req.Registration, "-")
@@ -337,10 +378,102 @@ func SessionName(req *backend.Request) string {
 	return reg + "@" + id + sum // at most 20+1+25+16 = 62 characters
 }
 
+// personSessionName is "<user>+<client>.<hash>": the user name, the client
+// ID without its scheme and with characters STS does not allow replaced by
+// '-', each shortened, and a hash of the person's subject and the full
+// client ID, so two people (or one person through two clients) never share
+// a session name however the parts are shortened. '+' (never in an agent's
+// registration) tells people's sessions from agents' in CloudTrail.
+func personSessionName(p *backend.Person) string {
+	h := sha256.Sum256([]byte(backend.PersonSubject(p) + "\x00" + p.ClientID))
+	sum := hex.EncodeToString(h[:8])
+	user := sessionChar.ReplaceAllString(p.User, "-")
+	if len(user) > 24 {
+		user = user[:24]
+	}
+	client := p.ClientID
+	for _, scheme := range []string{"https://", "http://"} {
+		if len(client) >= len(scheme) && strings.EqualFold(client[:len(scheme)], scheme) {
+			client = client[len(scheme):]
+		}
+	}
+	client = strings.Trim(sessionChar.ReplaceAllString(client, "-"), "-")
+	if len(client) > 21 {
+		client = strings.TrimRight(client[:21], "-.")
+	}
+	if client != "" {
+		client += "."
+	}
+	return user + "+" + client + sum // at most 24+1+22+16 = 63 characters
+}
+
+// SourceIdentity is the source identity of a person's session: the local
+// user name, which STS records in CloudTrail for every action of the
+// session and of sessions chained from it. A one-character name gets a '+'
+// (never part of a user name), as STS needs at least two characters.
+func SourceIdentity(p *backend.Person) (string, error) {
+	s := p.User
+	if len(s) == 1 {
+		s += "+"
+	}
+	// User names are [a-z0-9._-], so this only guards against a change
+	// there: never rewrite a person's identity, refuse it.
+	if !sourceIdentity.MatchString(s) || strings.HasPrefix(strings.ToLower(s), "aws:") {
+		return "", fmt.Errorf("aws: user name %q cannot be an AWS source identity", p.User)
+	}
+	return s, nil
+}
+
+// personClaims are the claims describing a person and the client acting
+// for them.
+func personClaims(req *backend.Request) (map[string]any, error) {
+	p := req.Person
+	si, err := SourceIdentity(p)
+	if err != nil {
+		return nil, err
+	}
+	c := map[string]any{
+		"subject_type": "person", "client_id": p.ClientID, "act": map[string]string{"sub": p.ClientID},
+		"idjag_identity_provider": p.IdentityProvider, "idjag_iss": p.Issuer, "idjag_sub": p.Subject,
+		"idjag_user": p.User, "idjag_policy": req.Policy, "idjag_resource": req.Resource,
+		sourceIdentityClaim: si,
+	}
+	if p.Tenant != "" {
+		c["idjag_tenant"] = p.Tenant
+	}
+	if p.EmailLink != "" {
+		c["idjag_email_link"] = p.EmailLink
+	}
+	return c, nil
+}
+
+// tagValues are the values session tags may take for this request, by
+// session_tags name.
+func tagValues(req *backend.Request, c map[string]any) map[string]string {
+	if p := req.Person; p != nil {
+		return map[string]string{"user": p.User, "client": p.ClientID, "identity_provider": p.IdentityProvider, "policy": req.Policy}
+	}
+	v := map[string]string{}
+	for t, claim := range tagSources {
+		v[t], _ = c[claim].(string)
+	}
+	return v
+}
+
 func (b *Backend) webIdentityToken(req *backend.Request, role string, life time.Duration) (string, error) {
 	now := b.now()
-	c := backend.AgentClaims(req)
-	c["iss"], c["sub"], c["aud"] = b.issuer, backend.AgentSubject(req), b.cfg.Audience
+	var c map[string]any
+	if req.Person != nil {
+		var err error
+		if c, err = personClaims(req); err != nil {
+			return "", err
+		}
+		c["sub"] = backend.PersonSubject(req.Person)
+	} else {
+		c = backend.AgentClaims(req)
+		c["sub"] = backend.AgentSubject(req)
+	}
+	c["iss"], c["aud"] = b.issuer, b.cfg.Audience
 	c["iat"], c["nbf"], c["exp"], c["jti"] = now.Unix(), now.Unix(), now.Add(life).Unix(), randomID()
 	c[rolesClaim] = []string{role}
 	c[durationClaim] = int64(min(max(req.TTL, minDuration), maxDuration) / time.Second)
@@ -348,15 +481,21 @@ func (b *Backend) webIdentityToken(req *backend.Request, role string, life time.
 	if len(b.cfg.SessionTags) > 0 {
 		tags := map[string][]string{}
 		keys := []string{}
+		values := tagValues(req, c)
+		who := "agent's"
+		if req.Person != nil {
+			who = "person's"
+		}
 		for _, t := range b.cfg.SessionTags {
-			v, _ := c[tagSources[t]].(string)
+			v := values[t]
 			if v == "" {
 				continue
 			}
-			// Never rewrite a value: two different workspaces must not end
-			// up with the same tag. Refuse what AWS cannot carry instead.
+			// Never rewrite a value: two different workspaces (or clients)
+			// must not end up with the same tag. Refuse what AWS cannot
+			// carry instead.
 			if tagValue.MatchString(v) || utf8.RuneCountInString(v) > 256 {
-				return "", fmt.Errorf("aws: the agent's %s cannot be a session tag value (characters or length); remove it from session_tags", t)
+				return "", fmt.Errorf("aws: the %s %s cannot be a session tag value (characters or length); remove it from session_tags", who, t)
 			}
 			tags["wag_"+t] = []string{v}
 			keys = append(keys, "wag_"+t)

@@ -105,6 +105,17 @@ func AgentClaims(req *Request) map[string]any {
 // keeps agents of different registrations apart even if their subjects match.
 func AgentSubject(req *Request) string { return req.Registration + ":" + req.Agent.Subject }
 
+// PersonSubjectPrefix starts PersonSubject. '@' never appears in a
+// registration, identity provider or user name, so a person's subject is
+// never an agent's "<registration>:<agent sub>".
+const PersonSubjectPrefix = "person@"
+
+// PersonSubject is the subject of a per-person JWT the gateway signs for a
+// downstream system that also trusts its per-agent JWTs by subject (AWS):
+// "person@<identity provider>:<user>". Neither the identity provider name
+// nor the user name contains ':' or '@'.
+func PersonSubject(p *Person) string { return PersonSubjectPrefix + p.IdentityProvider + ":" + p.User }
+
 // Backend issues tokens.
 type Backend interface {
 	Name() string
