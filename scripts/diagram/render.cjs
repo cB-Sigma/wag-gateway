@@ -159,7 +159,7 @@ ${lab(GOX + 8, 176, "signed ID", "l", C.agent)}
 ${lab(GOX + 8, 666, "signed ID", "l", C.person)}
 ${lab(BACKX - 8, 176, "short-lived<br>credential", "r", C.agent)}
 ${lab(BACKX - 8, 648, "short-lived<br>credential", "r", C.person)}
-${lab(768, GW.y1 + 12, "asks", "l", C.head)}
+${lab(768, GW.y1 + 12, "asks: allowed?", "l", C.head)}
 ${lab(1130 - 10, midY(TOPROW) - 28, "uses it", "c", C.agent)}
 ${lab(1130 - 10, midY(BOTROW) - 28, "uses it", "c", C.person)}
 
