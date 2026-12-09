@@ -277,7 +277,11 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, log, backend.ToOAuth(err), start)
 		return
 	}
-	if tok.ExpiresIn <= 0 || tok.AccessToken == "" || tok.ExpiresIn > dec.TTL+time.Minute {
+	if tok.LifetimeSetDownstream && tok.ExpiresIn > dec.TTL+time.Minute {
+		log.Info("downstream token outlives the policy TTL; its lifetime is set by the downstream identity system",
+			"expires_in", tok.ExpiresIn.String(), "policy_ttl", dec.TTL.String())
+	}
+	if tok.ExpiresIn <= 0 || tok.AccessToken == "" || (!tok.LifetimeSetDownstream && tok.ExpiresIn > dec.TTL+time.Minute) {
 		s.refuse(w, log, &wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
 			Err: fmt.Errorf("backend returned an empty token or a lifetime (%s) outside the policy's %s", tok.ExpiresIn, dec.TTL)}, start)
 		return
