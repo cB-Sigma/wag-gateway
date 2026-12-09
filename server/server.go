@@ -356,7 +356,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)
 
-	log, e := s.external(r.Context(), log, dec, agentSubject(g), "wag")
+	log, e := s.external(r.Context(), log, dec, agentSubject(g), "wag", nil)
 	if e != nil {
 		s.refuse(w, log, e, start)
 		return

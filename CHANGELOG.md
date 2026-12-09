@@ -5,12 +5,47 @@ release a version without one and puts GitHub's generated list of pull
 requests after it. Use `###` and below inside a section. Changes not yet released go under
 `## Unreleased`; rename it to the version before releasing.
 
-## Unreleased
+## v0.3.1
 
-- Install from prebuilt releases: a new [Install](https://cb-sigma.github.io/wag-gateway/install/) page, and an
-  install script (`scripts/install.sh`) that checks each binary against `SHA256SUMS`. The README and the quick start
-  now use the release binaries or the container image; building from source moved to `CONTRIBUTING.md`.
+### Security hardening: external policy (AuthZEN / OPA)
+
+An audit of the external policy step. It already failed closed on misconfiguration and errors, asked about the
+exact resource the token names (other spellings are refused before the PDP is asked) and the granted scopes, and
+had no issuance path around it. These changes close the gaps it found.
+
+- **The PDP is asked about everything the credential is issued with.** The request now carries the policy's
+  `params` (the Vault role or policies, AWS role, Google service account, Entra or upstream scope) and, for a
+  policy's SSH resource, every principal `/ssh/sign` may sign for and the certificate lifetime
+  (`resource.properties.ssh_principals`, `ssh_ttl`). Before, a PDP saw only the policy's name, so a rule about
+  which role or principals may be used had to restate the gateway's configuration.
+- **`/ssh/sign` asks the PDP again** for each certificate (`action.name` `sign_ssh_certificate`), with its exact
+  principals and lifetime. Before, only the access token was checked, so a configuration change between issuing
+  the token and signing could sign principals the PDP never saw.
+- **A person's identity at the identity provider** (`idp_issuer`, `idp_subject`, `tenant`, and `linked_by`:
+  `subject` or `email`) is in the request and the cache key, so a decision is never reused for another identity
+  linked to the same user. The same subject is sent at issuance and at `/ssh/sign` (except `entra_azp`, known only
+  at issuance). No email address, or anything derived from one, is sent.
+- **`context.max_token_ttl`** gives the longest lifetime the credential may have; it differs from `token_ttl` for
+  backends whose downstream system sets the lifetime (Entra, and `upstream` with `accept_downstream_lifetime`).
+- **Load:** a new `max_concurrent` setting (default 64) bounds the requests the gateway waits on per PDP. With
+  `cache_ttl`, identical requests in flight share one call, which is cancelled when no request is waiting for it,
+  so clients that hang up can't keep the PDP busy. Requests with invalid UTF-8 are refused.
+- **An `external_policies` entry that no policy uses stops the gateway from starting** (most likely a forgotten
+  `external_policy`). **This can refuse a configuration that started on v0.3.0.**
+
+[External policy](https://cb-sigma.github.io/wag-gateway/external-policy/) documents what the PDP is asked and why
+nothing is issued without it. Review PDP rules that rely on the exact request shape: `resource.properties` now has
+`params`, the person subject has new fields, and `entra_oid`/`entra_azp` are kept.
+
+### Install from prebuilt releases
+
+- A new [Install](https://cb-sigma.github.io/wag-gateway/install/) page, and an install script
+  (`scripts/install.sh`) that checks each binary against `SHA256SUMS`; their build provenance can be verified
+  with `gh attestation verify --signer-workflow`. The README and the quick start use the release binaries or the
+  container image; building from source moved to `CONTRIBUTING.md`.
 - `wag-gateway version` and `wag version` print the module version when installed with `go install`.
+- Release candidates (`-rc.N`) are published as prereleases and don't get the image's `latest` tag. After each
+  release, the workflow runs the quick start with the published binaries and image and checks their provenance.
 
 ## v0.3.0
 

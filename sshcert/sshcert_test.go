@@ -301,3 +301,49 @@ func TestSignForPeople(t *testing.T) {
 		t.Fatal("ssh_principals accepted on a policy for people")
 	}
 }
+
+// A rule that names an external policy is never signed for without asking
+// it: a refusal or an unreachable PDP stops the signature, and a handler
+// without the check refuses outright. The check sees the deduplicated
+// principals that will be signed.
+func TestExternalPolicyAtSign(t *testing.T) {
+	h, fs, mint := setup(t, map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "deploy, ops, deploy"})
+	eng := h.Policy()
+	r, _ := eng.Rule("shell")
+	rules := []policy.Rule{*r}
+	rules[0].ExternalPolicy = "pdp"
+	withPDP, err := policy.New(rules, map[string]bool{"acme": true}, map[string]bool{"default": true}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Policy = func() *policy.Engine { return withPDP }
+	key := pubKey(t)
+	tok := mint("w1", res, "shell")
+
+	if code, _ := call(h, tok, `{"public_key":"`+key+`"}`); code != 500 || fs.got != nil {
+		t.Fatalf("no check configured: %d, signed %v", code, fs.got)
+	}
+	var asked []string
+	answer, down := "no", false
+	h.External = func(_ context.Context, _ *policy.Rule, _ *jwtbackend.Claims, p []string, _ time.Duration) (string, bool) {
+		asked = p
+		if answer == "yes" {
+			return "", false
+		}
+		return answer, down
+	}
+	if code, body := call(h, tok, `{"public_key":"`+key+`"}`); code != 403 || body["error"] != "access_denied" || fs.got != nil {
+		t.Fatalf("PDP no: %d %v", code, body)
+	}
+	if strings.Join(asked, ",") != "deploy,ops" {
+		t.Fatalf("asked about %v", asked)
+	}
+	down = true
+	if code, body := call(h, tok, `{"public_key":"`+key+`"}`); code != 503 || body["error"] != "temporarily_unavailable" || fs.got != nil {
+		t.Fatalf("PDP down: %d %v", code, body)
+	}
+	answer = "yes"
+	if code, body := call(h, tok, `{"public_key":"`+key+`"}`); code != 200 || strings.Join(fs.got.Principals, ",") != "deploy,ops" {
+		t.Fatalf("PDP yes: %d %v %v", code, body, fs.got)
+	}
+}

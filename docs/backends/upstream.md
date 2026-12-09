@@ -114,8 +114,9 @@ The re-signed assertion for a person:
   an agent's `<registration>:<agent sub>` (whose part before the first `:` is a registration name).
 - `subject_type: person`, `client_id` and `act.sub` = the client acting for the person, `idjag_identity_provider`,
   `idjag_iss`, `idjag_sub` (the person's subject at their identity provider), `idjag_tenant` (multi-tenant identity
-  providers), `idjag_user`, `idjag_policy`, `idjag_resource`, `idjag_email_link` (an opaque id, when the person was
-  linked by email), and `scope` = the scope sent upstream (the granted scopes within `upstream_scope`).
+  providers), `idjag_user`, `idjag_policy`, `idjag_resource`, `idjag_email_link` (when the person was linked by
+  email: an id of the link, never the address; a pseudonym, not a secret, since it is an unkeyed hash and a guessed
+  address can be confirmed), and `scope` = the scope sent upstream (the granted scopes within `upstream_scope`).
 - The same `iss`, key, `aud`, lifetime (`assertion.lifetime`, at most 5m) and fresh `jti` as an agent's. Only `sub`
   and `subject_type` tell a person from an agent, so the upstream's links or trust relationships must be per subject.
 

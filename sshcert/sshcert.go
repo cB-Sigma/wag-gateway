@@ -159,6 +159,10 @@ type Handler struct {
 	IdentityProviderAllows func(idp, issuer, tenant, client string) bool
 	Log                    func(msg string, args ...any)
 	Now                    func() time.Time
+	// External asks the rule's external policy, if any, about this exact
+	// certificate. It returns "" to allow; otherwise a refusal, and whether
+	// the policy decision point could not be reached.
+	External func(ctx context.Context, rule *policy.Rule, c *jwtbackend.Claims, principals []string, ttl time.Duration) (refusal string, unavailable bool)
 }
 
 // DefaultTTL is used when a policy sets no ssh_ttl.
@@ -239,7 +243,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "access_denied", werr)
 		return
 	}
-	principals := allowed
+	principals := dedupe(allowed)
 	if len(body.Principals) > 0 {
 		for _, p := range body.Principals {
 			if !contains(allowed, p) {
@@ -263,6 +267,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ttl < time.Second {
 		writeErr(w, http.StatusUnauthorized, "invalid_token", "the access token is about to expire")
 		return
+	}
+	if rule.ExternalPolicy != "" && h.External == nil {
+		// Never sign without the external policy the rule names.
+		h.log("ssh sign refused", append([]any{"reason", "external policy check not configured"}, who...)...)
+		writeErr(w, http.StatusInternalServerError, "server_error", "the external policy cannot be checked")
+		return
+	}
+	if h.External != nil {
+		if refusal, unavailable := h.External(r.Context(), rule, claims, principals, ttl); refusal != "" {
+			h.log("ssh sign refused", append([]any{"reason", refusal}, who...)...)
+			if unavailable {
+				w.Header().Set("Retry-After", "1")
+				writeErr(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the external policy could not be reached; retry later")
+				return
+			}
+			writeErr(w, http.StatusForbidden, "access_denied", "the external policy does not allow this certificate")
+			return
+		}
 	}
 	cert, err := signer.Sign(r.Context(), &SignRequest{
 		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), Principals: principals, TTL: ttl, KeyID: keyID,

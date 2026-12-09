@@ -325,6 +325,7 @@ Policy decision points asked after a gateway policy allows a request. They can o
 | `external_policies[].cert_file` | none | mTLS client certificate (with `key_file`). |
 | `external_policies[].key_file` | none | mTLS client key (with `cert_file`). |
 | `external_policies[].cache_ttl` | off | Cache "allow" decisions for identical requests; at most `60s`. "Deny" is never cached. |
+| `external_policies[].max_concurrent` | `64` | Requests in flight to this PDP, `1` to `1024`. A request that finds no free slot within `timeout` is refused like an unreachable PDP (`503` for agents). With `cache_ttl`, identical requests in flight share one answer. |
 
 ## Backend configuration
 
