@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,13 +80,20 @@ func checkCert(c *Certificate, pub ssh.PublicKey, principals []string, notAfter 
 		return errors.New("not a user certificate")
 	case !bytes.Equal(cert.Key.Marshal(), pub.Marshal()):
 		return errors.New("certificate is for a different key")
-	case strings.Join(cert.ValidPrincipals, ",") != strings.Join(principals, ","):
+	case !sameSet(cert.ValidPrincipals, principals):
 		return fmt.Errorf("certificate principals %v differ from the requested %v", cert.ValidPrincipals, principals)
 	case cert.ValidBefore == ssh.CertTimeInfinity || time.Unix(int64(min(cert.ValidBefore, uint64(1<<62))), 0).After(notAfter):
 		return errors.New("certificate outlives the allowed lifetime")
 	}
 	c.parsed = cert
 	return nil
+}
+
+func sameSet(a, b []string) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }
 
 // CheckPolicy validates SSH params of a rule at startup.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,12 @@ func TestSign(t *testing.T) {
 	if strings.Join(fs.got.Principals, ",") != "ops" || fs.got.TTL != 2*time.Minute || fs.got.KeyID != "wag:acme:agent/1" {
 		t.Fatalf("%+v", fs.got)
 	}
+	// Vault may return principals in another order.
+	fs.mutate = func(c *ssh.Certificate) { slices.Reverse(c.ValidPrincipals) }
+	if code, body := call(h, mint("w1", res, "shell"), `{"public_key":"`+key+`","principals":["deploy","ops"]}`); code != 200 {
+		t.Fatalf("reordered principals: %d %v", code, body)
+	}
+	fs.mutate = nil
 	// Default: all principals of the policy.
 	code, _ = call(h, mint("w1", res, "shell"), `{"public_key":"`+key+`"}`)
 	if code != 200 || strings.Join(fs.got.Principals, ",") != "deploy,ops" {

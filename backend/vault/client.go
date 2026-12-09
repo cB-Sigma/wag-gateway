@@ -185,9 +185,14 @@ func (s *selfToken) get(ctx context.Context) (string, error) {
 
 // invalidate drops the cached token so the next call logs in again, at most
 // once every 30 seconds (a plain ACL denial must not cause a login storm).
-func (s *selfToken) invalidate() bool {
+// tok is the token that was refused: if another request already replaced
+// it, the caller simply retries with the new one.
+func (s *selfToken) invalidate(tok string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.token != tok {
+		return true
+	}
 	if !s.lastLogin.IsZero() && s.now().Sub(s.lastLogin) < 30*time.Second {
 		return false
 	}
