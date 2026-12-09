@@ -18,13 +18,14 @@ const icon = (name, color) => {
 const badge = (t) => `<span class="badge">${t}</span>`;
 const n = (i) => `<span class="num">${i}</span>`;
 
-const W = 1450, H = 680;
+const W = 1620, H = 680;
 const laneH = 260, laneY = [20, 400];               // two lanes; the resources strip sits between them
 const strip = { x: 20, y: 296, w: 580, h: 88 };
-const iss = { x: 40, w: 200, dy: 52, h: 180 };       // who issues the ID
-const agent = { x: 330, w: 200, h: 130, dy: [86, 56] };  // who presents it (lane A lower, lane B higher)
+const iss = { x: 40, w: 192, dy: 52, h: [140, 162] };  // who issues the ID (per lane)
+const agent = { x: 344, w: 196, h: 130, dy: [86, 56] };  // who presents it (lane A lower, lane B higher)
 const gw = { x: 640, y: 30, w: 380, h: 630 };
-const sys = { x: 1170, w: 250 };
+const sys = { x: 1350, w: 250 };
+const pdp = { x: 1100, y: 214, w: 200, h: 120 };     // your own policy engine (optional)
 
 const lanes = [
   { label: `An agent working <b>on its own</b> <span class="proto">(WAG)</span>`,
@@ -90,7 +91,7 @@ ${lanes.map((l, i) => {
   const y = laneY[i];
   return `<div class="lane" style="top:${y}px; height:${laneH}px"></div>
 <div class="lanelabel" style="top:${y + 14}px">${l.label}</div>
-<div class="box" style="left:${iss.x}px; top:${y + iss.dy}px; width:${iss.w}px; height:${iss.h}px">${l.iss}</div>
+<div class="box" style="left:${iss.x}px; top:${y + iss.dy}px; width:${iss.w}px; height:${iss.h[i]}px">${l.iss}</div>
 <div class="box" style="left:${agent.x}px; top:${y + agent.dy[i]}px; width:${agent.w}px; height:${agent.h}px">${l.agent}</div>`;
 }).join("")}
 
@@ -100,12 +101,16 @@ ${resources.map(([t, ic], j) => `<div class="item" style="left:${strip.x + 12 + 
 
 <div class="box gw" style="left:${gw.x}px; top:${gw.y}px; width:${gw.w}px; height:${gw.h}px">
   <h1>wag-gateway</h1>
-  <div class="sec"><div class="h">${n(3)}Checks</div>the ID is genuine, not expired and not reused; for a person, also which app is asking</div>
-  <div class="sec"><div class="h">${n(3)}then your rules</div>which agent, or which person with which app, may get what</div>
-  <div class="sec"><div class="h">${n(4)}Credential</div>asks Vault, Entra, AWS and others for a short-lived credential, or signs its own token</div>
-  <div class="sec" style="margin-bottom:0"><div class="h">Audit</div>who got what:<br><span class="log">agent triage-bot</span><br><span class="log">Alice via desk-agent</span></div>
+  <div class="sec"><div class="h">${n(3)}Checks</div>the ID is genuine, not expired, not reused; for a person, also the app</div>
+  <div class="sec"><div class="h">Your rules</div>which agent, or which person with which app, may get what; optionally also your own policy engine</div>
+  <div class="sec"><div class="h">${n(4)}Credential</div>a short-lived one from Vault, Entra, AWS and others, or its own signed token</div>
+  <div class="sec" style="margin-bottom:0"><div class="h">Audit</div><span class="log">agent triage-bot</span><br><span class="log">Alice via desk-agent</span></div>
 </div>
 
+<div class="box" style="left:${pdp.x}px; top:${pdp.y}px; width:${pdp.w}px; height:${pdp.h}px; border-style:dashed">
+  <div class="t" style="font-size:16px">Your policy engine</div>
+  <div class="d" style="font-size:13.5px">optional; can only narrow your rules. OPA, Cedar, Cerbos… via AuthZEN</div>
+</div>
 <div class="group" style="left:${sys.x - 14}px; top:${gboxes[0].y - 42}px; width:${sys.w + 28}px; height:${gboxes[gboxes.length - 1].y + gboxes[gboxes.length - 1].h - gboxes[0].y + 56}px; background:#fff"></div>
 <div class="glabel" style="left:${sys.x}px; top:${gboxes[0].y - 30}px">Systems the gateway asks</div>
 ${gboxes.map((g) => `<div class="group" style="left:${sys.x}px; top:${g.y}px; width:${sys.w}px; height:${g.h}px"></div>
@@ -128,12 +133,14 @@ ${g.items.map(([t, ic], j) => `<div class="item" style="left:${sys.x + 12}px; to
       ? `<line x1="${a6x[0]}" y1="${ay + agent.h}" x2="${a6x[0]}" y2="${strip.y - 4}" marker-end="url(#a)"/>`
       : `<line x1="${a6x[1]}" y1="${ay}" x2="${a6x[1]}" y2="${strip.y + strip.h + 4}" marker-end="url(#a)"/>`}`;
     }).join("")}
-    <line x1="${gw.x + gw.w}" y1="300" x2="${sys.x - 18}" y2="300" marker-end="url(#a)"/>
-    <line x1="${sys.x - 14}" y1="400" x2="${gw.x + gw.w + 4}" y2="400" marker-end="url(#a)"/>
+    <line x1="${gw.x + gw.w}" y1="${pdp.y + 34}" x2="${pdp.x - 4}" y2="${pdp.y + 34}" marker-end="url(#a)"/>
+    <line x1="${pdp.x}" y1="${pdp.y + 86}" x2="${gw.x + gw.w + 4}" y2="${pdp.y + 86}" marker-end="url(#a)"/>
+    <line x1="${gw.x + gw.w}" y1="400" x2="${sys.x - 18}" y2="400" marker-end="url(#a)"/>
+    <line x1="${sys.x - 14}" y1="470" x2="${gw.x + gw.w + 4}" y2="470" marker-end="url(#a)"/>
   </g>
   <g stroke="#9aa5b1" stroke-width="1.8" fill="none" stroke-dasharray="6 5">
     <line x1="${gw.x}" y1="${laneY[0] + 70}" x2="${iss.x + iss.w + 4}" y2="${laneY[0] + 70}" marker-end="url(#g)"/>
-    <line x1="${gw.x}" y1="${laneY[1] + 214}" x2="${iss.x + iss.w + 4}" y2="${laneY[1] + 214}" marker-end="url(#g)"/>
+    <line x1="${gw.x}" y1="${laneY[1] + 200}" x2="${iss.x + iss.w + 4}" y2="${laneY[1] + 200}" marker-end="url(#g)"/>
   </g>
 </svg>
 
@@ -144,11 +151,13 @@ ${lanes.map((l, i) => {
 <div class="lbl" style="left:${agent.x + agent.w}px; width:${gw.x - agent.x - agent.w}px; top:${ay + 106}px">${n(5)}<span>credential</span></div>`;
 }).join("")}
 <div class="side" style="left:${agent.x - 70}px; top:${laneY[0] + 48}px">the gateway fetches the issuer's public keys</div>
-<div class="side" style="left:${agent.x - 70}px; top:${laneY[1] + 220}px">the gateway fetches the issuer's public keys</div>
+<div class="side" style="left:${agent.x - 70}px; top:${laneY[1] + 206}px">the gateway fetches the issuer's public keys</div>
 <div class="lbl" style="left:${a6x[0] + 8}px; top:${laneY[0] + agent.dy[0] + agent.h + 8}px">${n(6)}<span>uses it</span></div>
 <div class="lbl" style="left:${a6x[1] - 96}px; top:${strip.y + strip.h + 14}px">${n(6)}<span>uses it</span></div>
-<div class="lbl" style="left:${gw.x + gw.w}px; width:${sys.x - 14 - gw.x - gw.w}px; top:270px">${n(4)}<span>asks</span></div>
-<div class="lbl" style="left:${gw.x + gw.w}px; width:${sys.x - 14 - gw.x - gw.w}px; top:408px; font-size:13px">SSH certificate,<br>cloud credentials<br>or a token</div>
+<div class="lbl" style="left:${gw.x + gw.w}px; width:${pdp.x - gw.x - gw.w}px; top:${pdp.y + 6}px; font-size:13px">allowed?</div>
+<div class="lbl" style="left:${gw.x + gw.w}px; width:${pdp.x - gw.x - gw.w}px; top:${pdp.y + 92}px; font-size:13px">yes / no</div>
+<div class="lbl" style="left:${gw.x + gw.w}px; width:${sys.x - 14 - gw.x - gw.w}px; top:372px">${n(4)}<span>asks for a credential</span></div>
+<div class="lbl" style="left:${gw.x + gw.w}px; width:${sys.x - 14 - gw.x - gw.w}px; top:478px; font-size:13px">SSH certificate, cloud<br>credentials or a token</div>
 </body></html>`;
 
 (async () => {
