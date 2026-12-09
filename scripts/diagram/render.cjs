@@ -38,14 +38,14 @@ const CLOUD = { y0: BOT.y0 + 16, y1: BOT.y1 - 16 };
 const H = BOT.y1 + 24;
 const LEFTHALF = { x0: 48, x1: MID - 40 }, RIGHTHALF = { x0: MID + 40, x1: 1552 };
 
-// Left column: five systems, evenly spaced over the hub's height.
+// Left column: five systems, evenly spaced over the hub's height; the policy engine first, as it is asked first.
 const leftBoxes = [
+  { t: "Your policy engine:", d: "OPA, Cedar… via AuthZEN", out: ["allowed?"], back: "yes / no" },
   { t: "HashiCorp Vault", d: "secrets and SSH CA", key: true,
     out: ["asks for a credential", 3], back: "token or SSH certificate" },
   { t: "OpenBao", d: "secrets and SSH CA", out: ["asks for a credential"], back: "token or SSH certificate" },
   { t: "Keycloak", d: "identity provider", out: ["asks for a credential"], back: "Keycloak token" },
   { t: "Ory Hydra", d: "OAuth server", out: ["asks for a credential"], back: "Hydra token" },
-  { t: "Your policy engine:", d: "OPA, Cedar… via AuthZEN", out: ["allowed?"], back: "yes / no" },
 ];
 const lbH = 76, lbGap = (HUB.y1 - HUB.y0 - 5 * lbH) / 4;
 leftBoxes.forEach((b, i) => { b.y0 = HUB.y0 + i * (lbH + lbGap); b.y1 = b.y0 + lbH; });
@@ -220,11 +220,11 @@ ${svg}
 
 ${lab(xs.grey1 + 8, 137, `${num(1, 1)}<span class="tx">signed ID</span>`)}
 ${lab(xs.rust1 + 8, 137, `${num(1)}<span class="tx">signed ID naming Alice</span>`, "l", "r")}
-${lab(MID + 8, 137, `<span class="tx">fetches issuer public keys</span>`)}
+${lab(MID + 8, 131, `<span class="tx">the gateway fetches the<br>issuers' public keys</span>`)}
 
 ${lab(xs.grey4 - 8, 254, `<span class="tx">credential<br>back</span>${num(4, 1)}`, "r")}
 ${lab(xs.grey2 + 8, 254, `${num(2, 1)}<span class="tx">presents it</span>`)}
-${lab(xs.rust2 - 8, 254, `<span class="tx">presents it, then<br>its SSH public key</span>${num(2)}`, "r", "r")}
+${lab(xs.rust2 - 8, 254, `<span class="tx">presents it, then<br>an SSH public key</span>${num(2)}`, "r", "r")}
 ${lab(xs.rust4 + 8, 254, `${num(4)}<span class="tx">credential back</span>`, "l", "r")}
 ${lab(xs.rust5 - 8, 254, `<span class="tx">uses it</span>${num(5)}`, "r", "r")}
 
@@ -236,7 +236,7 @@ ${leftBoxes.map((b) => {
 }).join("\n")}
 
 ${rightBoxes.filter((b) => b.keys).map((b) =>
-  lab((HUB.x1 + RC.x0) / 2, (b.y0 + b.y1) / 2 - 19, `<span class="tx">fetch its public keys</span>`, "c")).join("\n")}
+  lab((HUB.x1 + RC.x0) / 2, (b.y0 + b.y1) / 2 - 34, `<span class="tx">fetch the gateway's<br>public keys</span>`, "c")).join("\n")}
 
 ${clouds.map((c) =>
   lab(c.down[0] - 8, SELF.y1 + 5, `<span class="tx">${c.down[1]}</span>`, "r") +

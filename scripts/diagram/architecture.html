@@ -45,11 +45,11 @@
 <div class="box " style="left:48px;top:168px;width:712px;height:72px"><div class="t">AI agent (triage-bot)</div><div class="d">works on its own; holds no stored keys</div></div>
 <div class="box solid" style="left:840px;top:168px;width:712px;height:72px"><div class="t">App or agent (desk-agent)</div><div class="d">acts for Alice; authenticates as itself; holds none of her passwords or keys</div></div>
 
-<div class="box key" style="left:48px;top:336px;width:300px;height:76px"><div class="t">HashiCorp Vault</div><div class="d">secrets and SSH CA</div></div>
-<div class="box " style="left:48px;top:434.5px;width:300px;height:76px"><div class="t">OpenBao</div><div class="d">secrets and SSH CA</div></div>
-<div class="box " style="left:48px;top:533px;width:300px;height:76px"><div class="t">Keycloak</div><div class="d">identity provider</div></div>
-<div class="box " style="left:48px;top:631.5px;width:300px;height:76px"><div class="t">Ory Hydra</div><div class="d">OAuth server</div></div>
-<div class="box " style="left:48px;top:730px;width:300px;height:76px"><div class="t">Your policy engine:</div><div class="d">OPA, Cedar… via AuthZEN</div></div>
+<div class="box " style="left:48px;top:336px;width:300px;height:76px"><div class="t">Your policy engine:</div><div class="d">OPA, Cedar… via AuthZEN</div></div>
+<div class="box key" style="left:48px;top:434.5px;width:300px;height:76px"><div class="t">HashiCorp Vault</div><div class="d">secrets and SSH CA</div></div>
+<div class="box " style="left:48px;top:533px;width:300px;height:76px"><div class="t">OpenBao</div><div class="d">secrets and SSH CA</div></div>
+<div class="box " style="left:48px;top:631.5px;width:300px;height:76px"><div class="t">Keycloak</div><div class="d">identity provider</div></div>
+<div class="box " style="left:48px;top:730px;width:300px;height:76px"><div class="t">Ory Hydra</div><div class="d">OAuth server</div></div>
 
 <div class="grp" style="left:1252px;top:336px;width:300px;height:470px"></div>
 <div class="cap" id="grpcap" style="left:1268px;top:350px">Your servers and APIs</div>
@@ -85,10 +85,10 @@
   <path d="M800,336 V76" stroke="#64748b" stroke-width="1.25" fill="none" stroke-dasharray="5 4"/>
   <line x1="800" y1="76" x2="761" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
   <line x1="800" y1="76" x2="839" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
-  <line x1="504" y1="362" x2="349" y2="362" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="348" y1="386" x2="503" y2="386" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="504" y1="460.5" x2="349" y2="460.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="348" y1="484.5" x2="503" y2="484.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="504" y1="362" x2="349" y2="362" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="348" y1="386" x2="503" y2="386" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+  <line x1="504" y1="460.5" x2="349" y2="460.5" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
+  <line x1="348" y1="484.5" x2="503" y2="484.5" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
   <line x1="504" y1="559" x2="349" y2="559" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
   <line x1="348" y1="583" x2="503" y2="583" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
   <line x1="504" y1="657.5" x2="349" y2="657.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
@@ -112,23 +112,23 @@
 
 <div class="lbl  al" style="left:412px;top:137px"><span class="num g">1</span><span class="tx">signed ID</span></div>
 <div class="lbl r al" style="left:1204px;top:137px"><span class="num">1</span><span class="tx">signed ID naming Alice</span></div>
-<div class="lbl  al" style="left:808px;top:137px"><span class="tx">fetches issuer public keys</span></div>
+<div class="lbl  al" style="left:808px;top:131px"><span class="tx">the gateway fetches the<br>issuers' public keys</span></div>
 
 <div class="lbl  ar" style="right:1068px;top:254px"><span class="tx">credential<br>back</span><span class="num g">4</span></div>
 <div class="lbl  al" style="left:648px;top:254px"><span class="num g">2</span><span class="tx">presents it</span></div>
-<div class="lbl r ar" style="right:648px;top:254px"><span class="tx">presents it, then<br>its SSH public key</span><span class="num">2</span></div>
+<div class="lbl r ar" style="right:648px;top:254px"><span class="tx">presents it, then<br>an SSH public key</span><span class="num">2</span></div>
 <div class="lbl r al" style="left:1068px;top:254px"><span class="num">4</span><span class="tx">credential back</span></div>
 <div class="lbl r ar" style="right:174px;top:254px"><span class="tx">uses it</span><span class="num">5</span></div>
 
-<div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:343px"><span class="num">3</span><span class="tx">asks for a credential</span></div><div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:390px"><span class="tx">token or SSH certificate</span></div>
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:441.5px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:488.5px"><span class="tx">token or SSH certificate</span></div>
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:540px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:587px"><span class="tx">Keycloak token</span></div>
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:638.5px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:685.5px"><span class="tx">Hydra token</span></div>
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:737px"><span class="tx">allowed?</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:784px"><span class="tx">yes / no</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:343px"><span class="tx">allowed?</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:390px"><span class="tx">yes / no</span></div>
+<div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:441.5px"><span class="num">3</span><span class="tx">asks for a credential</span></div><div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:488.5px"><span class="tx">token or SSH certificate</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:540px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:587px"><span class="tx">token or SSH certificate</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:638.5px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:685.5px"><span class="tx">Keycloak token</span></div>
+<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:737px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:784px"><span class="tx">Hydra token</span></div>
 
-<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:510.25px"><span class="tx">fetch its public keys</span></div>
-<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:617.75px"><span class="tx">fetch its public keys</span></div>
-<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:725.25px"><span class="tx">fetch its public keys</span></div>
+<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:495.25px"><span class="tx">fetch the gateway's<br>public keys</span></div>
+<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:602.75px"><span class="tx">fetch the gateway's<br>public keys</span></div>
+<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:710.25px"><span class="tx">fetch the gateway's<br>public keys</span></div>
 
 <div class="lbl  ar" style="right:1068px;top:835px"><span class="tx">its federated<br>credential</span></div><div class="lbl  al" style="left:584px;top:835px"><span class="tx">Entra token</span></div>
 <div class="lbl  ar" style="right:844px;top:835px"><span class="tx">web identity<br>token it signs</span></div><div class="lbl  al" style="left:844px;top:835px"><span class="tx">temporary<br>credentials</span></div>
