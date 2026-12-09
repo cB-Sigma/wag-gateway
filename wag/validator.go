@@ -3,16 +3,20 @@ package wag
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -252,12 +256,14 @@ func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error)
 	if hdr.kidSet && !hdr.kidOK {
 		return nil, platformErr(ReasonKeyNotFound, "assertion kid must be a non-empty string", nil)
 	}
-	jws, err := jose.ParseSignedCompact(assertion, allAlgorithms)
-	if err != nil || len(jws.Signatures) != 1 {
-		return nil, platformErr(ReasonMalformed, "assertion is not a valid compact JWS", err)
-	}
+	// decode has already checked the three segments are strict base64url.
+	// The signature is verified with the standard library over the exact
+	// signing input, so unknown header members (a numeric nonce, say) are
+	// ignored as the contract requires.
+	dot := strings.LastIndexByte(assertion, '.')
+	sig, _ := base64.RawURLEncoding.Strict().DecodeString(assertion[dot+1:])
 	// 8-9. key selection and signature.
-	if err := v.verify(ctx, reg, jws, hdr); err != nil {
+	if err := v.verify(ctx, reg, []byte(assertion[:dot]), sig, hdr); err != nil {
 		return nil, err
 	}
 	// 10-15. claims.
@@ -269,14 +275,6 @@ func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error)
 	g.KeyID = hdr.kid
 	return g, nil
 }
-
-var allAlgorithms = func() []jose.SignatureAlgorithm {
-	var out []jose.SignatureAlgorithm
-	for _, a := range supportedAlgorithms {
-		out = append(out, a)
-	}
-	return out
-}()
 
 type header struct {
 	alg      string
@@ -420,7 +418,7 @@ func (v *Validator) match(iss string, c claimSet) (*Registration, error) {
 	}
 }
 
-func (v *Validator) verify(ctx context.Context, reg *Registration, jws *jose.JSONWebSignature, h header) error {
+func (v *Validator) verify(ctx context.Context, reg *Registration, input, sig []byte, h header) error {
 	if h.kidSet && !h.kidOK {
 		return platformErr(ReasonKeyNotFound, "assertion kid must be a non-empty string", nil)
 	}
@@ -451,11 +449,59 @@ func (v *Validator) verify(ctx context.Context, reg *Registration, jws *jose.JSO
 		return platformErr(ReasonKeyNotFound, "assertion has no kid and several keys of the issuer fit its algorithm", nil)
 	}
 	for _, k := range candidates {
-		if _, err := jws.Verify(k.Key); err == nil {
+		if verifySignature(k.Key, h.alg, input, sig) {
 			return nil
 		}
 	}
 	return platformErr(ReasonSignatureInvalid, "assertion signature is invalid", nil)
+}
+
+// verifySignature checks a JWS signature with the standard library: ECDSA
+// signatures are the fixed-size r||s, RSA signatures are exactly the modulus
+// length, and PS256 uses SHA-256, MGF1-SHA-256 and a 32-byte salt (the hash
+// length), as the oauth-wag contract requires.
+func verifySignature(key any, alg string, input, sig []byte) bool {
+	if !keyFitsAlg(key, alg) { // also checked during key selection; kept here as a guard
+		return false
+	}
+	switch k := key.(type) {
+	case *ecdsa.PublicKey:
+		size := (k.Curve.Params().BitSize + 7) / 8
+		if len(sig) != 2*size {
+			return false
+		}
+		var digest []byte
+		switch alg {
+		case "ES256":
+			d := sha256.Sum256(input)
+			digest = d[:]
+		case "ES384":
+			d := sha512.Sum384(input)
+			digest = d[:]
+		case "ES512":
+			d := sha512.Sum512(input)
+			digest = d[:]
+		default:
+			return false
+		}
+		r := new(big.Int).SetBytes(sig[:size])
+		s := new(big.Int).SetBytes(sig[size:])
+		return ecdsa.Verify(k, digest, r, s)
+	case ed25519.PublicKey:
+		return alg == "EdDSA" && len(k) == ed25519.PublicKeySize && ed25519.Verify(k, input, sig)
+	case *rsa.PublicKey:
+		if len(sig) != k.Size() {
+			return false
+		}
+		d := sha256.Sum256(input)
+		switch alg {
+		case "RS256":
+			return rsa.VerifyPKCS1v15(k, crypto.SHA256, d[:], sig) == nil
+		case "PS256":
+			return rsa.VerifyPSS(k, crypto.SHA256, d[:], sig, &rsa.PSSOptions{SaltLength: 32, Hash: crypto.SHA256}) == nil
+		}
+	}
+	return false
 }
 
 func keyFitsAlg(key any, alg string) bool {

@@ -12,6 +12,13 @@ and where it is stricter than the draft.
   document whose `issuer` equals the registration byte for byte. Header `jku`, `jwk`, `x5u`, `x5c` are refused
   outright. Fetches are HTTPS-only, size- and time-bounded, rate-limited on unknown `kid`, and stale keys stop working
   after `max_stale`.
+- **Key sets are read strictly** (the shared oauth-wag rules): member names exactly as registered, duplicates
+  refused, `use` other than `sig` or `key_ops` without `verify` skipped, RSA keys limited to 2048-4096 bits. A key
+  published *with* its private members is used for its public part, as every oauth-wag implementation does. If an
+  issuer ever publishes a private key, anyone can mint its grants: remove that registration until the issuer rotates.
+- **Signatures are checked with Go's standard library** over the exact signing input: the key must fit the algorithm
+  (ES256/384/512 curve, Ed25519, RSA for RS256/PS256), ECDSA signatures are fixed-size `r||s`, RSA signatures are
+  exactly the modulus length, and PS256 uses a 32-byte salt.
 - **Agents are `(issuer, pinned tenant, sub)`**, never `sub` alone. `nickname` is never used for anything but logs.
 
 ## Every grant
