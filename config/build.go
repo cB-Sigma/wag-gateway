@@ -441,6 +441,17 @@ func knownTypes() string {
 }
 
 func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {
+	return keySourceMode(issuer, k, insecure, false)
+}
+
+// keySourceLoopback is keySource for identity providers: with insecure_dev,
+// http is allowed only on localhost, 127.0.0.1 or [::1], for the issuer
+// (discovery), jwks_uri and a discovered jwks_uri alike.
+func keySourceLoopback(issuer string, k Keys, insecure bool) (keys.Source, error) {
+	return keySourceMode(issuer, k, false, insecure)
+}
+
+func keySourceMode(issuer string, k Keys, allowHTTP, allowLoopbackHTTP bool) (keys.Source, error) {
 	n := 0
 	for _, set := range []bool{k.Discovery, k.JWKSURI != "", k.JWKSFile != "", k.JWKS.Kind != 0} {
 		if set {
@@ -471,7 +482,7 @@ func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {
 	return keys.NewRemote(keys.RemoteOptions{
 		Issuer: issuer, Discovery: k.Discovery, JWKSURI: k.JWKSURI,
 		RefreshInterval: k.RefreshInterval, MinRefetchInterval: k.MinRefetchInterval, MaxStale: k.MaxStale,
-		AllowHTTP: insecure,
+		AllowHTTP: allowHTTP, AllowLoopbackHTTP: allowLoopbackHTTP,
 	})
 }
 

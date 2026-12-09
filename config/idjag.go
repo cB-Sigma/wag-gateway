@@ -266,7 +266,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			return fail("identity provider name %q: use letters, digits, '.', '_' or '-', unique across issuers and identity_providers", ic.Name)
 		}
 		id.idpNames[ic.Name] = true
-		src, err := keySource(ic.Issuer, ic.Keys, f.InsecureDev)
+		src, err := keySourceLoopback(ic.Issuer, ic.Keys, f.InsecureDev)
 		if err != nil {
 			return fail("identity provider %q: %v", ic.Name, err)
 		}
