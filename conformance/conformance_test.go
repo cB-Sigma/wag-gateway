@@ -22,11 +22,15 @@ func TestGatewayConforms(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow")
 	}
-	var wip *mockissuer.Issuer
-	issSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { wip.Handler().ServeHTTP(w, r) }))
+	var wip, idp *mockissuer.Issuer
+	issSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockissuer.Serve(wip, idp).ServeHTTP(w, r) }))
 	defer issSrv.Close()
 	var err error
 	wip, err = mockissuer.New(issSrv.URL+"/issuers/conf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp, err = mockissuer.New(issSrv.URL+"/issuers/conf-idp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +63,7 @@ policies:
     resources: [https://docs.example.com/mcp]
 identity_providers:
   - name: conf-idp
-    issuer: ` + wip.IssuerURL() + `
+    issuer: ` + idp.IssuerURL() + `
     algorithms: [ES256, EdDSA, RS256]
     keys:
       discovery: true
@@ -93,7 +97,7 @@ users:
 		DisallowedScope:    "admin",
 		SubjectPrefix:      "wimse://conformance.test/agent/",
 		Claims:             map[string]any{"workspace": "wrkspc_conformance"},
-		IDJAG: &conformance.IDJAGTarget{Subject: "person-1", ClientID: "conformance-client", ClientSecret: secret,
+		IDJAG: &conformance.IDJAGTarget{IDP: idp, Subject: "person-1", ClientID: "conformance-client", ClientSecret: secret,
 			Resource: "https://docs.example.com/mcp"},
 	}, wip)
 	if err != nil {

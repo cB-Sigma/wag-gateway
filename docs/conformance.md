@@ -67,7 +67,9 @@ see [People (ID-JAG)](guides/id-jag.md)). They run only when you pass the four `
 
 To set them up, configure the server under test as follows:
 
-1. Trust the same mock issuer as an **enterprise identity provider**, with discovery or its JWKS URL.
+1. Trust the second mock issuer as an **enterprise identity provider**, with discovery or its JWKS URL. It is
+   served next to the first, at `-idjag-issuer-url`, which defaults to `-issuer-url` followed by `-idp`.
+   `-print-config` prints both. One issuer is never both kinds.
 2. Link one subject to a local user.
 3. Register a `client_secret_basic` client that may act for that user.
 4. Allow that user and client a resource.
@@ -84,7 +86,7 @@ For wag-gateway, that is:
 ```yaml
 identity_providers:
   - name: conf-idp
-    issuer: https://wip.test.example.com/issuers/conf   # the -issuer-url
+    issuer: https://wip.test.example.com/issuers/conf-idp   # the -idjag-issuer-url
     algorithms: [ES256, EdDSA, RS256]
     keys: {discovery: true}
 clients:
