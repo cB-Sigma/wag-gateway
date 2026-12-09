@@ -41,6 +41,8 @@ agent platform ──WAG──▶ agent ──POST /token (jwt-bearer, WAG, reso
 - **Claude Tag** as an explicit compatibility profile (shared issuer, tenant pin, 10-minute tokens).
 - **A conformance suite** (`wag-conformance`) you can run against any authorization server, and an importable Go
   validator (`github.com/cB-Sigma/wag-gateway/wag`).
+- **An [in-browser decoder](https://cb-sigma.github.io/wag-gateway/decoder/)**: the same validator compiled to
+  WebAssembly; the token never leaves the page.
 - **The `wag` tool**: decode a grant and flag every rule it breaks, verify it against the real issuer, mint test
   grants, redeem one at any token endpoint, lint authorization server and MCP metadata, run the conformance suite.
 
@@ -66,7 +68,6 @@ Be clear-eyed before you adopt it:
 - **No RS256 access tokens** (ES256 and EdDSA only).
 - **Entra Agent ID support follows a preview product** and is marked experimental.
 - **Not yet released.** No tagged version or published image yet; build from source.
-- An in-browser decoder is planned (the `wag` command-line tool does the same today).
 
 Alternatives:
 

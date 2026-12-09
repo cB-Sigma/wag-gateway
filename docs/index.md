@@ -50,7 +50,7 @@ wag-gateway follows an **individual, exploratory IETF draft**. Expect it to chan
 | Keycloak / Ory Hydra / any RFC 7523 server | done |
 | Conformance suite runnable against any server | done |
 | `wag` command-line tool | done |
-| In-browser decoder | planned |
+| [In-browser decoder](decoder.md) | done |
 
 ## Who does it better
 

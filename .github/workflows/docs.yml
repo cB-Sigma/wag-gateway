@@ -9,10 +9,16 @@ on:
       - "docs/**"
       - "mkdocs.yml"
       - ".github/workflows/docs.yml"
+      - "wag/**"
+      - "inspect/**"
+      - "cmd/wag-wasm/**"
   pull_request:
     paths:
       - "docs/**"
       - "mkdocs.yml"
+      - "wag/**"
+      - "inspect/**"
+      - "cmd/wag-wasm/**"
   workflow_dispatch:
 
 permissions:
@@ -30,6 +36,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: build the in-browser decoder
+        run: |
+          mkdir -p docs/assets/wag
+          GOOS=js GOARCH=wasm go build -trimpath -ldflags "-s -w" -o docs/assets/wag/wag.wasm ./cmd/wag-wasm
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" docs/assets/wag/
       - run: pip install -r docs/requirements.txt
       - run: mkdocs build --strict
       - if: github.event_name != 'pull_request'

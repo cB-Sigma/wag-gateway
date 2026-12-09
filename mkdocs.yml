@@ -12,6 +12,7 @@ exclude_docs: |
 
 theme:
   name: material
+  font: false   # no requests to Google Fonts
   features:
     - content.action.edit
     - content.code.copy
@@ -90,6 +91,7 @@ nav:
       - Keycloak / Ory Hydra: backends/upstream.md
   - Reference:
       - Security model: security.md
+      - WAG decoder (in your browser): decoder.md
       - wag command-line tool: cli.md
       - Conformance suite: conformance.md
       - Go library: library.md
