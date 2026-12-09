@@ -259,7 +259,7 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 			r.MaxAssertionLifetime = opt.MaxAssertionLifetime // an invalid verifier value is reported below
 		}
 		if r.MaxAssertionLifetime < 0 || r.MaxAssertionLifetime > maxAssertionLifetimeCap {
-			return nil, fmt.Errorf("policy_invalid: registration %q: max lifetime must be positive and at most %s", r.Name, maxAssertionLifetimeCap)
+			return nil, fmt.Errorf("policy_invalid: registration %q: max lifetime must be between 0 (the default) and %s", r.Name, maxAssertionLifetimeCap)
 		}
 		for name := range r.Policy.Claims {
 			if name == "email_verified" {
@@ -332,7 +332,7 @@ func checkIDJAGOptions(opt *IDJAGOptions) error {
 		return fmt.Errorf("verifier_invalid: clock skew must be between 0 and %s", MaxClockSkew)
 	}
 	if opt.MaxAssertionLifetime < 0 || opt.MaxAssertionLifetime > maxAssertionLifetimeCap {
-		return fmt.Errorf("verifier_invalid: max lifetime must be positive and at most %s", maxAssertionLifetimeCap)
+		return fmt.Errorf("verifier_invalid: max lifetime must be between 0 (the default) and %s", maxAssertionLifetimeCap)
 	}
 	if opt.Replay == nil && !opt.MultiUse {
 		return errors.New("verifier_invalid: single use needs a replay cache")

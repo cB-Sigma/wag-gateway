@@ -128,11 +128,9 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	if f.IDJAG.MaxClientAssertionLifetime < 0 || f.IDJAG.MaxClientAssertionLifetime > wag.MaxClientAssertionLifetime {
 		return fail("id_jag.max_client_assertion_lifetime must be at most %s", wag.MaxClientAssertionLifetime)
 	}
-	// With the in-memory store, client assertion jtis get a store of their
-	// own, so a client sending many assertions cannot fill the store that
-	// protects every grant.
-	// Each private_key_jwt client gets its own share, so no client can
-	// lock the others out either.
+	// With the in-memory store, each private_key_jwt client keeps its
+	// assertion jtis in its own store (sized below), apart from the grants'
+	// store and from other clients. With Redis they share the one store.
 	clientCache := cache
 	if f.Replay.Type == "memory" {
 		nKey := 0
@@ -149,6 +147,10 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			if c.Method == server.AuthPrivateKeyJWT {
 				c.Replay = replay.NewMemory(max(capacity/max(nKey, 1), 10_000))
 			}
+		}
+		if nKey*10_000 > capacity {
+			logger.Warn("many private_key_jwt clients: each keeps at least 10000 assertion ids in memory, more than replay.memory_capacity in total",
+				"clients", nKey, "memory_capacity", capacity)
 		}
 	}
 	id.clients, err = server.NewClients(clients, wag.ClientAssertionOptions{

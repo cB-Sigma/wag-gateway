@@ -47,8 +47,8 @@ type ClientKeys struct {
 
 // ClientAssertionOptions configure VerifyClientAssertion.
 type ClientAssertionOptions struct {
-	// Audiences are the accepted aud values: this server's issuer
-	// identifier. rfc7523bis forbids the token endpoint URL here.
+	// Audiences holds exactly one value: this server's issuer identifier.
+	// rfc7523bis forbids the token endpoint URL here.
 	Audiences []string
 	// MaxLifetime bounds exp - now (and exp - iat). Default 5m.
 	MaxLifetime time.Duration
@@ -79,9 +79,9 @@ func clientAuthErr(desc string, cause error) *Error {
 // any other typ (a grant, an access token) is refused, so no other JWT can
 // serve as a client assertion. Every refusal is invalid_client.
 func VerifyClientAssertion(ctx context.Context, assertion, clientID string, ck ClientKeys, opt ClientAssertionOptions) error {
-	if clientID == "" || ck.Keys == nil || isNilPointer(ck.Keys) || len(ck.Algorithms) == 0 || len(opt.Audiences) == 0 || opt.Replay == nil {
+	if clientID == "" || ck.Keys == nil || isNilPointer(ck.Keys) || len(ck.Algorithms) == 0 || len(opt.Audiences) != 1 || opt.Replay == nil {
 		return &Error{Code: CodeServerError, Reason: ReasonInternal, Description: "client authentication is misconfigured",
-			Err: errors.New("VerifyClientAssertion: client, keys, algorithms, audiences and replay are required")}
+			Err: errors.New("VerifyClientAssertion: client, keys, algorithms, replay and exactly one audience (the issuer) are required")}
 	}
 	if opt.MaxLifetime <= 0 {
 		opt.MaxLifetime = DefaultClientAssertionLifetime

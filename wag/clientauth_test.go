@@ -45,6 +45,14 @@ func TestVerifyClientAssertion(t *testing.T) {
 		}
 		return tok
 	}
+	if err := verify(mint(nil, map[string]any{"aud": []string{asIssuer}})); err != nil {
+		t.Fatalf("one-member array: %v", err)
+	}
+	two := opt
+	two.Audiences = []string{asIssuer, tokenURL}
+	if err := wag.VerifyClientAssertion(context.Background(), mint(nil, map[string]any{"aud": tokenURL}), cid, ck, two); err == nil {
+		t.Fatal("several configured audiences accepted")
+	}
 	good := mint(nil, nil)
 	if err := verify(good); err != nil {
 		t.Fatal(err)
@@ -58,24 +66,25 @@ func TestVerifyClientAssertion(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct{ h, c map[string]any }{
-		"WAG typ":           {map[string]any{"typ": "oauth-wag+jwt"}, nil},
-		"ID-JAG typ":        {map[string]any{"typ": "oauth-id-jag+jwt"}, nil},
-		"access token typ":  {map[string]any{"typ": "at+jwt"}, nil},
-		"sub differs":       {nil, map[string]any{"sub": "other"}},
-		"iss differs":       {nil, map[string]any{"iss": "other"}},
-		"two audiences":     {nil, map[string]any{"aud": []string{asIssuer, tokenURL}}},
-		"token endpoint":    {nil, map[string]any{"aud": tokenURL}},
-		"no jti":            {nil, map[string]any{"jti": nil}},
-		"no exp":            {nil, map[string]any{"exp": nil}},
-		"expired":           {nil, map[string]any{"exp": now.Add(-time.Minute).Unix()}},
-		"exp too far":       {nil, map[string]any{"exp": now.Add(time.Hour).Unix()}},
-		"iat in the future": {nil, map[string]any{"iat": now.Add(time.Minute).Unix()}},
-		"nbf in the future": {nil, map[string]any{"nbf": now.Add(time.Minute).Unix()}},
-		"long lifetime":     {nil, map[string]any{"iat": now.Add(-time.Hour).Unix()}},
-		"crit":              {map[string]any{"crit": []string{"x"}}, nil},
-		"alg none":          {map[string]any{"alg": "none"}, nil},
-		"HS256 confusion":   {map[string]any{"alg": "HS256"}, nil},
-		"unknown kid":       {map[string]any{"kid": "nope"}, nil},
+		"WAG typ":            {map[string]any{"typ": "oauth-wag+jwt"}, nil},
+		"ID-JAG typ":         {map[string]any{"typ": "oauth-id-jag+jwt"}, nil},
+		"access token typ":   {map[string]any{"typ": "at+jwt"}, nil},
+		"sub differs":        {nil, map[string]any{"sub": "other"}},
+		"iss differs":        {nil, map[string]any{"iss": "other"}},
+		"two audiences":      {nil, map[string]any{"aud": []string{asIssuer, tokenURL}}},
+		"duplicate audience": {nil, map[string]any{"aud": []string{asIssuer, asIssuer}}},
+		"token endpoint":     {nil, map[string]any{"aud": tokenURL}},
+		"no jti":             {nil, map[string]any{"jti": nil}},
+		"no exp":             {nil, map[string]any{"exp": nil}},
+		"expired":            {nil, map[string]any{"exp": now.Add(-time.Minute).Unix()}},
+		"exp too far":        {nil, map[string]any{"exp": now.Add(time.Hour).Unix()}},
+		"iat in the future":  {nil, map[string]any{"iat": now.Add(time.Minute).Unix()}},
+		"nbf in the future":  {nil, map[string]any{"nbf": now.Add(time.Minute).Unix()}},
+		"long lifetime":      {nil, map[string]any{"iat": now.Add(-time.Hour).Unix()}},
+		"crit":               {map[string]any{"crit": []string{"x"}}, nil},
+		"alg none":           {map[string]any{"alg": "none"}, nil},
+		"HS256 confusion":    {map[string]any{"alg": "HS256"}, nil},
+		"unknown kid":        {map[string]any{"kid": "nope"}, nil},
 	} {
 		err := verify(mint(tc.h, tc.c))
 		if err == nil {

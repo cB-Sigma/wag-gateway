@@ -193,7 +193,12 @@ Every issued token is logged with an `audit` line naming the person and the clie
 
 A refusal never says whether a person exists at the identity provider, or whether they are linked. Every refusal of
 the form "this person may not" is the same `access_denied`, whether the person is unlinked, filtered out by the identity
-provider's settings, or has no policy for the resource. The reason is in the log.
+provider's settings, or has no policy for the resource. The reason is in the log. The price: a linked person whose
+client asks for a scope the policy doesn't allow gets `access_denied` rather than `invalid_scope`.
+
+With `replay.type: redis`, grants and client assertions share one store. Run Redis with
+`maxmemory-policy noeviction`: under memory pressure it then refuses new entries (the gateway answers 503) instead of
+evicting `jti`s, which would let a grant be used twice.
 
 ## Metadata
 
