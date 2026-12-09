@@ -3,6 +3,7 @@
 //	wag decode [token|-]            show header and claims and flag every rule the grant breaks
 //	wag verify [token|-]            verify against the real issuer (discovery or JWKS)
 //	wag mint                        sign test grants, valid or deliberately broken
+//	wag mint-idjag                  sign a test ID-JAG as a mock identity provider
 //	wag redeem <token-endpoint>     run a jwt-bearer token request and show the response
 //	wag check <url>                 lint AS metadata and MCP protected-resource metadata
 //	wag conformance [flags]         run the conformance suite against an authorization server
@@ -34,6 +35,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return cmdVerify(rest, stdin, stdout, stderr)
 	case "mint":
 		return cmdMint(rest, stdout, stderr)
+	case "mint-idjag":
+		return cmdMintIDJAG(rest, stdout, stderr)
 	case "redeem":
 		return cmdRedeem(rest, stdin, stdout, stderr)
 	case "check":
@@ -59,6 +62,7 @@ func usage(w io.Writer) {
   wag decode [token|-]          show header and claims, flag every rule the grant breaks
   wag verify [token|-]          verify the signature and claims against the real issuer
   wag mint [flags]              sign test grants (valid or deliberately broken)
+  wag mint-idjag [flags]        sign a test ID-JAG as a mock identity provider
   wag redeem <token-endpoint>   send a jwt-bearer token request and show the response
   wag check <url>               lint authorization server / MCP protected resource metadata
   wag conformance [flags]       run the conformance suite against an authorization server

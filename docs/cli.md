@@ -49,12 +49,35 @@ wag mint -seed demo -print-jwks                # the JWK Set to configure in you
 wag mint -aud https://auth.example.com -alg none -typ JWT -no-jti -cnf -lifetime 1h -extra-aud https://x
 ```
 
+## mint-idjag
+
+Signs a test ID-JAG (`typ: oauth-id-jag+jwt`) as a mock enterprise identity provider: the person `-sub` may use the
+client `-client-id` at the authorization server `-aud`. For testing [People (ID-JAG)](guides/id-jag.md) set-ups; never
+configure its keys in production.
+
+```sh
+wag mint-idjag -seed idp -iss https://idp.example.com -print-jwks > idp-jwks.json   # the identity provider's keys
+wag mint-idjag -seed idp -iss https://idp.example.com -sub 00u-alice -client-id desk-agent \
+  -aud https://auth.example.com -resource https://docs.example.com -scope docs:read
+```
+
+Optional claims: `-scope`, `-resource`, `-email` (with `-email-verified`), `-tenant`. `-lifetime` defaults to 5m.
+With `-seed` the key is derived from the seed, and the command warns that anyone who knows the seed can sign.
+
 ## redeem
 
 Sends a jwt-bearer token request and shows the response (the access token is shortened).
 
 ```sh
 wag mint -aud https://auth.example.com | wag redeem -resource https://mcp.example.com/mcp https://auth.example.com/token
+```
+
+An ID-JAG needs client authentication: `-client-id` with `-client-secret-file` sends `client_secret_basic` (the
+secret is read from the file and never printed). With them the endpoint must be `https`, or `http` on a loopback host.
+`redeem` never follows redirects.
+
+```sh
+wag mint-idjag ... | wag redeem -client-id desk-agent -client-secret-file desk.secret https://auth.example.com/token
 ```
 
 ## check
