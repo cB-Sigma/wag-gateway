@@ -231,6 +231,19 @@ func SupportsPeople(b Backend) bool {
 	return ok && ps.SupportsPeople()
 }
 
+// DownstreamLifetimer is implemented by backends whose tokens' lifetime the
+// downstream identity system may set (Token.LifetimeSetDownstream).
+type DownstreamLifetimer interface {
+	LifetimeSetDownstream() bool
+}
+
+// LifetimeSetDownstream reports whether b's tokens may have a lifetime set
+// downstream, beyond the policy's token_ttl.
+func LifetimeSetDownstream(b Backend) bool {
+	d, ok := b.(DownstreamLifetimer)
+	return ok && d.LifetimeSetDownstream()
+}
+
 // PolicyChecker is implemented by backends that validate, at configuration
 // time, the policies that use them (their params and token_ttl).
 type PolicyChecker interface {

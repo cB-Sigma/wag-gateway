@@ -72,8 +72,13 @@ type Request struct {
 	Context  map[string]any `json:"context,omitempty"`
 }
 
-// ActionIssueCredential is the action the gateway asks about.
-const ActionIssueCredential = "issue_credential"
+// ActionIssueCredential is the action the gateway asks about when it issues
+// a token or credential; ActionSignSSHCertificate when /ssh/sign signs a
+// certificate, with the exact principals and lifetime.
+const (
+	ActionIssueCredential    = "issue_credential"
+	ActionSignSSHCertificate = "sign_ssh_certificate"
+)
 
 // Decision is the outcome. Allowed is false on every failure, with Err set.
 type Decision struct {

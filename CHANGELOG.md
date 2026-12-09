@@ -17,8 +17,18 @@ requests after it. Use `###` and below inside a section. Changes not yet release
   lifetime (`resource.properties.ssh_principals`, `ssh_ttl`). Before, a PDP saw only the policy's name, so a rule
   about which role or principals may be used had to restate the gateway's configuration. PDP rules can now refuse
   on these fields directly.
+- **External policy at `/ssh/sign`:** the PDP is now asked again for each certificate (`action.name`
+  `sign_ssh_certificate`), with its exact principals and lifetime. Before, only the access token was checked, so a
+  configuration change between issuing the token and signing could sign principals the PDP never saw.
+- External policy: a person's identity at the identity provider (`idp_issuer`, `idp_subject`, `linked_by`, and an
+  opaque `email_link`) is in the request and the cache key, so a decision is never reused for another identity
+  linked to the same user. `context.max_token_ttl` gives the longest lifetime the credential may have, which differs
+  from `token_ttl` for backends whose downstream system sets it.
+- External policy: an `external_policies` entry that no policy uses stops the gateway from starting (it is most
+  likely a forgotten `external_policy`). **This can refuse a configuration that started before.**
 - External policy: at most `max_concurrent` (default 64) requests in flight to one PDP; with `cache_ttl`, identical
-  requests in flight share one answer.
+  requests in flight share one call, which is cancelled when no request is waiting for it. Requests with invalid
+  UTF-8 are refused.
 - Documented what the PDP is asked and why it can't be bypassed: the resource exactly as the token names it (other
   spellings are refused before the PDP is asked), the granted scopes, and no issuance path without the PDP.
 

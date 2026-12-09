@@ -310,6 +310,9 @@ func (b *Backend) token(c cached, scope string) *backend.Token {
 // ReservedAudiences implements backend.AudienceReserver.
 func (b *Backend) ReservedAudiences() []string { return []string{exchangeAudience} }
 
+// LifetimeSetDownstream: Entra sets the lifetime of the tokens it issues.
+func (b *Backend) LifetimeSetDownstream() bool { return true }
+
 func (b *Backend) issueAgentID(ctx context.Context, req *backend.Request, scope string) (*backend.Token, error) {
 	identity := ""
 	for _, a := range b.cfg.Agents {

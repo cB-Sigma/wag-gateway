@@ -3,6 +3,9 @@ package server
 import (
 	"fmt"
 	"testing"
+	"time"
+
+	"github.com/cB-Sigma/wag-gateway/backend"
 
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
@@ -29,5 +32,22 @@ func TestResourcePropsSSH(t *testing.T) {
 	p["params"].(map[string]string)["vault_role"] = "x"
 	if rule.Params["vault_role"] != "r" {
 		t.Fatal("params aliased")
+	}
+}
+
+type downstreamBackend struct{ backend.Backend }
+
+func (downstreamBackend) LifetimeSetDownstream() bool { return true }
+
+// For a backend whose downstream system sets the lifetime, the PDP is told
+// the downstream cap, not only the policy's token_ttl.
+func TestMaxTTL(t *testing.T) {
+	s := &Server{cfg: Config{MaxDownstreamTTL: 2 * time.Hour, Backends: map[string]backend.Backend{
+		"entra": downstreamBackend{}, "jwt": nil}}}
+	if got := s.maxTTL(&policy.Decision{Rule: &policy.Rule{Backend: "entra"}, TTL: 5 * time.Minute}); got != 2*time.Hour {
+		t.Fatalf("entra: %s", got)
+	}
+	if got := s.maxTTL(&policy.Decision{Rule: &policy.Rule{Backend: "jwt"}, TTL: 5 * time.Minute}); got != 5*time.Minute {
+		t.Fatalf("jwt: %s", got)
 	}
 }

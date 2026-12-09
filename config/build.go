@@ -251,8 +251,9 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		backendNames[bc.Name] = true
 	}
 
+	var sshHandler *sshcert.Handler
 	if len(deps.SSHSigners) > 0 {
-		extra["POST "+issuerPathOf(f.Issuer)+"/ssh/sign"] = &sshcert.Handler{
+		sshHandler = &sshcert.Handler{
 			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
 			People:      func() *people.Directory { return directory },
 			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Known(id) },
@@ -261,6 +262,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 			},
 			Log: func(msg string, args ...any) { logger.Info(msg, args...) },
 		}
+		extra["POST "+issuerPathOf(f.Issuer)+"/ssh/sign"] = sshHandler
 	}
 
 	// Policies.
@@ -439,6 +441,9 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	pdps, err := buildExternalPolicies(f)
 	if err != nil {
 		return nil, err
+	}
+	if sshHandler != nil {
+		sshHandler.External = server.SSHExternal(pdps)
 	}
 	srv, err := server.New(server.Config{
 		Issuer: f.Issuer, TokenPath: f.TokenPath, Validator: v, Policy: engine, Backends: backends,

@@ -197,6 +197,10 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset, insecureH
 // Name implements backend.Backend.
 func (b *Backend) Name() string { return b.name }
 
+// LifetimeSetDownstream: with accept_downstream_lifetime, the upstream
+// server sets the lifetime.
+func (b *Backend) LifetimeSetDownstream() bool { return b.cfg.AcceptDownstreamLifetime }
+
 // SupportsPeople implements backend.PeopleSupporter: only the jwt_bearer
 // grant names the person upstream; client_credentials would give every
 // person one shared identity.

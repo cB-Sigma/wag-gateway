@@ -9,6 +9,8 @@ import (
 
 	"github.com/cB-Sigma/oauth-wag/go/idjag"
 
+	"github.com/cB-Sigma/wag-gateway/backend"
+	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
 	"github.com/cB-Sigma/wag-gateway/entrapeople"
 	"github.com/cB-Sigma/wag-gateway/extpolicy"
 	"github.com/cB-Sigma/wag-gateway/people"
@@ -63,7 +65,7 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 		Resource: extpolicy.Entity{Type: "resource", ID: dec.Resource, Properties: resourceProps(dec, person)},
 		Context: map[string]any{
 			"grant_type": grant, "scopes": nonNil(dec.Scopes), "token_ttl": int64(dec.TTL / time.Second),
-			"time": time.Now().UTC().Format(time.RFC3339),
+			"max_token_ttl": int64(s.maxTTL(dec) / time.Second), "time": time.Now().UTC().Format(time.RFC3339),
 		},
 	}
 	d = pdp.Decide(ctx, req)
@@ -77,6 +79,16 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 	}
 	return log.With("external_policy", name, "external_decision", "allow", "external_cached", d.Cached,
 		"external_request_id", d.RequestID), nil
+}
+
+// maxTTL is the longest lifetime the credential may have: the policy's
+// token_ttl, or the downstream cap for a backend whose downstream system
+// sets the lifetime.
+func (s *Server) maxTTL(dec *policy.Decision) time.Duration {
+	if b := s.cfg.Backends[dec.Rule.Backend]; b != nil && backend.LifetimeSetDownstream(b) && s.cfg.MaxDownstreamTTL > dec.TTL {
+		return s.cfg.MaxDownstreamTTL
+	}
+	return dec.TTL
 }
 
 // resourceProps describes what the credential is issued with.
@@ -130,18 +142,91 @@ func agentSubject(g *wag.Grant) extpolicy.Entity {
 
 // entraPersonSubject describes a person signed in with Entra (and the client
 // acting for them).
-func entraPersonSubject(res *entrapeople.Result, client, user string) extpolicy.Entity {
-	return extpolicy.Entity{Type: "user", ID: user, Properties: map[string]any{
+func entraPersonSubject(res *entrapeople.Result, client, user, emailLink string) extpolicy.Entity {
+	props := map[string]any{
 		"identity_provider": res.Tenant.Name, "client_id": client, "tenant": res.TID,
-		"entra_oid": res.OID, "entra_azp": res.Azp,
-	}}
+		"entra_oid": res.OID, "entra_azp": res.Azp, "linked_by": "subject",
+	}
+	if emailLink != "" {
+		props["linked_by"], props["email_link"] = "email", emailLink
+	}
+	return extpolicy.Entity{Type: "user", ID: user, Properties: props}
 }
 
-// personSubject describes a person (and the client acting for them).
-func personSubject(res *idjag.Result, user string) extpolicy.Entity {
-	props := map[string]any{"identity_provider": res.Registration, "client_id": res.ClientID}
+// personSubject describes a person (and the client acting for them): the
+// local user, and the identity at the identity provider that was linked to
+// it, so a decision for one identity is never reused for another linked to
+// the same user.
+func personSubject(res *idjag.Result, user string, emailLink string) extpolicy.Entity {
+	props := map[string]any{"identity_provider": res.Registration, "client_id": res.ClientID,
+		"idp_issuer": res.User.Issuer, "idp_subject": res.User.Subject, "linked_by": "subject"}
+	if emailLink != "" {
+		// The link used, not the address: the request never carries an email.
+		props["linked_by"], props["email_link"] = "email", emailLink
+	}
 	if res.User.Tenant != "" {
 		props["tenant"] = res.User.Tenant
 	}
 	return extpolicy.Entity{Type: "user", ID: user, Properties: props}
+}
+
+// SSHExternal returns the /ssh/sign check: the rule's external policy, if
+// any, is asked about the exact certificate (its principals and lifetime),
+// so a certificate is never signed for anything the PDP has not allowed,
+// whatever was asked when the access token was issued.
+func SSHExternal(pdps map[string]*extpolicy.Client) func(ctx context.Context, rule *policy.Rule, c *jwtbackend.Claims,
+	principals []string, ttl time.Duration) (string, bool) {
+	return func(ctx context.Context, rule *policy.Rule, c *jwtbackend.Claims, principals []string, ttl time.Duration) (string, bool) {
+		name := rule.ExternalPolicy
+		if name == "" {
+			return "", false
+		}
+		pdp := pdps[name]
+		if pdp == nil { // configuration prevents this
+			return "external policy " + name + " is missing", false
+		}
+		var subject extpolicy.Entity
+		grant := "wag"
+		switch {
+		case c.WAG != nil:
+			subject = agentSubject(&wag.Grant{
+				Registration: c.WAG.Registration, Agent: wag.AgentKey{Issuer: c.WAG.Issuer, Subject: c.WAG.Subject, Tenant: c.WAG.Tenant},
+				Workspace: c.WAG.Workspace, AgentID: c.WAG.AgentID, Platform: c.WAG.Platform, AudTenant: c.WAG.AudTenant,
+			})
+		case c.Person != nil:
+			p := c.Person
+			grant = "id-jag"
+			props := map[string]any{"identity_provider": p.IdentityProvider, "client_id": p.ClientID,
+				"idp_issuer": p.Issuer, "idp_subject": p.Subject, "linked_by": "subject"}
+			if p.EmailLink != "" {
+				props["linked_by"], props["email_link"] = "email", p.EmailLink
+			}
+			if p.Tenant != "" {
+				props["tenant"] = p.Tenant
+			}
+			subject = extpolicy.Entity{Type: "user", ID: p.User, Properties: props}
+		default:
+			return "the access token names neither an agent nor a person", false
+		}
+		params := map[string]string{}
+		for k, v := range rule.Params {
+			params[k] = v
+		}
+		d := pdp.Decide(ctx, &extpolicy.Request{
+			Subject: subject,
+			Action:  extpolicy.Action{Name: extpolicy.ActionSignSSHCertificate},
+			Resource: extpolicy.Entity{Type: "resource", ID: c.Audience, Properties: map[string]any{
+				"backend": rule.Params["ssh_backend"], "policy": rule.Name, "params": params,
+				"ssh_principals": nonNil(slices.Clone(principals)), "ssh_ttl": int64(ttl / time.Second),
+			}},
+			Context: map[string]any{"grant_type": grant, "time": time.Now().UTC().Format(time.RFC3339)},
+		})
+		switch {
+		case d.Err != nil:
+			return "external policy " + name + ": " + d.Err.Error(), d.Unavailable
+		case !d.Allowed:
+			return "external policy " + name + " does not allow this certificate", false
+		}
+		return "", false
+	}
 }

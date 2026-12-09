@@ -144,7 +144,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	}
 	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)
 
-	log, e := s.external(r.Context(), log, dec, personSubject(res, user.Name), "id-jag", user)
+	log, e := s.external(r.Context(), log, dec, personSubject(res, user.Name, emailLink), "id-jag", user)
 	if e != nil {
 		refuse(denied(e), false)
 		return

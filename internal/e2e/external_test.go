@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
@@ -20,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/cB-Sigma/wag-gateway/config"
 	"github.com/cB-Sigma/wag-gateway/mockissuer"
@@ -164,6 +167,11 @@ external_policy: opa
 	if subj["type"] != "user" || subj["id"] != "alice" || props["client_id"] != secretID || props["identity_provider"] != "corp" || ctx["grant_type"] != "id-jag" {
 		t.Fatalf("input %v", in)
 	}
+	// The identity at the identity provider, not only the local user, so a
+	// decision is never reused for another identity linked to alice.
+	if props["idp_subject"] != "00u-alice" || props["idp_issuer"] == "" || props["linked_by"] != "subject" {
+		t.Fatalf("subject properties %v", props)
+	}
 	// An undefined rule (no result) is a refusal, worded like every other
 	// refusal for a person.
 	pdp.set(`{}`, 0, 0)
@@ -194,6 +202,7 @@ func TestExternalPolicyConfig(t *testing.T) {
 		"max_concurrent": {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n    max_concurrent: 5000\n", "max_concurrent"},
 		"duplicate": {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n  - name: p\n    type: authzen\n    url: https://pdp2.example.com\n",
 			"unique"},
+		"unused":     {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n", "not used by any policy"},
 		"empty name": {"external_policies:\n  - name: \"\"\n    type: authzen\n    url: https://pdp.example.com\n", "external policy name"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -334,7 +343,8 @@ func TestExternalPolicyAskedWhatIsIssued(t *testing.T) {
 	_, res, ctx, calls := pdp.request()
 	props, _ := res["properties"].(map[string]any)
 	params, _ := props["params"].(map[string]any)
-	if fmt.Sprint(ctx["scopes"]) != "[tickets:read]" || ctx["grant_type"] != "wag" || params["vault_role"] != "triage-role" || props["backend"] != "default" {
+	if fmt.Sprint(ctx["scopes"]) != "[tickets:read]" || ctx["grant_type"] != "wag" || params["vault_role"] != "triage-role" || props["backend"] != "default" ||
+		ctx["token_ttl"] != float64(300) || ctx["max_token_ttl"] != float64(300) {
 		t.Fatalf("request: resource %v context %v", res, ctx)
 	}
 	if _, ok := props["ssh_principals"]; ok {
@@ -384,13 +394,62 @@ backends:
       auth: {method: jwt, role: wag-gateway}
       ssh: {mount: ssh, role: agents, max_ttl: 10m}
 `+pdpYAML(srv.URL, ""))
-	if status, body, _ := e.post(form(e.grant(nil), "resource", sshRes)); status != 200 {
+	status, body, _ := e.post(form(e.grant(nil), "resource", sshRes))
+	if status != 200 {
 		t.Fatalf("%d %v", status, body)
 	}
 	_, res, _, _ := pdp.request()
 	props, _ := res["properties"].(map[string]any)
 	if fmt.Sprint(props["ssh_principals"]) != "[deploy ops]" || props["ssh_ttl"] != float64(120) {
 		t.Fatalf("resource properties %v", props)
+	}
+
+	// /ssh/sign asks again, about the exact certificate.
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func() (int, map[string]any) {
+		b, _ := json.Marshal(map[string]any{"public_key": string(ssh.MarshalAuthorizedKey(sp)), "principals": []string{"ops"}})
+		r, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/ssh/sign", strings.NewReader(string(b)))
+		r.Header.Set("Authorization", "Bearer "+body["access_token"].(string))
+		r.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	pdp.set(`{"decision": false}`, 0, 0)
+	if status, out := sign(); status != 403 || out["error"] != "access_denied" {
+		t.Fatalf("PDP no: %d %v", status, out)
+	}
+	pdp.mu.Lock()
+	act, _ := pdp.last["action"].(map[string]any)
+	sres, _ := pdp.last["resource"].(map[string]any)
+	pdp.mu.Unlock()
+	sprops, _ := sres["properties"].(map[string]any)
+	if act["name"] != "sign_ssh_certificate" || sres["id"] != sshRes || fmt.Sprint(sprops["ssh_principals"]) != "[ops]" {
+		t.Fatalf("sign request: action %v resource %v", act, sres)
+	}
+	if ttl, _ := sprops["ssh_ttl"].(float64); ttl <= 0 || ttl > 120 {
+		t.Fatalf("ssh_ttl %v", sprops["ssh_ttl"])
+	}
+	pdp.set(`{"decision": true}`, 503, 0)
+	if status, out := sign(); status != 503 || out["error"] != "temporarily_unavailable" {
+		t.Fatalf("PDP down: %d %v", status, out)
+	}
+	// Allowed: the request reaches the CA (unreachable here, so 502).
+	pdp.set(`{"decision": true}`, 0, 0)
+	if status, out := sign(); status != 502 {
+		t.Fatalf("PDP yes: %d %v", status, out)
 	}
 }
 

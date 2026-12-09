@@ -170,7 +170,7 @@ func (s *Server) tokenEntra(w http.ResponseWriter, r *http.Request, form url.Val
 	}
 	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)
 
-	log, e := s.external(r.Context(), log, dec, entraPersonSubject(res, client, user.Name), "entra-obo", user)
+	log, e := s.external(r.Context(), log, dec, entraPersonSubject(res, client, user.Name, emailLink), "entra-obo", user)
 	if e != nil {
 		refuse(deniedPerson(e), false)
 		return
