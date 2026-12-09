@@ -84,14 +84,14 @@ func TestLinked(t *testing.T) {
 		want             bool
 	}{
 		{"00u1", "", "alice", true},
-		{"00u-gone", "", "alice", false},                             // a subject link that no longer exists
-		{"00u1", "", "ops", false},                                   // subject linked to someone else
+		{"00u-gone", "", "alice", false},                               // a subject link that no longer exists
+		{"00u1", "", "ops", false},                                     // subject linked to someone else
 		{"S-a", d.EmailLinkID("corp", "A@corp.com"), "ops", true},      // the email link used
 		{"S-b", d.EmailLinkID("corp", "b@corp.com"), "ops", false},     // an email link that was removed
 		{"00u1", d.EmailLinkID("corp", "alice@x.com"), "alice", false}, // now linked by subject: re-issue
 		{"S-x", d.EmailLinkID("corp", "alice@x.com"), "ops", false},    // the email belongs to someone else
 		{"S-y", d.EmailLinkID("other", "a@corp.com"), "ops", false},    // the same email at another provider
-		{"S-z", "a@corp.com", "ops", false},                          // a raw address is not a link id
+		{"S-z", "a@corp.com", "ops", false},                            // a raw address is not a link id
 	} {
 		if got := d.Linked("corp", tc.sub, tc.email, tc.user); got != tc.want {
 			t.Errorf("Linked(%q, %q, %q) = %v", tc.sub, tc.email, tc.user, got)
