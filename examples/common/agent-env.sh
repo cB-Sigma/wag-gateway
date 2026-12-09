@@ -1,0 +1,46 @@
+# Shell helpers for playing the agent in the examples. Source it from an
+# example directory: . ../common/agent-env.sh
+export PATH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/bin:$PATH"
+export GATEWAY=http://localhost:8080 VAULT=http://localhost:8200 MCP=http://localhost:9000/mcp
+# The example issuer: wag-gateway's mock issuer, signing grants in the format
+# Anthropic documents for Claude Managed Agents (not Anthropic's issuer).
+export ISSUER=https://agents.example.com/issuers/iss_demo
+export AGENT=wimse://agents.example.com/issuers/iss_demo/agent/agent_011demo
+
+# mint_grant [extra wag mint flags]: a grant for the demo agent, to grant.jwt
+mint_grant() {
+  wag mint -seed demo -iss "$ISSUER" -sub "$AGENT" -aud "$GATEWAY" \
+    -claim workspace=wrkspc_demo -claim agent_id=agent_011demo -claim tenant=iss_demo "$@" > grant.jwt
+}
+
+# get_token RESOURCE: presents grant.jwt at the gateway, saves the token to token.txt
+get_token() {
+  wag redeem -json -resource "$1" "$GATEWAY/token" < grant.jwt > .last.json || true  # non-zero on refusal
+  jq '{status} + (.body | if .access_token then .access_token |= (.[:22] + "...") else . end)' .last.json
+  jq -r '.body.access_token // empty' .last.json > token.txt
+}
+
+# claims: decodes the payload of the JWT in token.txt
+claims() {
+  cut -d. -f2 token.txt | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }' | base64 -d | jq "${1:-.}"
+}
+
+# tamper name=value: rewrites one claim of grant.jwt, keeping the original signature
+tamper() {
+  IFS=. read -r h p s < grant.jwt
+  p=$(printf '%s' "$p" | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }' | base64 -d |
+    jq -c --arg k "${1%%=*}" --arg v "${1#*=}" '.[$k] = $v' | base64 -w0 | tr '/+' '_-' | tr -d =)
+  echo "$h.$p.$s" > grant.jwt
+}
+
+# expect JQ_FILTER DESCRIPTION: fails the example unless .last.json matches
+expect() {
+  if jq -e "$1" .last.json >/dev/null; then echo "ok: $2"; else echo "FAIL: $2"; cat .last.json; exit 1; fi
+}
+
+# wait_for DESCRIPTION COMMAND...: retries COMMAND for up to 3 minutes
+wait_for() {
+  local what=$1; shift
+  for _ in $(seq 180); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done
+  echo "FAIL: timed out waiting for $what"; exit 1
+}

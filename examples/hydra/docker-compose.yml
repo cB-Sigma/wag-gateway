@@ -1,0 +1,20 @@
+# wag-gateway + Ory Hydra (in-memory, dev mode). See README.md.
+name: wag-example-hydra
+
+services:
+  gateway:
+    image: ${WAG_IMAGE:-ghcr.io/cb-sigma/wag-gateway:latest}
+    command: ["serve", "-config", "/example/gateway.yaml"]
+    volumes: ["./:/example:ro", "../common:/common:ro"]
+    ports: ["8080:8080"]
+
+  hydra:
+    image: oryd/hydra:v26.2.0
+    command: ["serve", "all", "--dev"]          # --dev allows http; never in production
+    environment:
+      DSN: memory
+      URLS_SELF_ISSUER: http://localhost:4444
+      STRATEGIES_ACCESS_TOKEN: jwt              # JWT access tokens, so the example can show their claims
+      SECRETS_SYSTEM: example-system-secret-not-for-production
+      TTL_ACCESS_TOKEN: 5m                      # at most the policy's token_ttl
+    ports: ["4444:4444", "4445:4445"]           # public, admin (keep admin private in production)

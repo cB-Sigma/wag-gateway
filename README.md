@@ -60,6 +60,23 @@ make build
 Or the container `ghcr.io/cb-sigma/wag-gateway` (distroless, non-root), published by the release workflow. The
 [quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) walks through a full local run with the mock issuer.
 
+## Integration examples
+
+[`examples/`](examples/) has a runnable Docker Compose stack per service. Each stack runs the real software, and a
+script plays the agent and checks every step:
+
+| Service | What the agent ends up with |
+| --- | --- |
+| [Vault](examples/vault/) / [OpenBao](examples/openbao/) | A token named after the agent, with only its workspace's policy |
+| [SSH](examples/ssh-certs/) | A certificate from Vault's CA, then a real login to OpenSSH |
+| [Keycloak](examples/keycloak/) | A token for the Keycloak user linked to the agent (JWT authorization grant) |
+| [Ory Hydra](examples/hydra/) | A token whose subject is the agent (jwt-bearer grant) |
+| [MCP server](examples/mcp-server/) | A gateway-signed token that a protected MCP-style server accepts |
+| [Entra ID](examples/entra/) | Configuration only: it needs a real tenant |
+
+CI runs all of them on every pull request. Three narrated [demo videos](https://cb-sigma.github.io/wag-gateway/demos/) walk through them. In the examples, the grants come from wag-gateway's mock issuer in Anthropic's
+documented format, not from Anthropic.
+
 ## What is missing, and who does it better
 
 Be clear-eyed before you adopt it:

@@ -1,0 +1,44 @@
+# Keycloak
+
+An agent gets a **Keycloak access token for the Keycloak user linked to it**. The gateway uses Keycloak's
+JWT authorization grant (RFC 7523), so Keycloak knows which agent is calling, not just that the gateway is.
+
+```
+agent ──grant──▶ wag-gateway ──re-signed assertion (iss = gateway, sub = demo:<agent>)──▶ Keycloak /token
+                                                    Keycloak: identity provider "wag-gateway" → linked user ──▶ token ──▶ agent
+```
+
+Agents can't present a WAG to Keycloak directly. Keycloak's grant needs a confidential client, and its identity
+provider trusts one stable issuer. So the gateway validates the WAG and applies the `keycloak-api` policy. It then
+re-signs a 60-second assertion under its own issuer and authenticates as the `wag-gateway` client.
+
+## Run
+
+```sh
+../common/setup.sh            # once
+docker compose up -d          # Keycloak takes ~20 s to start; run.sh waits
+./run.sh
+docker compose down -v
+```
+
+`run.sh` checks:
+1. A token issued by `http://localhost:8180/realms/agents` to `agent_011demo`.
+2. An agent with no linked Keycloak user is refused.
+3. A replayed grant is refused.
+
+## The Keycloak side ([`realm.json`](realm.json))
+
+Keycloak 26.6 has this built in. Nothing is enabled with feature flags.
+
+- **Identity provider** of type `jwt-authorization-grant` (alias `wag-gateway`): `issuer` is the gateway's issuer,
+  `jwksUrl` is the gateway's `/jwks.json`, and `jwtAuthorizationGrantEnabled` is `true`.
+- **Client** `wag-gateway`: confidential, with the attributes `oauth2.jwt.authorization.grant.enabled = true` and
+  `oauth2.jwt.authorization.grant.idp = wag-gateway`.
+- **User per agent**, linked to the identity provider with `userId` set to the assertion's `sub`:
+  `<registration>:<agent sub>`. Agents without a linked user get no token. Linking users is how you decide which
+  agents Keycloak knows about.
+- The client's default scopes are `basic` and `profile`. The policy allows `profile`, so the gateway doesn't warn
+  about scopes it didn't grant.
+
+`client_credentials` (one shared identity for every agent) also works: set `grant: client_credentials` and enable
+service accounts on the client. See [docs/backends/upstream.md](../../docs/backends/upstream.md).

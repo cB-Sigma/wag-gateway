@@ -1,0 +1,26 @@
+# wag-gateway + OpenBao (dev mode). See README.md.
+name: wag-example-openbao
+
+services:
+  gateway:
+    image: ${WAG_IMAGE:-ghcr.io/cb-sigma/wag-gateway:latest}
+    command: ["serve", "-config", "/example/gateway.yaml"]
+    volumes: ["./:/example:ro", "../common:/common:ro"]
+    ports: ["8080:8080"]
+
+  openbao:
+    image: openbao/openbao:2.5
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: example-root-token   # dev mode only; never in production
+      BAO_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    cap_add: [IPC_LOCK]
+    ports: ["8200:8200"]
+
+  openbao-setup:
+    image: openbao/openbao:2.5
+    entrypoint: ["sh", "/example/openbao-setup.sh"]
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: example-root-token
+    volumes: ["./:/example:ro"]
+    depends_on: [openbao, gateway]

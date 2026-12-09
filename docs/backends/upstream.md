@@ -28,12 +28,21 @@ lifetime, fresh `jti`, plus `wag_iss`, `wag_sub`, `wag_tenant`, `wag_workspace`,
 
 ## Keycloak (26.x)
 
-1. Add an identity provider of the JWT authorization grant kind for the gateway: issuer = the gateway's `issuer`,
-   JWKS URL = `https://wag.example.com/jwks.json`.
-2. Create a confidential client `wag-gateway` with the JWT authorization grant enabled.
-3. Map `sub` (or the `wag_*` claims) to users or attributes as your realm needs.
+Keycloak 26.6 supports the JWT authorization grant without feature flags. A working realm is in
+[examples/keycloak](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/keycloak).
+
+1. Add an identity provider of type `jwt-authorization-grant` for the gateway. Set `issuer` to the gateway's `issuer`,
+   `jwksUrl` to `https://wag.example.com/jwks.json`, `useJwksUrl` to `true` and `jwtAuthorizationGrantEnabled` to
+   `true`.
+2. Create a confidential client `wag-gateway` with the attributes `oauth2.jwt.authorization.grant.enabled = true` and
+   `oauth2.jwt.authorization.grant.idp = <the identity provider's alias>`.
+3. Link a user to the identity provider for each agent that may get tokens, with the federated `userId` set to the
+   assertion's `sub` (`<registration>:<agent sub>`). Keycloak refuses agents without a linked user.
+4. Set `assertion.audience` to the realm's issuer, for example `https://kc.example.com/realms/agents`.
 
 ## Ory Hydra
+
+A working setup is in [examples/hydra](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/hydra).
 
 1. Create a client with grant type `urn:ietf:params:oauth:grant-type:jwt-bearer` and the auth method you chose
    (`private_key_jwt` with the gateway's JWKS avoids a shared secret).
