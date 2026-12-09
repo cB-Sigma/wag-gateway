@@ -78,8 +78,8 @@ func platformErr(desc string, cause error) *Error {
 	return &Error{Code: CodeInvalidGrant, Description: desc, Actor: ActorPlatform, Err: cause}
 }
 
-func adminErr(desc string, cause error) *Error {
-	return &Error{Code: CodeInvalidGrant, Description: desc, Actor: ActorAdministrator, Err: cause}
+func adminErr(desc string) *Error {
+	return &Error{Code: CodeInvalidGrant, Description: desc, Actor: ActorAdministrator}
 }
 
 func unavailableErr(desc string, cause error) *Error {

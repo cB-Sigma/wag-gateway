@@ -1,0 +1,198 @@
+package wag
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/cB-Sigma/wag-gateway/wag/keys"
+)
+
+// Profile selects validation rules for a registration.
+type Profile string
+
+// Profiles.
+const (
+	// ProfileWAG follows draft-carleton-workload-authz-grant and the Claude
+	// Managed Agents acceptor contract. Default.
+	ProfileWAG Profile = "wag"
+	// ProfileClaudeTag accepts Claude Tag identity tokens: shared issuer
+	// (tenant pin mandatory), 10-minute lifetime, and typ "oauth-wag+jwt",
+	// "JWT" or absent, because Claude Tag does not document typ.
+	ProfileClaudeTag Profile = "claude-tag"
+)
+
+// Defaults.
+const (
+	DefaultMaxAssertionLifetime          = 60 * time.Second
+	DefaultClaudeTagMaxAssertionLifetime = 10 * time.Minute
+	DefaultClockSkew                     = 10 * time.Second
+	MaxClockSkew                         = 30 * time.Second
+	maxAssertionLifetimeCap              = time.Hour
+)
+
+// TypWAG is the required JOSE typ of a Workload Authorization Grant.
+const TypWAG = "oauth-wag+jwt" //nolint:gosec // media type, not a credential
+
+// supportedAlgorithms are the asymmetric algorithms a registration may allow.
+var supportedAlgorithms = map[string]jose.SignatureAlgorithm{
+	"ES256": jose.ES256,
+	"ES384": jose.ES384,
+	"ES512": jose.ES512,
+	"EdDSA": jose.EdDSA,
+	"RS256": jose.RS256,
+	"PS256": jose.PS256,
+}
+
+// TenantPin names the claim and value that tell Workload Identity Providers
+// apart when they share an issuer identifier (draft section 6.3).
+type TenantPin struct {
+	Claim string
+	Value string
+}
+
+// Registration is an administrator's record of one trusted Workload Identity
+// Provider (draft section 6). It is never created from a request.
+type Registration struct {
+	// Name is a stable local identifier, unique among registrations.
+	Name string
+	// Issuer is the issuer identifier, compared to iss by simple string
+	// comparison. https, no query or fragment.
+	Issuer string
+	// Keys supplies verification keys for this registration only.
+	Keys keys.Source
+	// Algorithms allowed for this issuer. Default ["ES256"]. Never "none" or
+	// HMAC.
+	Algorithms []string
+	// MaxAssertionLifetime bounds exp - iat. Default 60s (10m for the
+	// Claude Tag profile).
+	MaxAssertionLifetime time.Duration
+	// Tenant, when set, must be present in the assertion with this value.
+	// Required when several registrations share Issuer, and for the Claude
+	// Tag profile.
+	Tenant *TenantPin
+	// AudTenants lists accepted aud_tenant values. If empty, an assertion
+	// that carries aud_tenant is refused; if non-empty, aud_tenant is
+	// required and must be listed.
+	AudTenants []string
+	// Profile defaults to ProfileWAG.
+	Profile Profile
+}
+
+// reservedClaims may not be used as a tenant pin claim.
+var reservedClaims = map[string]bool{
+	"iss": true, "sub": true, "aud": true, "exp": true, "iat": true, "nbf": true,
+	"jti": true, "scope": true, "nickname": true, "cnf": true, "aud_tenant": true,
+}
+
+// ValidateIssuerIdentifier checks the draft's issuer syntax: an https URL with
+// a host and no query, fragment or userinfo.
+func ValidateIssuerIdentifier(iss string) error {
+	if iss == "" || strings.TrimSpace(iss) != iss {
+		return errors.New("issuer must be non-empty without surrounding whitespace")
+	}
+	u, err := url.Parse(iss)
+	if err != nil {
+		return fmt.Errorf("issuer %q: %w", iss, err)
+	}
+	if u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
+		return fmt.Errorf("issuer %q must be an https URL with a host", iss)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(iss, "#") || u.User != nil {
+		return fmt.Errorf("issuer %q must not have a query, fragment or userinfo", iss)
+	}
+	return nil
+}
+
+func (r *Registration) normalize() error {
+	if r.Name == "" {
+		return errors.New("registration name is required")
+	}
+	if err := ValidateIssuerIdentifier(r.Issuer); err != nil {
+		return fmt.Errorf("registration %q: %w", r.Name, err)
+	}
+	if r.Keys == nil {
+		return fmt.Errorf("registration %q: no key source", r.Name)
+	}
+	switch r.Profile {
+	case "":
+		r.Profile = ProfileWAG
+	case ProfileWAG, ProfileClaudeTag:
+	default:
+		return fmt.Errorf("registration %q: unknown profile %q", r.Name, r.Profile)
+	}
+	if len(r.Algorithms) == 0 {
+		r.Algorithms = []string{"ES256"}
+	}
+	for _, a := range r.Algorithms {
+		if _, ok := supportedAlgorithms[a]; !ok {
+			return fmt.Errorf("registration %q: algorithm %q is not allowed (use ES256, ES384, ES512, EdDSA, RS256 or PS256)", r.Name, a)
+		}
+	}
+	if r.MaxAssertionLifetime == 0 {
+		r.MaxAssertionLifetime = DefaultMaxAssertionLifetime
+		if r.Profile == ProfileClaudeTag {
+			r.MaxAssertionLifetime = DefaultClaudeTagMaxAssertionLifetime
+		}
+	}
+	if r.MaxAssertionLifetime < 0 || r.MaxAssertionLifetime > maxAssertionLifetimeCap {
+		return fmt.Errorf("registration %q: max assertion lifetime must be between 0 and %s", r.Name, maxAssertionLifetimeCap)
+	}
+	if r.Tenant != nil {
+		if r.Tenant.Claim == "" || r.Tenant.Value == "" {
+			return fmt.Errorf("registration %q: tenant pin needs both claim and value", r.Name)
+		}
+		if reservedClaims[r.Tenant.Claim] {
+			return fmt.Errorf("registration %q: %q cannot be used as the tenant claim", r.Name, r.Tenant.Claim)
+		}
+	}
+	if r.Profile == ProfileClaudeTag && r.Tenant == nil {
+		return fmt.Errorf("registration %q: the claude-tag profile shares one issuer across organizations; pin a tenant (claim \"tenant\", your organization id)", r.Name)
+	}
+	for _, t := range r.AudTenants {
+		if t == "" {
+			return fmt.Errorf("registration %q: empty aud_tenant value", r.Name)
+		}
+	}
+	return nil
+}
+
+// checkRegistrations enforces that every assertion can match at most one
+// registration (draft section 6.1).
+func checkRegistrations(regs []*Registration) error {
+	names := map[string]bool{}
+	byIssuer := map[string][]*Registration{}
+	for _, r := range regs {
+		if names[r.Name] {
+			return fmt.Errorf("duplicate registration name %q", r.Name)
+		}
+		names[r.Name] = true
+		byIssuer[r.Issuer] = append(byIssuer[r.Issuer], r)
+	}
+	for iss, group := range byIssuer {
+		if len(group) < 2 {
+			continue
+		}
+		claim := ""
+		values := map[string]bool{}
+		for _, r := range group {
+			if r.Tenant == nil {
+				return fmt.Errorf("issuer %q is registered %d times; every registration of a shared issuer must pin a tenant (registration %q does not)", iss, len(group), r.Name)
+			}
+			if claim == "" {
+				claim = r.Tenant.Claim
+			} else if r.Tenant.Claim != claim {
+				return fmt.Errorf("issuer %q: registrations pin different tenant claims (%q, %q); use one claim so an assertion matches at most one registration", iss, claim, r.Tenant.Claim)
+			}
+			if values[r.Tenant.Value] {
+				return fmt.Errorf("issuer %q: tenant %q is registered twice", iss, r.Tenant.Value)
+			}
+			values[r.Tenant.Value] = true
+		}
+	}
+	return nil
+}
