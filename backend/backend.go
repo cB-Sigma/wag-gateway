@@ -45,6 +45,11 @@ type Token struct {
 	Scopes []string
 	// IssuedTokenType is an RFC 8693 token type URI, if meaningful.
 	IssuedTokenType string
+	// LifetimeSetDownstream marks tokens whose lifetime the downstream
+	// identity system decides (e.g. Entra access tokens live 60-90 minutes)
+	// and the gateway cannot shorten. The server then accepts an ExpiresIn
+	// beyond the policy TTL and logs it.
+	LifetimeSetDownstream bool
 }
 
 // Backend issues tokens.
