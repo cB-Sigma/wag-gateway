@@ -6,6 +6,7 @@ short web identity token for the agent and calls STS `AssumeRoleWithWebIdentity`
 so **no AWS key is stored anywhere**.
 
 ```yaml
+# fragment: add to a complete configuration
 signing:
   key_file: /run/secrets/wag-signing-key.pem   # ES256: STS accepts RS*/ES*, not EdDSA
 max_token_ttl: 1h                              # STS sessions last at least 15 minutes
@@ -164,6 +165,7 @@ The backend also serves policies for people ([People (ID-JAG)](../guides/id-jag.
 gets temporary credentials for a role, and the session names the person and the client.
 
 ```yaml
+# fragment: add to a complete configuration
 backends:
   - name: aws
     type: aws

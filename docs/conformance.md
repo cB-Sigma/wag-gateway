@@ -89,6 +89,7 @@ Then add:
 For wag-gateway, that is:
 
 ```yaml
+# fragment: add to a complete configuration
 identity_providers:
   - name: conf-idp
     issuer: https://wip.test.example.com/issuers/conf/idp   # the -idjag-issuer-url

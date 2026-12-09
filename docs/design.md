@@ -107,6 +107,7 @@ untrusted values beyond what is needed and never reveal key material.
 Configured once by an administrator; never created by a request.
 
 ```yaml
+# fragment: add to a complete configuration
 issuers:
   - name: acme                                   # stable local id
     issuer: https://identity.anthropic.com/issuers/iss_abc
@@ -152,6 +153,7 @@ Policies are evaluated in file order; the first policy that matches the agent
 **and** lists the requested resource wins.
 
 ```yaml
+# fragment: add to a complete configuration
 policies:
   - name: triage-bot
     registration: acme

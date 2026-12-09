@@ -1,4 +1,4 @@
-Icons used by the architecture diagram.
+Icons used by the architecture and federation diagrams.
 
 - `claude`, `anthropic`, `vault`, `openbao`, `keycloak`, `ory`, `jsonwebtokens`,
   `modelcontextprotocol`, `gnubash`, `docker`, `kubernetes`, `googlecloud`: [Simple Icons](https://simpleicons.org) 16.40.0
@@ -6,4 +6,4 @@ Icons used by the architecture diagram.
 - `entra`: Microsoft Azure Architecture Icons V18 (`10221-icon-service-Azure-Active-Directory.svg`,
   the Microsoft Entra ID mark), used under Microsoft's terms for architecture diagrams.
 
-AWS has no mark in Simple Icons; the federation diagram names it in text.
+AWS and Okta have no mark here; the diagrams name them in text.

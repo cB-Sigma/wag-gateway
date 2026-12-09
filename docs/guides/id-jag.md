@@ -6,6 +6,9 @@ client after the person signs in with single sign-on. The client then presents i
 together with its own client credentials. MCP calls this
 [Enterprise-Managed Authorization](https://modelcontextprotocol.io/).
 
+This page is the reference for how the gateway handles ID-JAGs. For a step-by-step set-up with a complete
+configuration and a test, see [ID-JAG with Okta, Entra or Keycloak](idjag-okta.md).
+
 wag-gateway accepts both kinds of grant at the same token endpoint. The grant's `typ` header alone decides how it
 is handled:
 
@@ -62,6 +65,7 @@ Identity providers are kept apart from `issuers`. `issuers` hand WAGs to agents;
 people.
 
 ```yaml
+# fragment: the ID-JAG sections; see the guide below for a complete configuration
 identity_providers:
   - name: corp
     issuer: https://acme.okta.com
@@ -122,6 +126,7 @@ Metadata Document** (draft-ietf-oauth-client-id-metadata-document). The gateway 
 verifies the client's `private_key_jwt` assertion with the keys it publishes. It is off by default:
 
 ```yaml
+# fragment: add to a complete configuration
 cimd:
   enabled: true
   allowed_hosts: [agents.example.com, "*.partner.example"]   # required
@@ -236,17 +241,21 @@ if c.Person != nil { /* c.Subject is the user, c.Act.Subject the client */ }
 
 ## Backends
 
-| Backend | People |
-| --- | --- |
-| `jwt` (default, `subject: prefixed`) | yes |
-| Vault / OpenBao (token mode) | yes: a per-person login or child token that records the client ([details](../backends/vault.md#for-people-id-jag)) |
-| SSH certificates | yes: the person's own principals, with the client in the key id ([details](../backends/ssh.md#for-people-id-jag)) |
-| AWS | yes ([details](../backends/aws.md#for-people-id-jag)) |
-| Google Cloud | yes ([details](../backends/gcp.md#for-people-id-jag)) |
-| Entra ID | only for [people signed in with Entra](entra-obo.md) (`mode: on_behalf_of`), not for ID-JAGs |
-| Keycloak / Hydra | no |
+| Backend | People | Details |
+| --- | --- | --- |
+| `jwt` (default, `subject: prefixed`) | yes: `sub` is the local user, `act` the client | [above](#what-the-token-says) |
+| Vault / OpenBao (`mode: token`) | yes: a per-person login JWT (`params.vault_role`) or child token (`params.vault_policies`) that records the client | [Vault](../backends/vault.md#for-people-id-jag), [guide](vault.md) |
+| SSH certificates (`vault`, `mode: ssh`) | yes: the person's own principals, with the client in the key id | [SSH](../backends/ssh.md#for-people-id-jag), [guide](ssh.md) |
+| AWS | yes: the policy's own role (`params.aws_role_arn`), the user as source identity, session named `<user>+<client>` | [AWS](../backends/aws.md#for-people-id-jag), [guide](aws.md) |
+| Google Cloud | yes: `person@<identity provider>:<user>` as a federated principal, impersonating `params.gcp_person_service_account` (or the federated token) | [Google Cloud](../backends/gcp.md#for-people-id-jag), [guide](gcp.md) |
+| Keycloak / Ory Hydra (`grant: jwt_bearer`) | yes: an assertion for `person@<identity provider>:<user>`, scope capped by `params.upstream_scope` | [Keycloak / Hydra](../backends/upstream.md#for-people-id-jag), [guide](keycloak-hydra.md) |
+| Keycloak / Ory Hydra (`grant: client_credentials`) | no: it would give every person one shared identity | |
+| `jwt` with `subject: original` | no: it can't tell users from agents | |
+| Microsoft Entra ID (`mode: on_behalf_of`) | not for ID-JAGs: Entra's on-behalf-of flow needs the person's own Entra access token, and an ID-JAG isn't one. People signed in with Entra use a token exchange instead | [People signed in with Entra](entra-obo.md) |
 
-The configuration check refuses a policy for people that uses a backend without support.
+The configuration check refuses a policy for people that uses a backend without support, and one that doesn't set
+the backend's people parameter, so people never fall back to the agents' default role, policies, service account or
+scope.
 
 ## Logs
 

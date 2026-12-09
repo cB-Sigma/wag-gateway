@@ -14,6 +14,7 @@ pool has an OIDC provider that trusts the gateway's issuer. For each request the
 It serves people too (ID-JAG): see [For people](#for-people-id-jag).
 
 ```yaml
+# fragment: add to a complete configuration
 signing:
   key_file: /run/secrets/wag-signing-key.pem   # ES256: Google accepts RS256 and ES256, not EdDSA
 
@@ -132,6 +133,7 @@ client acting for them get a federated principal of their own, and through it a 
 federated token.
 
 ```yaml
+# fragment: add to a complete configuration
 backends:
   - name: gcp-people
     type: gcp

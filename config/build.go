@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
+	"github.com/cB-Sigma/wag-gateway/backend/upstream"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/protectedresource"
@@ -49,11 +51,15 @@ type Deps struct {
 // Factory builds a backend from its config node.
 type Factory func(name string, node *yaml.Node, deps *Deps) (backend.Backend, error)
 
+// JWTConfig is the configuration of a jwt backend (backends[].config).
+type JWTConfig struct {
+	// Subject is "prefixed" (default) or "original".
+	Subject string `yaml:"subject"`
+}
+
 var factories = map[string]Factory{
 	"jwt": func(name string, node *yaml.Node, d *Deps) (backend.Backend, error) {
-		var c struct {
-			Subject string `yaml:"subject"`
-		}
+		var c JWTConfig
 		if err := DecodeNode(node, &c); err != nil {
 			return nil, err
 		}
@@ -390,6 +396,31 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
 			}
 		}
+		// upstream_scope caps the granted scopes, so it must be within them.
+		// An agents' policy may only narrow the backend's own scope.
+		if ub, ok := backends[r.Backend].(*upstream.Backend); ok {
+			err := upstream.ScopeWithin(r.Params, r.Scopes.Allowed, "the policy's scopes.allowed")
+			if err == nil {
+				err = upstream.DefaultsOverlap(r.Params, r.Scopes.Default)
+			}
+			// extra_scopes_allowed is for scopes the upstream adds on its own
+			// (profile, email), never for scopes a policy grants: those
+			// must come only from the grant, through upstream_scope.
+			for _, x := range ub.ExtraScopes() {
+				if err == nil && (slices.Contains(r.Scopes.Allowed, x) || slices.Contains(wag.SplitScope(r.Params["upstream_scope"]), x)) {
+					err = fmt.Errorf("backend %q lists %q in extra_scopes_allowed, but this policy grants it; extra scopes are only for scopes the upstream adds on its own", r.Backend, x)
+				}
+				if err == nil && x == "offline_access" {
+					err = fmt.Errorf("backend %q lists offline_access in extra_scopes_allowed; the gateway never returns refresh tokens, so do not accept it", r.Backend)
+				}
+			}
+			if cs := ub.ConfigScope(); err == nil && cs != nil && !r.IsPerson() {
+				err = upstream.ScopeWithin(r.Params, cs, "the backend's scope")
+			}
+			if err != nil {
+				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
+			}
+		}
 		if _, isJWT := backends[r.Backend].(*jwtbackend.Backend); !isJWT {
 			continue
 		}
@@ -456,13 +487,16 @@ func validName(s string) bool {
 	return true
 }
 
-func knownTypes() string {
+func knownTypes() string { return strings.Join(BackendTypes(), ", ") }
+
+// BackendTypes lists the registered backend types, sorted.
+func BackendTypes() []string {
 	var t []string
 	for k := range factories {
 		t = append(t, k)
 	}
 	sort.Strings(t)
-	return strings.Join(t, ", ")
+	return t
 }
 
 func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {

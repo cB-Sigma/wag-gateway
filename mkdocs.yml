@@ -10,6 +10,12 @@ docs_dir: docs
 exclude_docs: |
   requirements.txt
 
+# With --strict, broken links and anchors fail the build.
+validation:
+  omitted_files: warn
+  unrecognized_links: warn
+  anchors: warn
+
 theme:
   name: material
   font: false   # no requests to Google Fonts
@@ -78,18 +84,34 @@ nav:
       - What is a WAG?: wag.md
       - How it works: how-it-works.md
       - Quick start: quickstart.md
-      - Configuration: configuration.md
+      - Which grant do I need?: choosing-a-grant.md
       - Federation: federation.md
-      - "People (ID-JAG)": guides/id-jag.md
-      - "People signed in with Entra (on-behalf-of)": guides/entra-obo.md
-      - "External policy (AuthZEN / OPA)": external-policy.md
       - Integration examples: examples.md
       - Demos (video): demos.md
-  - Platforms:
-      - Claude Managed Agents: guides/claude-managed-agents.md
-      - Claude Tag: guides/claude-tag.md
-      - MCP servers: guides/mcp.md
-      - Kubernetes: guides/kubernetes.md
+  - Guides:
+      - guides/index.md
+      - Agent platforms:
+          - Claude Managed Agents: guides/claude-managed-agents.md
+          - Claude Tag: guides/claude-tag.md
+          - Self-hosted or Defakto issuer: guides/self-hosted-issuer.md
+      - People:
+          - "People (ID-JAG)": guides/id-jag.md
+          - "ID-JAG with Okta, Entra or Keycloak": guides/idjag-okta.md
+          - CIMD clients: guides/cimd.md
+          - "People signed in with Entra (on-behalf-of)": guides/entra-obo.md
+      - Credentials:
+          - Vault / OpenBao tokens: guides/vault.md
+          - SSH certificates: guides/ssh.md
+          - AWS: guides/aws.md
+          - Google Cloud: guides/gcp.md
+          - Keycloak and Ory Hydra: guides/keycloak-hydra.md
+          - Entra ID for agents: guides/entra-agents.md
+      - Resource servers:
+          - MCP servers: guides/mcp.md
+          - Kubernetes: guides/kubernetes.md
+      - Policy and operations:
+          - "External policy (AuthZEN / OPA)": external-policy.md
+          - Running in production: guides/production.md
   - Backends:
       - backends/index.md
       - Own JWT (default): backends/jwt.md
@@ -100,9 +122,11 @@ nav:
       - AWS: backends/aws.md
       - Google Cloud: backends/gcp.md
   - Reference:
+      - Configuration reference: reference/configuration.md
+      - Troubleshooting: reference/troubleshooting.md
+      - wag command-line tool: cli.md
       - Security model: security.md
       - WAG decoder (in your browser): decoder.md
-      - wag command-line tool: cli.md
       - Conformance suite: conformance.md
       - Go library: library.md
       - Design: design.md

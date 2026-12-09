@@ -10,6 +10,7 @@ Every agent the policy admits receives a token for one Entra app registration (o
 identity; per-agent attribution exists only in the gateway's logs.
 
 ```yaml
+# fragment: add to a complete configuration
 backends:
   - name: entra
     type: entra
@@ -52,6 +53,7 @@ With [Microsoft Entra Agent ID](https://learn.microsoft.com/entra/agent-id/), ea
 identity. Map WAG agents to agent identities explicitly; unmapped agents are refused.
 
 ```yaml
+    # fragment: the config of an entra backend
     config:
       tenant_id: 00000000-0000-0000-0000-000000000000
       client_id: 22222222-2222-2222-2222-222222222222      # the agent identity blueprint

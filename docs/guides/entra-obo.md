@@ -8,7 +8,8 @@ token, links the person to a local user, applies your policies for people, and t
 - obtains a token for a downstream Microsoft API (Microsoft Graph, or your own API) with Entra's **on-behalf-of**
   (OBO) flow, for one scope you configure per target; or
 - issues a token from any other backend for people (the gateway's own JWT, Vault / OpenBao, SSH certificates, AWS,
-  Google Cloud), exactly as for a person who arrived with an ID-JAG. No OBO call happens then.
+  Google Cloud, Keycloak or Ory Hydra with `grant: jwt_bearer`), exactly as for a person who arrived with an ID-JAG.
+  No OBO call happens then.
 
 !!! warning "Verified against a fake Entra only"
     This feature follows Microsoft's published documentation (the
@@ -104,6 +105,10 @@ proves who a person is with its own access tokens, not with a grant. Each entry 
 users' links and for policies for people, so the same policy machinery applies.
 
 ```yaml
+issuer: https://wag.example.com
+signing:
+  key_file: /run/secrets/wag-signing.pem
+
 entra_people:
   - name: contoso                                    # the identity provider name in links and policies
     tenant_id: 11111111-2222-3333-4444-555555555555  # your tenant (never common, organizations or consumers)
@@ -132,6 +137,8 @@ users:
         subject: 0a0a0a0a-0000-0000-0000-00000000a11c   # the person's oid
 
 backends:
+  - name: default
+    type: jwt
   - name: graph-obo
     type: entra
     config:
@@ -323,7 +330,7 @@ clients and can't make that promise for them, so it keeps ordinary short tokens.
 With the gateway's own JWT backend, an Entra person's token is the same as an ID-JAG person's (see
 [People: ID-JAG](id-jag.md#what-the-token-says)): `sub` is the local user, `act.sub` the client, and the `idjag`
 object records `identity_provider` (the `entra_people` name), `iss` (the Entra tenant's issuer), `sub` (the `oid`) and
-`tenant` (the `tid`). Vault, SSH, AWS and Google Cloud receive the same person as for ID-JAG.
+`tenant` (the `tid`). Vault, SSH, AWS, Google Cloud, Keycloak and Hydra receive the same person as for ID-JAG.
 
 ## Logs
 

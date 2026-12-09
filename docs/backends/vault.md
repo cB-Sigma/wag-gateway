@@ -9,6 +9,7 @@ The gateway signs a 60-second login JWT under its own issuer for each request an
 Vault's role decides policies and lifetime.
 
 ```yaml
+# fragment: add to a complete configuration
 backends:
   - name: vault
     type: vault
@@ -56,6 +57,7 @@ The gateway calls `auth/token/lookup-self` with every issued token, which uses o
 The gateway logs in as itself and creates a child token per request through a token role.
 
 ```yaml
+      # fragment: replaces auth in the vault backend's config
       auth:
         method: approle             # or kubernetes (role:, token_file:)
         role_id_file: /run/secrets/vault-role-id

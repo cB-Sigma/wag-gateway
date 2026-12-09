@@ -5,6 +5,7 @@ engine. This is how [ShellSetu](https://github.com/cB-Sigma/shellsetu) gives AI 
 gateway access token for ShellSetu, and ShellSetu exchanges it for a certificate for a key it generates.
 
 ```yaml
+# fragment: add to a complete configuration
 backends:
   - name: default
     type: jwt
@@ -82,6 +83,7 @@ with the same `ssh_backend`, `ssh_resource` and `ssh_ttl` parameters. Two things
   The SSH server's logs show who it was and through which client.
 
 ```yaml
+# fragment: add to a complete configuration
 users:
   - name: alice
     links: [{identity_provider: corp, subject: 00u1a2b3c4d5e6f7}]

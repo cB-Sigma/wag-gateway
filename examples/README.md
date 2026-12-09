@@ -8,8 +8,8 @@ a `gateway.yaml` with only what that integration needs, and a `run.sh` that play
 | [vault](vault/) | Grant → Vault token (JWT auth, per-agent identity) → reads a secret, cannot write it | yes |
 | [openbao](openbao/) | The same with OpenBao | yes |
 | [ssh-certs](ssh-certs/) | Grant → SSH certificate from Vault's CA → logs into an OpenSSH server | yes |
-| [keycloak](keycloak/) | Grant → Keycloak token for the user linked to the agent (JWT authorization grant) | yes |
-| [hydra](hydra/) | Grant → Ory Hydra token whose subject is the agent (jwt-bearer grant) | yes |
+| [keycloak](keycloak/) | Grant or ID-JAG → Keycloak token for the user linked to the agent or person (JWT authorization grant) | yes |
+| [hydra](hydra/) | Grant or ID-JAG → Ory Hydra token whose subject is the agent or person (jwt-bearer grant) | yes |
 | [mcp-server](mcp-server/) | Grant → gateway-signed access token → calls a protected MCP-style server | yes |
 | [aws](aws/) | Grant → STS AssumeRoleWithWebIdentity → temporary credentials (`credential_process` format) | yes, **STS emulated by moto** (no trust evaluation) |
 | [kubernetes](kubernetes/) | Grant → gateway token → real kube-apiserver authenticates the agent, RBAC decides | yes |

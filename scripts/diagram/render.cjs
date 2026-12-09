@@ -1,116 +1,282 @@
-// Renders docs/media/architecture.png (1600x1100, deviceScaleFactor 2) from
-// the HTML below with Playwright. Run from the repository root:
+// Renders the architecture diagram (deviceScaleFactor 2):
+//   docs/media/architecture.png   README and docs, landscape (16:10)
+// With FOOTER_OUT=<path>, also writes a copy with a small
+// "github.com/cB-Sigma/wag-gateway" footer to <path> (for posting; not committed).
+//
+// What it shows: wag-gateway trades a caller's signed ID for a short-lived
+// credential from systems you already run. Each grant is one lane in its own
+// colour, with the same numbered steps:
+//   1 signed ID          platform / identity provider -> caller
+//   2 shows it           caller -> gateway
+//   3 asks your system   gateway -> credential source, and back (grey: shared by both grants)
+//   4 short-lived cred.  gateway -> caller
+//   5 uses it            caller -> where it is used
+// Teal is a Workload Authorization Grant (WAG); orange is an Identity Assertion
+// JWT Authorization Grant (ID-JAG). Each credential source carries a tag per
+// grant it supports today: edit SOURCES below when a backend gains support.
+//
+// Text only, no icons. Every position is computed here; each page checks
+// itself for text overflowing a box, labels overlapping boxes or lines, lines
+// crossing each other, lines ending inside the gateway instead of on its
+// border, loose line ends, long straight lines and missing steps.
 //
 //   node scripts/diagram/render.cjs
-//
-// Brand colours come from Simple Icons; the Entra mark is Microsoft's own.
+
+// Which grants each credential source supports (docs/guides/id-jag.md, "Backends").
+const SOURCES = [
+  { id: "vault", t: "HashiCorp Vault or OpenBao", d: "a token or an SSH certificate", grants: ["WAG", "ID-JAG"] },
+  { id: "cloud", t: "AWS or Google Cloud", d: "temporary cloud credentials", grants: ["WAG", "ID-JAG"] },
+  { id: "kc", t: "Keycloak or Ory Hydra", d: "a token your apps already trust", grants: ["WAG", "ID-JAG"] },
+  { id: "entra", t: "Microsoft Entra ID", d: "an Entra ID token", grants: ["WAG"] },
+  { id: "own", t: "or the gateway signs its own token", d: "", grants: ["WAG", "ID-JAG"], own: true },
+];
+
 const fs = require("fs");
 const path = require("path");
 const { chromium } = require("playwright");
 
-const dir = __dirname;
-const icon = (name, color) => {
-  let svg = fs.readFileSync(path.join(dir, "icons", name + ".svg"), "utf8");
-  svg = svg.replace(/<title>.*?<\/title>/, "");
-  if (color) svg = svg.replace("<svg ", `<svg fill="${color}" `);
-  return `<span class="ic">${svg}</span>`;
+const C = {
+  bg: "#ffffff", ink: "#111827", sub: "#4b5563", border: "#d1d5db", head: "#6b7280",
+  gw: "#14161f", gwSub: "#c7cad6", gwCell: "#262a38",
+  agent: "#0f9488", person: "#e8710a", src: "#6b7280", grey: "#a3a9b5",
+};
+const GRANT_COLOR = { WAG: C.agent, "ID-JAG": C.person };
+
+const T = {
+  wagName: "Workload Authorization Grant (WAG)", wagGloss: "the agent acts as itself",
+  jagName: 'Identity Assertion JWT Authorization Grant <span style="white-space:nowrap;display:inline;color:inherit">(ID-JAG)</span>', jagGloss: "the agent acts for a signed-in person",
+  purpose: "Trades an agent's signed ID for a short-lived credential from the systems you already run",
+  wagUse: ["MCP servers, APIs, Kubernetes, SSH, your apps", "and your cloud"],
+  jagUse: ["SSH servers, your apps", "SSH servers trust the Vault / OpenBao CA; apps check the token"],
 };
 
-const W = 1600, H = 1100;
+function roundedPath(pts, r) {
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length; i++) {
+    const [x, y] = pts[i];
+    if (i < pts.length - 1) {
+      const [px, py] = pts[i - 1], [nx, ny] = pts[i + 1];
+      const s = (a, b) => Math.sign(b - a);
+      d += ` L${x - s(px, x) * r},${y - s(py, y) * r} Q${x},${y} ${x + s(x, nx) * r},${y + s(y, ny) * r}`;
+    } else d += ` L${x},${y}`;
+  }
+  return d;
+}
 
-// Column and row geometry (pixels). Gaps between columns hold the arrow
-// labels, so no label ever sits on a box or another arrow.
-const agents = { x: 30, y: 110, w: 340, h: 600 };
-const gw = { x: 590, y: 110, w: 380, h: 710 };
-const be = { x: 1190, w: 380, h: 150 };
-const rows = [110, 297, 484, 671]; // backend box tops (last ends at 821)
-const res = { x: 1190, y: 905, w: 380, h: 150 };
-const lane = 980; // y of the agent -> resources arrow
-
-const backends = [
-  { t: "Own JWT (default)", ic: icon("jsonwebtokens", "#000000"), d: "RFC 9068 access token signed by the<br>gateway; audience = the resource", a: ["signs with", "its own key"] },
-  { t: "Vault / OpenBao", ic: icon("vault", "#000000") + icon("openbao", "#5C6BC0"), d: "scoped Vault token, or a short-lived<br>SSH certificate for the agent's key", a: ["login JWT,", "AppRole or K8s"] },
-  { t: "Microsoft Entra ID", ic: icon("entra"), d: "Entra access token for the gateway's<br>app, or per agent (Agent ID)", a: ["federated", "credential"] },
-  { t: "Keycloak / Ory Hydra", ic: icon("keycloak", "#4D4D4D") + icon("ory", "#5528FF"), d: "the server's own access token,<br>the gateway acting as its client", a: ["re-signed", "assertion"] },
-];
-
-const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-  * { box-sizing: border-box; }
-  body { margin: 0; width: ${W}px; height: ${H}px; background: #ffffff; font-family: "DejaVu Sans", Helvetica, Arial, sans-serif; color: #1f2933; position: relative; }
-  .box { position: absolute; border: 2px solid #9aa5b1; border-radius: 10px; background: #ffffff; }
-  .head { font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: #52606d; font-weight: 700; position: absolute; }
-  .ic svg { width: 24px; height: 24px; vertical-align: middle; }
-  .ic { display: inline-block; margin-right: 8px; line-height: 0; }
-  .item { display: flex; align-items: center; font-size: 19px; font-weight: 700; margin: 0 0 6px; white-space: nowrap; }
-  .sub { font-size: 15px; color: #52606d; margin: 0 0 26px 32px; line-height: 1.4; }
-  .note { font-size: 15px; color: #323f4b; line-height: 1.4; border-top: 1px solid #d9e2ec; padding-top: 16px; }
-  .gw { border: 3px solid #0f766e; background: #f0fdfa; }
-  .gw h1 { margin: 0 0 26px; font-size: 32px; color: #0f766e; }
-  .gw ol { margin: 0; padding-left: 24px; font-size: 19px; line-height: 1.4; }
-  .gw li { margin-bottom: 26px; font-weight: 700; }
-  .gw li span { display: block; font-weight: 400; font-size: 15px; color: #52606d; margin-top: 4px; }
-  .be h3 { margin: 0 0 10px; font-size: 19px; display: flex; align-items: center; white-space: nowrap; }
-  .be p { margin: 0; font-size: 15px; color: #52606d; line-height: 1.4; }
-  .res .row { display: flex; align-items: center; font-size: 16px; margin-bottom: 12px; white-space: nowrap; }
-  .lbl { position: absolute; font-size: 14px; color: #323f4b; text-align: center; line-height: 1.3; }
-</style></head><body>
-<div class="head" style="left:${agents.x}px; top:${agents.y - 34}px">AI agents</div>
-<div class="box" style="left:${agents.x}px; top:${agents.y}px; width:${agents.w}px; height:${agents.h}px; padding:26px 24px">
-  <div class="item">${icon("claude", "#D97757")}Claude Managed Agents</div>
-  <div class="sub">one issuer per organization</div>
-  <div class="item">${icon("claude", "#D97757")}Claude Tag (in Slack)</div>
-  <div class="sub">shared issuer; your organization<br>pinned by the tenant claim</div>
-  <div class="item">${icon("docker", "#2496ED")}Your own agent platform</div>
-  <div class="sub">any issuer of draft-carleton-<br>workload-authz-grant grants</div>
-  <div class="note">The platform signs a grant (WAG) for one agent, valid for seconds to minutes. The agent presents it; it holds no secret of yours.</div>
-</div>
-
-<div class="head" style="left:${gw.x}px; top:${gw.y - 34}px">Runs in your network</div>
-<div class="box gw" style="left:${gw.x}px; top:${gw.y}px; width:${gw.w}px; height:${gw.h}px; padding:30px 30px">
+// Shared page parts for a canvas W x H with font scale F (CSS px).
+function kit(W, H, F) {
+  const paths = [];
+  const P = (c, pts, arc = false) => paths.push({ c, pts, arc });
+  const tags = (g) => `<div class="tags">${g.map((x) => `<span class="tag" style="background:${GRANT_COLOR[x]}">${x}</span>`).join("")}</div>`;
+  const box = (x0, y0, x1, y1, t, d, extra = "", cls = "") =>
+    `<div class="box ${cls}" style="left:${x0}px;top:${y0}px;width:${x1 - x0}px;height:${y1 - y0}px"><div class="t">${t}</div>${d ? `<div class="d">${d}</div>` : ""}${extra}</div>`;
+  const source = (s, x0, y0, x1, y1) => box(x0, y0, x1, y1, s.t, s.d, tags(s.grants), s.own ? "own" : "");
+  const lab = (x, y, html, align, color, cls = "") => {
+    const pos = align === "l" ? `left:${x}px` : align === "r" ? `right:${W - x}px;text-align:right` : `left:${x}px;transform:translateX(-50%);text-align:center`;
+    return `<div class="lbl ${cls}" style="${pos};top:${y}px;color:${color}">${html}</div>`;
+  };
+  const step = (n, text, color) => `<span class="n" style="background:${color}">${n}</span>${text}`;
+  const head = (x, y, t) => `<div class="head" style="left:${x}px;top:${y}px">${t}</div>`;
+  const lane = (x, y, color, name, gloss, width) =>
+    `<div class="lane" style="left:${x}px;top:${y}px;${width ? `width:${width}px;white-space:normal` : ""}"><b style="color:${color}">${name}</b><span>${gloss}</span></div>`;
+  const gateway = (x0, y0, x1, y1) => `<div class="gw" id="gw" style="left:${x0}px;top:${y0}px;width:${x1 - x0}px;height:${y1 - y0}px">
   <h1>wag-gateway</h1>
-  <ol>
-    <li>Checks the grant<span>typ, signature with the issuer's own keys, audience, expiry, single use (jti)</span></li>
-    <li>Applies your policy<span>by tenant, workspace or agent; which resource and scopes</span></li>
-    <li>Gets a token from a backend<span>authenticating as itself; the grant is never forwarded</span></li>
-    <li>Returns it to the agent<span>audience-restricted, short-lived, no refresh token</span></li>
-  </ol>
-</div>
+  <div class="p">${T.purpose}</div>
+  <div class="cell">Checks the ID</div>
+  <div class="cell">Applies your rules <span>(and your policy engine: OPA, Cedar… via AuthZEN)</span></div>
+  <div class="cell">Logs who got what</div>
+</div>`;
+  const css = `
+  * { box-sizing: border-box; }
+  body { margin: 0; width: ${W}px; height: ${H}px; background: ${C.bg}; position: relative; overflow: hidden;
+         font-family: Inter, Arial, sans-serif; color: ${C.ink}; -webkit-font-smoothing: antialiased; }
+  .box { position: absolute; background: #fff; border: 1.5px solid ${C.border}; border-radius: 12px; padding: 0 ${F.pad}px;
+         display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+  .box.own { border-style: dashed; }
+  .t { font-size: ${F.t}px; font-weight: 700; line-height: ${F.t + 5}px; }
+  .d { font-size: ${F.d}px; color: ${C.sub}; line-height: ${F.d + 5}px; margin-top: 2px; }
+  .tags { display: flex; gap: 5px; margin-top: 5px; }
+  .tag { color: #fff; font-size: ${F.tag}px; line-height: ${F.tag + 6}px; font-weight: 700; padding: 0 ${Math.round(F.tag / 2)}px; border-radius: 5px; }
+  .head { position: absolute; font-size: ${F.head}px; font-weight: 600; color: ${C.head}; white-space: nowrap; letter-spacing: .01em; }
+  .lane { position: absolute; font-size: ${F.lane}px; line-height: ${F.lane + 6}px; white-space: nowrap; }
+  .lane b { font-weight: 700; display: block; }
+  .lane span { color: ${C.sub}; display: block; }
+  .gw { position: absolute; background: ${C.gw}; border-radius: 16px; color: #fff; padding: ${F.gwPad}px; }
+  .gw h1 { margin: 0; font-size: ${F.h1}px; line-height: ${F.h1 + 6}px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; }
+  .gw .p { font-size: ${F.p}px; line-height: ${F.p + 6}px; color: ${C.gwSub}; margin: 6px 0 ${F.gwPad - 4}px; }
+  .gw .cell { background: ${C.gwCell}; border: 1px solid #3a3f52; border-radius: 8px; padding: 8px 12px; font-size: ${F.cell}px;
+              line-height: ${F.cell + 5}px; font-weight: 600; margin-top: 8px; }
+  .gw .cell span { font-weight: 400; color: ${C.gwSub}; }
+  .lbl { position: absolute; font-size: ${F.lbl}px; line-height: ${F.lbl + 4}px; font-weight: 600; white-space: nowrap; background: ${C.bg}; padding: 0 3px; }
+  .lbl .n { display: inline-block; width: ${F.lbl + 4}px; height: ${F.lbl + 4}px; border-radius: 50%; color: #fff; font-size: ${F.lbl - 2.5}px;
+            line-height: ${F.lbl + 4}px; text-align: center; font-weight: 700; margin-right: 5px; vertical-align: top; }
+  .legend { position: absolute; display: flex; font-size: ${F.leg}px; line-height: ${F.leg + 6}px; color: ${C.ink}; }
+  .legend div { display: flex; align-items: flex-start; gap: 10px; }
+  .legend i { flex: none; width: 30px; height: 4px; border-radius: 2px; margin-top: ${(F.leg + 6) / 2 - 2}px; }
+  .legend b { font-weight: 700; }
+  .foot { position: absolute; font-size: ${F.foot}px; color: ${C.head}; white-space: nowrap; }`;
+  const legend = (x, y, w, dir, gap) => `<div class="legend" style="left:${x}px;top:${y}px;width:${w}px;flex-direction:${dir};gap:${gap}px">
+  <div><i style="background:${C.agent}"></i><span><b>WAG</b> (MCP: Workload Identity Federation): an agent acting as itself</span></div>
+  <div><i style="background:${C.person}"></i><span><b>ID-JAG</b> (MCP: Enterprise-Managed Authorization): an app acting for a signed-in person</span></div>
+  <div><i style="background:${C.src}"></i><span><b>Grey:</b> the gateway asks your system; tags show which grant each supports</span></div>
+</div>`;
+  const svg = () => {
+    const colors = [C.agent, C.person, C.src, C.grey];
+    const mk = (c) => "m" + c.slice(1);
+    return `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
+  <defs>${colors.map((c) => `<marker id="${mk(c)}" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="${F.arrow}" markerHeight="${F.arrow}" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="${c}"/></marker>`).join("")}</defs>
+  ${paths.map((p) => `<path class="flow" data-arc="${p.arc ? 1 : 0}" data-pts='${JSON.stringify(p.pts)}' d="${roundedPath(p.pts, 16)}" stroke="${p.c}" stroke-width="${p.c === C.grey ? 1.75 : F.stroke}" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#${mk(p.c)})"/>`).join("\n  ")}
+</svg>`;
+  };
+  const page = (body) => `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>\n${body}\n${svg()}\n</body></html>`;
+  return { P, box, source, lab, step, head, lane, gateway, legend, page, W, H };
+}
 
-<div class="head" style="left:${be.x}px; top:${rows[0] - 34}px">Identity you already run</div>
-${backends.map((b, i) => `<div class="box be" style="left:${be.x}px; top:${rows[i]}px; width:${be.w}px; height:${be.h}px; padding:22px 22px">
-  <h3>${b.ic}${b.t}</h3><p>${b.d}</p></div>`).join("")}
+// Landscape: lanes run left to right, the gateway is a tall box in the middle,
+// the credential sources are one column on the right.
+function landscape(footer) {
+  const W = 1280;
+  const A = { x0: 28, x1: 232 }, B = { x0: 326, x1: 506 }, G = { x0: 628, x1: 888 }, D = { x0: 990, x1: 1252 };
+  const L1 = { title: 36, y0: 150, y1: 246 }, L3 = { title: 404, y0: 462, y1: 572 };
+  const GW = { y0: L1.y0, y1: L3.y1 + 14 };
+  // The policy engine sits between the lanes, left of the gateway; where each
+  // credential is used sits at the right end of its lane, so step 5 ends the story.
+  const POL = { x0: B.x0, x1: B.x1, y0: 286, y1: 382 };
+  const USE1 = { x0: D.x0, x1: D.x1, y0: 30, y1: 118 }, USE3 = { x0: D.x0, x1: D.x1, y0: GW.y1 + 30, y1: GW.y1 + 112 };
+  const H = 800, LEG = H - 86;
+  const k = kit(W, H, { pad: 16, t: 17, d: 14, tag: 11.5, head: 13, lane: 16, gwPad: 22, h1: 28, p: 18, cell: 16.5, lbl: 14, leg: 14.5, foot: 13, arrow: 11, stroke: 3 });
+  const { P, box, source, lab, step, head, lane } = k;
+  const mid = (r) => (r.y0 + r.y1) / 2, PAIR = 12, useX = 460;
+  const m1 = mid(L1), m3 = mid(L3);
+  // Source column: spread over the gateway's height.
+  const hs = { vault: 90, cloud: 74, kc: 74, entra: 74, own: 74 };
+  const total = SOURCES.reduce((a, s) => a + hs[s.id], 0), gap = (GW.y1 - GW.y0 - total) / (SOURCES.length - 1);
+  let y = GW.y0;
+  const src = SOURCES.map((s) => { const r = { ...s, y0: y, y1: y + hs[s.id] }; y += hs[s.id] + gap; return r; });
 
-<div class="head" style="left:${res.x}px; top:${res.y - 34}px">What the agent calls next</div>
-<div class="box res" style="left:${res.x}px; top:${res.y}px; width:${res.w}px; height:${res.h}px; padding:22px 22px">
-  <div class="row">${icon("modelcontextprotocol", "#000000")}MCP servers and APIs</div>
-  <div class="row">${icon("gnubash", "#4EAA25")}servers over SSH (certificate)</div>
-  <div class="row">${icon("vault", "#000000")}APIs behind Vault, Entra or Keycloak</div>
-</div>
+  P(C.agent, [[A.x1, m1], [B.x0, m1]]);
+  P(C.agent, [[B.x1, m1 - PAIR], [G.x0, m1 - PAIR]]);
+  P(C.agent, [[G.x0, m1 + PAIR], [B.x1, m1 + PAIR]]);
+  P(C.agent, [[useX, L1.y0], [useX, mid(USE1)], [D.x0, mid(USE1)]], true);
+  P(C.person, [[A.x1, m3], [B.x0, m3]]);
+  P(C.person, [[B.x1, m3 - PAIR], [G.x0, m3 - PAIR]]);
+  P(C.person, [[G.x0, m3 + PAIR], [B.x1, m3 + PAIR]]);
+  P(C.person, [[useX, L3.y1], [useX, mid(USE3)], [D.x0, mid(USE3)]], true);
+  for (const s of src) if (!s.own) {
+    P(C.src, [[G.x1, mid(s) - PAIR], [D.x0, mid(s) - PAIR]]);
+    P(C.src, [[D.x0, mid(s) + PAIR], [G.x1, mid(s) + PAIR]]);
+  }
+  P(C.grey, [[G.x0, mid(POL) - PAIR], [POL.x1, mid(POL) - PAIR]]);
+  P(C.grey, [[POL.x1, mid(POL) + PAIR], [G.x0, mid(POL) + PAIR]]);
 
-<svg width="${W}" height="${H}" style="position:absolute; left:0; top:0" xmlns="http://www.w3.org/2000/svg">
-  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
-    <path d="M0,0 L10,5 L0,10 z" fill="#3e4c59"/></marker></defs>
-  <g stroke="#3e4c59" stroke-width="2.2" fill="none">
-    <line x1="${agents.x + agents.w}" y1="300" x2="${gw.x - 3}" y2="300" marker-end="url(#a)"/>
-    <line x1="${gw.x}" y1="580" x2="${agents.x + agents.w + 3}" y2="580" marker-end="url(#a)"/>
-    ${rows.map((y) => `<line x1="${gw.x + gw.w + 3}" y1="${y + be.h / 2}" x2="${be.x - 3}" y2="${y + be.h / 2}" marker-start="url(#a)" marker-end="url(#a)"/>`).join("")}
-    <polyline points="${agents.x + 60},${agents.y + agents.h} ${agents.x + 60},${lane} ${res.x - 3},${lane}" marker-end="url(#a)"/>
-  </g>
-</svg>
-<div class="lbl" style="left:${agents.x + agents.w}px; width:${gw.x - agents.x - agents.w}px; top:252px">grant (WAG)<br>jwt-bearer + resource</div>
-<div class="lbl" style="left:${agents.x + agents.w}px; width:${gw.x - agents.x - agents.w}px; top:592px">access token<br>or SSH certificate</div>
-${backends.map((b, i) => `<div class="lbl" style="left:${gw.x + gw.w}px; width:${be.x - gw.x - gw.w}px; top:${rows[i] + be.h / 2 - 44}px">${b.a.join("<br>")}</div>`).join("")}
-<div class="lbl" style="left:${agents.x + 80}px; width:${res.x - agents.x - 100}px; top:${lane - 26}px">the agent calls with the access token, or logs in over SSH with the certificate</div>
-</body></html>`;
+  const gA = (A.x1 + B.x0) / 2, gB = (B.x1 + G.x0) / 2, gD = (G.x1 + D.x0) / 2;
+  const body = `
+${head(A.x0, 12, "Who vouches")}
+${head(B.x0, 12, "Callers (no stored keys)")}
+${head(D.x0, 12, "Where it's used")}
+${head(D.x0, USE1.y1 + 10, "Where credentials come from")}
+${lane(A.x0, L1.title, C.agent, T.wagName, T.wagGloss)}
+${lane(A.x0, L3.title, C.person, T.jagName, T.jagGloss)}
+${box(USE1.x0, USE1.y0, USE1.x1, USE1.y1, T.wagUse[0], T.wagUse[1])}
+${box(A.x0, L1.y0, A.x1, L1.y1, "Agent platform", "Claude, Defakto or your own")}
+${box(B.x0, L1.y0, B.x1, L1.y1, "Your agent", "acts as itself")}
+${box(A.x0, L3.y0, A.x1, L3.y1, "Your identity provider", "Okta, Entra ID or your own · the person signs in once")}
+${box(B.x0, L3.y0, B.x1, L3.y1, "Your agent or app", "acts for a signed-in person")}
+${box(USE3.x0, USE3.y0, USE3.x1, USE3.y1, T.jagUse[0], T.jagUse[1])}
+${k.gateway(G.x0, GW.y0, G.x1, GW.y1)}
+${box(POL.x0, POL.y0, POL.x1, POL.y1, "Your policy engine", "can only narrow your rules")}
+${src.map((s) => source(s, D.x0, s.y0, D.x1, s.y1)).join("\n")}
+${lab(gA, m1 - 24, step(1, "signed ID", C.agent), "c", C.agent, "s1")}
+${lab(gB, m1 - PAIR - 42, step(2, "presents<br>the ID", C.agent), "c", C.agent, "s2")}
+${lab(gB, m1 + PAIR + 6, step(4, "short-lived<br>credential", C.agent), "c", C.agent, "s4")}
+${lab((useX + D.x0) / 2, mid(USE1) - 24, step(5, "uses it", C.agent), "c", C.agent, "s5")}
+${lab(gA, m3 - 68, step(1, "signed ID<br>naming<br>the person", C.person), "c", C.person, "s1")}
+${lab(gB, m3 - PAIR - 78, step(2, "presents<br>the ID and<br>proves which<br>app it is", C.person), "c", C.person, "s2")}
+${lab(gB, m3 + PAIR + 6, step(4, "short-lived<br>credential", C.person), "c", C.person, "s4")}
+${lab((useX + D.x0) / 2, mid(USE3) + 6, step(5, "uses it", C.person), "c", C.person, "s5")}
+${lab(gD, mid(src[0]) - PAIR - 42, step(3, "asks your<br>system", C.src), "c", C.src, "s3")}
+${lab(gB, mid(POL) - PAIR - 24, "allowed?", "c", C.head)}
+${lab(gB, mid(POL) + PAIR + 6, "yes / no", "c", C.head)}
+${k.legend(A.x0, LEG, W - 2 * A.x0, "row", 36)}${footer ? `
+<div class="foot" style="right:${W - D.x1}px;top:${H - 26}px">github.com/cB-Sigma/wag-gateway</div>` : ""}`;
+  return { name: "architecture.png", W, H, html: k.page(body), maxStraight: 210 };
+}
+
+function check({ W, H, maxStraight }) {
+  const p = [];
+  const r = (e) => e.getBoundingClientRect();
+  const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  for (const e of document.querySelectorAll(".box, .gw, .gw .cell")) {
+    if (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1) p.push("overflow: " + e.textContent.trim().slice(0, 40));
+  }
+  for (const e of document.querySelectorAll(".box, .gw, .head, .lane, .lbl, .legend, .foot")) {
+    const b = r(e);
+    if (b.left < 0 || b.top < 0 || b.right > W || b.bottom > H) p.push("off canvas: " + e.textContent.slice(0, 30));
+  }
+  const solids = [...document.querySelectorAll(".box, .gw, .head, .lane, .legend, .foot")];
+  const lbls = [...document.querySelectorAll(".lbl")];
+  lbls.forEach((a, i) => {
+    for (const b of lbls.slice(i + 1)) if (hit(r(a), r(b))) p.push("labels overlap: " + a.textContent + " / " + b.textContent);
+    for (const b of solids) if (hit(r(a), r(b))) p.push("label on box: " + a.textContent + " / " + b.textContent.slice(0, 30));
+  });
+  solids.forEach((a, i) => { for (const b of solids.slice(i + 1)) if (hit(r(a), r(b))) p.push("boxes overlap: " + a.textContent.slice(0, 20) + " / " + b.textContent.slice(0, 20)); });
+  const flowEls = [...document.querySelectorAll("path.flow")];
+  const flows = flowEls.map((el) => JSON.parse(el.dataset.pts));
+  const segs = [];
+  flows.forEach((pts, k) => { for (let i = 1; i < pts.length; i++) segs.push({ k, a: pts[i - 1], b: pts[i] }); });
+  const sb = (s, e = 3) => ({ left: Math.min(s.a[0], s.b[0]) - e, right: Math.max(s.a[0], s.b[0]) + e, top: Math.min(s.a[1], s.b[1]) - e, bottom: Math.max(s.a[1], s.b[1]) + e });
+  for (const s of segs) for (const a of lbls) if (hit(r(a), sb(s))) p.push("label on line: " + a.textContent);
+  for (const s of segs) for (const b of solids) {
+    const bb = r(b);
+    if (hit({ left: bb.left + 4, right: bb.right - 4, top: bb.top + 4, bottom: bb.bottom - 4 }, sb(s))) p.push("line through box: " + b.textContent.slice(0, 30));
+  }
+  segs.forEach((s, i) => segs.slice(i + 1).forEach((t) => {
+    if (s.k !== t.k && hit(sb(s, 1), sb(t, 1))) p.push(`lines cross: ${JSON.stringify(s.a)} / ${JSON.stringify(t.a)}`);
+  }));
+  // Both ends of every line sit on the outer border of a box; the gateway's
+  // inner cells are labels, never endpoints. No straight line is long.
+  const boxes = [...document.querySelectorAll(".box, .gw")].map(r);
+  const cells = [...document.querySelectorAll(".gw .cell")].map(r);
+  const onBorder = ([x, y], b) => {
+    const inX = x >= b.left - 1 && x <= b.right + 1, inY = y >= b.top - 1 && y <= b.bottom + 1;
+    return (inY && (Math.abs(x - b.left) < 1.5 || Math.abs(x - b.right) < 1.5)) || (inX && (Math.abs(y - b.top) < 1.5 || Math.abs(y - b.bottom) < 1.5));
+  };
+  flows.forEach((pts, fi) => {
+    for (const end of [pts[0], pts[pts.length - 1]]) {
+      if (!boxes.some((b) => onBorder(end, b))) p.push("loose line end: " + JSON.stringify(end));
+      if (cells.some((c) => end[0] >= c.left - 2 && end[0] <= c.right + 2 && end[1] >= c.top - 2 && end[1] <= c.bottom + 2)) p.push("line ends on an inner box: " + JSON.stringify(end));
+    }
+    // The step-5 arcs may be long; the checks above keep them off boxes, text and other lines.
+    if (flowEls[fi].dataset.arc !== "1") for (let i = 1; i < pts.length; i++) if (Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) > maxStraight) p.push("long straight line: " + JSON.stringify(pts));
+  });
+  // Steps 1, 2, 4 and 5 once per grant colour; step 3 once, in grey.
+  const col = (e) => getComputedStyle(e).color;
+  const want = { "rgb(15, 148, 136)": [1, 2, 4, 5], "rgb(232, 113, 10)": [1, 2, 4, 5], "rgb(107, 114, 128)": [3] };
+  for (const [c, ns] of Object.entries(want)) for (const n of ns) {
+    const k = [...document.querySelectorAll(".lbl.s" + n)].filter((e) => col(e) === c).length;
+    if (k !== 1) p.push(`colour ${c}: step ${n} appears ${k} times`);
+  }
+  return p;
+}
 
 (async () => {
-  const out = path.join(dir, "..", "..", "docs", "media");
-  fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(dir, "architecture.html"), html);
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 2 });
-  await page.setContent(html);
-  await page.screenshot({ path: path.join(out, "architecture.png") });
+  let bad = 0;
+  const views = [landscape(false)];
+  if (process.env.FOOTER_OUT) views.push({ ...landscape(true), out: path.resolve(process.env.FOOTER_OUT) });
+  for (const v of views) {
+    if (!v.out) fs.writeFileSync(path.join(__dirname, v.name.replace(".png", ".html")), v.html);
+    const page = await browser.newPage({ viewport: { width: v.W, height: v.H }, deviceScaleFactor: 2 });
+    await page.setContent(v.html);
+    await page.evaluate(() => document.fonts.ready);
+    const problems = await page.evaluate(check, { W: v.W, H: v.H, maxStraight: v.maxStraight });
+    for (const m of problems) console.log(`${v.name}: ${m}`);
+    bad += problems.length;
+    const out = v.out || path.join(__dirname, "..", "..", "docs", "media", v.name);
+    await page.screenshot({ path: out });
+    await page.close();
+    console.log(`wrote ${out} (${v.W}x${v.H})`);
+  }
   await browser.close();
-  console.log("wrote docs/media/architecture.png");
+  if (bad) process.exitCode = 1;
 })();

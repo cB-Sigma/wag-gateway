@@ -39,11 +39,11 @@ token or any other token for people ([People signed in with Entra](https://cb-si
 tested against a fake Entra only).
 
 <p align="center">
-  <img src="docs/media/architecture.png" width="900"
-       alt="AI agents present a Workload Authorization Grant to wag-gateway, which checks it, applies your policy, gets a token from its own JWT signer, Vault/OpenBao, Microsoft Entra ID or Keycloak/Ory Hydra, and returns it; the agent then calls MCP servers, APIs or SSH servers">
+  <img src="docs/media/architecture.png" width="960"
+       alt="wag-gateway trades an agent's signed ID for a short-lived credential from the systems you already run, with no stored keys. Two lanes read left to right in five numbered steps and end on the right, where the credential is used. Teal, Workload Authorization Grant (WAG), the agent acts as itself: 1, an agent platform (Claude, Defakto or your own) gives your agent a signed ID; 2, your agent presents the ID to wag-gateway; 3, the gateway asks your system; 4, it hands your agent a short-lived credential; 5, your agent uses it at MCP servers, APIs, Kubernetes, SSH, your apps and your cloud, top right. Orange, Identity Assertion JWT Authorization Grant (ID-JAG), the agent acts for a signed-in person: 1, your identity provider (Okta, Entra ID or your own), where the person signs in once, gives your agent or app a signed ID naming the person; 2, your agent or app presents the ID and proves which app it is; 3, the gateway asks your system; 4, it hands back a short-lived credential; 5, your agent or app uses it at SSH servers, which trust the Vault/OpenBao CA, or at your apps, which check the token, bottom right. Grey, step 3, shared by both lanes: the gateway asks your system. Tags show which grant each credential source supports: HashiCorp Vault or OpenBao (a token or an SSH certificate), WAG and ID-JAG; AWS or Google Cloud, WAG; Keycloak or Ory Hydra, WAG; Microsoft Entra ID, WAG; or the gateway signs its own token, WAG and ID-JAG. Inside the gateway: checks the ID, applies your rules (and your policy engine: OPA, Cedar… via AuthZEN), logs who got what. The gateway asks your policy engine &quot;allowed?&quot; and gets &quot;yes / no&quot;; the policy engine can only narrow your rules.">
 </p>
 
-[How it works, arrow by arrow](https://cb-sigma.github.io/wag-gateway/how-it-works/).
+[How it works, step by step](https://cb-sigma.github.io/wag-gateway/how-it-works/).
 
 ## What it does
 
@@ -71,15 +71,22 @@ tested against a fake Entra only).
 
 ## Quick start
 
+A token in a few minutes, with the `wag` tool as a mock agent platform:
+
 ```sh
-make build
-./bin/wag-gateway keygen > signing.pem
-./bin/wag-gateway check -config examples/config.yaml
-./bin/wag-gateway serve -config examples/config.yaml
+make build && export PATH="$PWD/bin:$PATH"
+mkdir quickstart && cd quickstart
+wag-gateway keygen > signing.pem
+wag mint -seed quickstart -print-jwks > issuer-jwks.json
+# write gateway.yaml as in the quick start guide, then:
+wag-gateway serve -config gateway.yaml &
+wag mint -seed quickstart -aud https://wag.example.com -claim workspace=wrkspc_demo |
+  wag redeem -resource https://mcp.example.com/mcp http://127.0.0.1:8080/token
 ```
 
-Or download a [release](https://github.com/cB-Sigma/wag-gateway/releases) binary, or run the container `ghcr.io/cb-sigma/wag-gateway:v0.1.0` (distroless, non-root, with build provenance). The
-[quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) walks through a full local run with the mock issuer.
+The [quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) has the configuration and what to try next.
+Release binaries are on the [releases page](https://github.com/cB-Sigma/wag-gateway/releases), and the container is
+`ghcr.io/cb-sigma/wag-gateway` (distroless, non-root, with build provenance).
 
 ## Integration examples
 
@@ -127,8 +134,10 @@ Alternatives:
 
 ## Documentation
 
-**<https://cb-sigma.github.io/wag-gateway/>**: what a WAG is, the quick start, every configuration setting, Claude
-Managed Agents, Claude Tag and MCP setup, each backend, the security model and the conformance suite. The same pages
+**<https://cb-sigma.github.io/wag-gateway/>**: what a WAG is, the quick start, which grant you need, a guide per
+scenario (Claude Managed Agents, Claude Tag, ID-JAG, Vault, SSH, AWS, Google Cloud, Keycloak, Hydra, Entra, MCP,
+Kubernetes, production), each backend, the configuration reference, troubleshooting, the security model and the
+conformance suite. The same pages
 are in [docs/](docs/); the design and its decision log are in [docs/design.md](docs/design.md).
 
 ## Security

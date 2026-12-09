@@ -13,6 +13,20 @@
 //   - "client_credentials": one shared identity for every admitted agent.
 //     Per-agent attribution exists only in the gateway's logs.
 //
+// People (ID-JAG): with jwt_bearer, a person's assertion has
+// sub = "person@<identity provider>:<user>" ('@' is in no registration,
+// identity provider or user name, so it never equals an agent's
+// "<registration>:<sub>"), subject_type "person", client_id and act.sub =
+// the client acting for the person, and idjag_* claims. Agents' assertions
+// carry subject_type "agent". Both share iss, key and aud: the upstream tells
+// them apart only by sub (and subject_type).
+//
+// params.upstream_scope is a ceiling: the scope sent upstream is the granted
+// scopes within it, and the token reports exactly what was sent (or what the
+// upstream returned, which may not exceed it). A policy for people must set
+// it, so a person's scope never falls back to the backend's default.
+// client_credentials does not serve people (it cannot tell them apart).
+//
 // Client authentication: client_secret_basic, client_secret_post,
 // private_key_jwt (signed with the gateway's key) or none.
 package upstream
@@ -28,11 +42,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	"github.com/cB-Sigma/wag-gateway/signing"
+	"github.com/cB-Sigma/wag-gateway/wag"
 )
 
 // Grants and client authentication methods.
@@ -44,7 +60,22 @@ const (
 	AuthPost          = "client_secret_post"
 	AuthPrivateKeyJWT = "private_key_jwt"
 	AuthNone          = "none"
+
+	// ParamScope is the policy parameter that caps the scope sent upstream
+	// for that policy: the granted scopes within it are sent (instead of
+	// config.scope or all granted scopes). Policies for people must set it.
+	ParamScope = "upstream_scope"
+	// PersonSubjectPrefix starts the subject of a person's assertion.
+	PersonSubjectPrefix = "person@"
 )
+
+// PersonSubject is the subject of a person's re-signed assertion:
+// "person@<identity provider>:<local user>". The upstream links it to its
+// own user (Keycloak: a federated identity link; Hydra: a trust relationship
+// for that subject).
+func PersonSubject(p *backend.Person) string {
+	return PersonSubjectPrefix + p.IdentityProvider + ":" + p.User
+}
 
 // Config is the backend configuration.
 type Config struct {
@@ -67,6 +98,12 @@ type Config struct {
 	// Default false: configure the upstream client's token lifespan to at
 	// most the policy's token_ttl, or such tokens are refused.
 	AcceptDownstreamLifetime bool `yaml:"accept_downstream_lifetime"`
+	// ExtraScopesAllowed are scopes the upstream may add to a request
+	// capped by upstream_scope (Keycloak adds the client's default client
+	// scopes, such as profile and email, to every token). Any other scope
+	// not requested is refused. The token reports what the upstream
+	// returned.
+	ExtraScopesAllowed []string `yaml:"extra_scopes_allowed"`
 }
 
 // Assertion configures re-signed assertions.
@@ -149,23 +186,160 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset, insecureH
 	if a.Typ == "" {
 		a.Typ = "JWT"
 	}
+	for _, sc := range cfg.ExtraScopesAllowed {
+		if v, err := wag.ParseScope(sc); err != nil || len(v) != 1 {
+			return nil, fmt.Errorf("upstream: extra_scopes_allowed: %q is not one scope", sc)
+		}
+	}
 	return b, nil
 }
 
 // Name implements backend.Backend.
 func (b *Backend) Name() string { return b.name }
 
+// SupportsPeople implements backend.PeopleSupporter: only the jwt_bearer
+// grant names the person upstream; client_credentials would give every
+// person one shared identity.
+func (b *Backend) SupportsPeople() bool { return b.cfg.Grant == GrantJWTBearer }
+
+// PeopleParam names the policy parameter a policy for people must set, so a
+// person's upstream scope is always chosen for people and never falls back
+// to the agents' default (config.scope or the granted scopes).
+func (b *Backend) PeopleParam() string { return ParamScope }
+
+// CheckPolicy implements backend.PolicyChecker: upstream_scope is the only
+// param (a typo such as upstream_scopes is refused) and a valid scope
+// string. The configuration also checks it against the policy's scopes and,
+// for agents' policies, config.scope (ConfigScope).
+func (b *Backend) CheckPolicy(_ string, _ time.Duration, params map[string]string) error {
+	for k := range params {
+		if k != ParamScope {
+			return fmt.Errorf("upstream: unknown param %q (only %s)", k, ParamScope)
+		}
+	}
+	v, ok := params[ParamScope]
+	if !ok {
+		return nil
+	}
+	sc, err := wag.ParseScope(v)
+	if err != nil || len(sc) == 0 {
+		return fmt.Errorf("upstream: params.%s must be a non-empty scope string", ParamScope)
+	}
+	return nil
+}
+
+// ConfigScope returns the backend's configured scope (agents' default), as
+// a list; nil when unset.
+func (b *Backend) ConfigScope() []string { return strings.Fields(b.cfg.Scope) }
+
+// ScopeWithin reports an error unless every scope of params.upstream_scope
+// is in list (named what for the message). No upstream_scope: nil.
+func ScopeWithin(params map[string]string, list []string, what string) error {
+	for _, sc := range wag.SplitScope(params[ParamScope]) {
+		if !slices.Contains(list, sc) {
+			return fmt.Errorf("upstream: params.%s: scope %q is not in %s", ParamScope, sc, what)
+		}
+	}
+	return nil
+}
+
+// DefaultsOverlap reports an error when a policy's non-empty default
+// scopes share nothing with its upstream_scope: every request without a
+// scope parameter would then be refused.
+func DefaultsOverlap(params map[string]string, defaults []string) error {
+	ceiling := wag.SplitScope(params[ParamScope])
+	if len(ceiling) == 0 || len(defaults) == 0 {
+		return nil
+	}
+	for _, d := range defaults {
+		if slices.Contains(ceiling, d) {
+			return nil
+		}
+	}
+	return fmt.Errorf("upstream: params.%s shares no scope with the policy's scopes.default", ParamScope)
+}
+
+// scopeToSend returns the scopes to request upstream and whether they are
+// capped by upstream_scope (the token then reports exactly these, unless
+// the upstream returns a subset).
+func (b *Backend) scopeToSend(req *backend.Request) ([]string, bool, error) {
+	ceiling := wag.SplitScope(req.Params[ParamScope])
+	switch {
+	case len(ceiling) > 0:
+		var sent []string
+		for _, sc := range req.Scopes {
+			if slices.Contains(ceiling, sc) && !slices.Contains(sent, sc) {
+				sent = append(sent, sc)
+			}
+		}
+		if len(sent) == 0 {
+			// Every granted scope passed the policy, yet none may go to the
+			// upstream: the policy allows (or the grant's scope claim
+			// carries) scopes its upstream_scope does not cover. That is
+			// the administrator's configuration to fix, not the client's.
+			return nil, true, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: wag.ActorAdministrator,
+				Description: "none of the granted scopes may be requested from the downstream identity system",
+				Err:         fmt.Errorf("upstream: policy %q: granted %v, upstream_scope %v", req.Policy, req.Scopes, ceiling)}
+		}
+		return sent, true, nil
+	case req.Person != nil:
+		// Never the agents' default scope (configuration refuses such a
+		// policy; this is the backstop).
+		return nil, true, fmt.Errorf("upstream: policy %q for people does not set params.%s", req.Policy, ParamScope)
+	case b.cfg.Scope != "":
+		return strings.Fields(b.cfg.Scope), false, nil
+	default:
+		return req.Scopes, false, nil
+	}
+}
+
 // Issue implements backend.Backend.
 func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Token, error) {
+	if (req.Person == nil) == (req.Grant == nil) {
+		return nil, errors.New("upstream: a request names exactly one agent or person")
+	}
+	if req.Person != nil && !b.SupportsPeople() {
+		return nil, errors.New("upstream: the client_credentials grant does not issue tokens for people")
+	}
+	sent, capped, err := b.scopeToSend(req)
+	if err != nil {
+		return nil, err
+	}
+	scope := strings.Join(sent, " ")
 	form := url.Values{}
-	switch b.cfg.Grant {
-	case GrantJWTBearer:
+	switch {
+	case req.Person != nil:
+		p := req.Person
+		if p.User == "" || p.IdentityProvider == "" || p.ClientID == "" {
+			return nil, errors.New("upstream: person request without user, identity provider or client")
+		}
+		now := b.now()
+		c := map[string]any{
+			"iss": b.issuer, "sub": PersonSubject(p), "aud": b.cfg.Assertion.Audience,
+			"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(b.cfg.Assertion.Lifetime).Unix(), "jti": randomID(),
+			"subject_type": "person", "client_id": p.ClientID, "act": map[string]string{"sub": p.ClientID},
+			"idjag_identity_provider": p.IdentityProvider, "idjag_iss": p.Issuer, "idjag_sub": p.Subject,
+			"idjag_user": p.User, "idjag_policy": req.Policy, "idjag_resource": req.Resource, "scope": scope,
+		}
+		if p.Tenant != "" {
+			c["idjag_tenant"] = p.Tenant
+		}
+		if p.EmailLink != "" {
+			c["idjag_email_link"] = p.EmailLink
+		}
+		a, err := b.keys.Sign(b.cfg.Assertion.Typ, c)
+		if err != nil {
+			return nil, err
+		}
+		form.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
+		form.Set("assertion", a)
+	case b.cfg.Grant == GrantJWTBearer:
 		g := req.Grant
 		now := b.now()
 		a, err := b.keys.Sign(b.cfg.Assertion.Typ, map[string]any{
 			"iss": b.issuer, "sub": req.Registration + ":" + req.Agent.Subject, "aud": b.cfg.Assertion.Audience,
 			"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(b.cfg.Assertion.Lifetime).Unix(), "jti": randomID(),
-			"wag_iss": req.Agent.Issuer, "wag_sub": req.Agent.Subject, "wag_tenant": req.Agent.Tenant,
+			"subject_type": "agent", "wag_iss": req.Agent.Issuer, "wag_sub": req.Agent.Subject, "wag_tenant": req.Agent.Tenant,
 			"wag_workspace": g.Workspace, "wag_agent_id": g.AgentID, "wag_registration": req.Registration,
 			"wag_policy": req.Policy,
 		})
@@ -174,12 +348,8 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		}
 		form.Set("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
 		form.Set("assertion", a)
-	case GrantClientCredentials:
+	default:
 		form.Set("grant_type", "client_credentials")
-	}
-	scope := b.cfg.Scope
-	if scope == "" {
-		scope = strings.Join(req.Scopes, " ")
 	}
 	if scope != "" {
 		form.Set("scope", scope)
@@ -233,6 +403,19 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 	if out.Scope != "" {
 		t.Scopes = strings.Fields(out.Scope)
 	}
+	if capped {
+		// Report what the upstream returned (or, when it says nothing,
+		// exactly what was sent), and never a token with a scope that was
+		// neither requested nor configured as an accepted extra.
+		if t.Scopes == nil {
+			t.Scopes = sent
+		}
+		for _, sc := range t.Scopes {
+			if !slices.Contains(sent, sc) && !slices.Contains(b.cfg.ExtraScopesAllowed, sc) {
+				return nil, fmt.Errorf("upstream: %s returned scope %q, which was neither requested nor in extra_scopes_allowed", hreq.URL.Host, sc)
+			}
+		}
+	}
 	return t, nil
 }
 
@@ -279,3 +462,6 @@ func randomID() string {
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
+
+// ExtraScopes returns extra_scopes_allowed (for configuration checks).
+func (b *Backend) ExtraScopes() []string { return b.cfg.ExtraScopesAllowed }
