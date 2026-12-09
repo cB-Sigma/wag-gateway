@@ -70,7 +70,7 @@ make build
 ./bin/wag-gateway serve -config examples/config.yaml
 ```
 
-Or the container `ghcr.io/cb-sigma/wag-gateway` (distroless, non-root), published by the release workflow. The
+Or download a [release](https://github.com/cB-Sigma/wag-gateway/releases) binary, or run the container `ghcr.io/cb-sigma/wag-gateway:v0.1.0` (distroless, non-root, with build provenance). The
 [quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) walks through a full local run with the mock issuer.
 
 ## Integration examples
@@ -103,7 +103,7 @@ Be clear-eyed before you adopt it:
 - **No admin UI or API.** Issuers and policies live in a YAML file; a change needs a restart.
 - **No RS256 access tokens** (ES256 and EdDSA only).
 - **Entra Agent ID support follows a preview product** and is marked experimental.
-- **Not yet released.** No tagged version or published image yet; build from source.
+- **Young.** v0.1.0 is the first release; expect configuration details to change before 1.0.
 
 Alternatives:
 
