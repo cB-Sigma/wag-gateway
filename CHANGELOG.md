@@ -20,11 +20,12 @@ It is now an HMAC-SHA256 keyed by a new secret, `pseudonym_key_file`, that only 
 - Create the key once and give every instance the same file, kept across restarts:
   `(umask 077; head -c 32 /dev/urandom | base64 > pseudonym.key)`, then set
   `pseudonym_key_file: /path/to/pseudonym.key`. The gateway refuses to start without it when a user is linked by
-  email, and refuses a key shorter than 32 bytes, a trivially weak one, or a file others can access or its group can
-  write. Mode `600`,
-  owned by the gateway's user, works. The container image runs as non-root, so for a Kubernetes Secret volume set
-  `securityContext.fsGroup` and `defaultMode: 0440` (group read is accepted only on Linux, for a group the gateway
-  is in, and not on files with a POSIX access ACL); the default `0644` is refused. It is never derived from the signing key, so signing key rotation doesn't change it.
+  email, and refuses a key shorter than 32 bytes, a trivially weak one, or a file others can access or its group
+  can write. Mode `600`, owned by the gateway's user, works. The container image runs as non-root, so for a
+  Kubernetes Secret volume set `securityContext.fsGroup` and `defaultMode: 0440` (group read is accepted only on
+  Linux, for a group the gateway is in, and not on files with a POSIX access ACL); the default `0644` is refused.
+  On Windows the mode isn't checked: restrict the file with its ACL. The key is never derived from the signing key,
+  so signing key rotation doesn't change it.
 - The ids change once. Access tokens issued by an earlier version to a person linked by email no longer get SSH
   certificates from `/ssh/sign` (the person gets a new token). The AWS, Google Cloud and upstream tokens' claims
   carry new `idjag_email_link` values from this version on.
