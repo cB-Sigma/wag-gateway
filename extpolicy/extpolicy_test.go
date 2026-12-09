@@ -264,3 +264,105 @@ func TestCacheTTLFromSend(t *testing.T) {
 		t.Fatal("allow cached past cache_ttl from when it was asked")
 	}
 }
+
+// A PDP that is slow gets at most max_concurrent requests at once; a request
+// that finds no slot within the timeout is refused as unavailable.
+func TestMaxConcurrent(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		<-release
+		_, _ = w.Write([]byte(`{"decision": true}`))
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := client(t, KindAuthZEN, srv.URL, func(o *Options) { o.MaxConcurrent = 2; o.Timeout = 200 * time.Millisecond })
+	results := make(chan Decision, 5)
+	for range 5 {
+		go func() { results <- c.Decide(context.Background(), req()) }()
+	}
+	for range 5 {
+		if d := <-results; d.Allowed || !d.Unavailable || d.Err == nil {
+			t.Fatalf("%+v", d)
+		}
+	}
+	if p := peak.Load(); p > 2 {
+		t.Fatalf("%d requests in flight; max_concurrent is 2", p)
+	}
+	for _, n := range []int{-1, MaxMaxConcurrent + 1} {
+		if _, err := New(Options{Name: "p", Kind: KindAuthZEN, URL: "https://pdp.example.com", MaxConcurrent: n}); err == nil {
+			t.Errorf("max_concurrent %d accepted", n)
+		}
+	}
+}
+
+// With a cache, identical requests in flight share one PDP call; a caller
+// giving up does not fail the others; different requests are asked apart.
+func TestSharedInFlight(t *testing.T) {
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		<-gate
+		_, _ = w.Write([]byte(`{"decision": true}`))
+	}))
+	defer srv.Close()
+	c := client(t, KindAuthZEN, srv.URL, func(o *Options) { o.CacheTTL = time.Minute; o.Timeout = 2 * time.Second })
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	first := make(chan Decision, 1)
+	go func() { first <- c.Decide(cancelled, req()) }()
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	results := make(chan Decision, 4)
+	for range 4 {
+		go func() { results <- c.Decide(context.Background(), req()) }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	cancel() // the first caller gives up
+	if d := <-first; d.Allowed || !d.Unavailable {
+		t.Fatalf("cancelled caller: %+v", d)
+	}
+	close(gate)
+	for range 4 {
+		if d := <-results; !d.Allowed || d.Err != nil {
+			t.Fatalf("%+v", d)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d PDP calls for identical requests; want 1", n)
+	}
+	// Anything that changes the question is asked again, never answered from
+	// the cache or a shared call.
+	for name, mod := range map[string]func(*Request){
+		"scopes": func(r *Request) { r.Context["scopes"] = []string{"tickets:read", "admin"} },
+		"params": func(r *Request) {
+			r.Resource.Properties = map[string]any{"params": map[string]string{"aws_role_arn": "arn:other"}}
+		},
+		"principals": func(r *Request) { r.Resource.Properties = map[string]any{"ssh_principals": []string{"root"}} },
+		"subject":    func(r *Request) { r.Subject.ID = "acme:agent-2" },
+		"resource":   func(r *Request) { r.Resource.ID = "https://mcp.example.com/" },
+	} {
+		before := calls.Load()
+		r := req()
+		mod(r)
+		if d := c.Decide(context.Background(), r); d.Cached || calls.Load() != before+1 {
+			t.Errorf("%s: answered without asking (%+v)", name, d)
+		}
+	}
+	// The time alone does not change the question.
+	r := req()
+	r.Context["time"] = "later"
+	if d := c.Decide(context.Background(), r); !d.Cached {
+		t.Errorf("same request at another time was asked again")
+	}
+}

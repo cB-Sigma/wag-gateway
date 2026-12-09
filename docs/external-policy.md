@@ -64,11 +64,23 @@ policies:
 - **Requests carry an `X-Request-ID`.** The gateway logs it with the decision, as `external_policy`,
   `external_decision` (`allow`, `deny` or `error`) and `external_request_id`.
 - **Decisions are not cached** unless you set `cache_ttl`. Even then, the cache is keyed on the whole request except
-  its timestamp, it holds only "yes", and it expires within a minute. Revoking access in the PDP therefore takes
+  its timestamp (so a "yes" for one set of scopes, params or principals is never reused for another), it holds only
+  "yes", and it expires within a minute. Revoking access in the PDP therefore takes
   effect within `cache_ttl`, and a time-based rule (like the weekday rule below) may still say yes for up to
   `cache_ttl` after its boundary. `context.time` is in UTC.
 - **SSH certificates:** the PDP is asked when the access token for the SSH resource is issued, not again at each
-  `/ssh/sign`. Keep SSH access tokens short-lived if PDP revocations must take effect quickly.
+  `/ssh/sign`. That request carries `resource.properties.ssh_principals` (every principal `/ssh/sign` may sign for:
+  the policy's `ssh_principals`, or the person's `users[].ssh_principals`) and `ssh_ttl` (the certificate lifetime
+  in seconds). `/ssh/sign` can only narrow the principals. Keep SSH access tokens short-lived if PDP revocations
+  must take effect quickly.
+- **Load:** at most `max_concurrent` requests (default 64) are in flight to one PDP. A request that gets no slot
+  within `timeout` is refused like an unreachable PDP. With `cache_ttl`, identical requests in flight share one
+  answer.
+- **No way around it:** every way to obtain a credential under a policy with an external policy asks it: the token
+  endpoint for agents, ID-JAG and the Entra token exchange; `/ssh/sign` needs an access token issued that way. A
+  PDP that can't be reached refuses (`503` for agents, the usual `access_denied` for people); nothing falls back to
+  issuing without it. A misconfigured `external_policies` entry, or an `external_policy` naming one that doesn't
+  exist, stops the gateway from starting; only `external_policy: none` turns the check off for a policy.
 - **What the PDP sees:** it is asked after the gateway's rules allow the request and before the grant is spent, so
   it may also be asked about a grant that then turns out to be already used (and is refused). The PDP's own log
   can therefore show a "yes" for a request the gateway refused; the gateway's log is the record of what was issued.
@@ -87,7 +99,7 @@ AuthZEN access evaluation:
                               "workspace": "wrkspc_1", "agent_id": "agent_1"}},
   "action":   {"name": "issue_credential"},
   "resource": {"type": "resource", "id": "https://mcp.example.com/mcp",
-               "properties": {"backend": "default", "policy": "triage"}},
+               "properties": {"backend": "default", "policy": "triage", "params": {}}},
   "context":  {"grant_type": "wag", "scopes": ["tickets:read"], "token_ttl": 300, "time": "2026-12-09T12:00:00Z"}
 }
 ```
@@ -98,8 +110,19 @@ For a person (ID-JAG), the subject is the local user, with the identity provider
 "subject": {"type": "user", "id": "alice", "properties": {"identity_provider": "corp", "client_id": "desk-agent"}}
 ```
 
-`context.grant_type` is `id-jag` for people. The request never contains the grant itself, a person's email address
-or any credential.
+`context.grant_type` is `id-jag` for people (`entra-obo` for the Entra token exchange). The request never contains
+the grant itself, a person's email address or any credential.
+
+What is asked is what will be issued:
+
+- **`resource.id`** is the resource exactly as the token names it (its `aud`). The gateway matches resources
+  byte for byte against the policy, so another spelling of the same URL (case, a trailing `/`, `:443`,
+  percent-encoding) is refused before the PDP is asked. Compare `resource.id` with the strings in your policy.
+- **`context.scopes`** are the scopes the policy grants: the request's scopes after the policy's checks, or the
+  policy's `default` when none were asked for. `context.token_ttl` is the lifetime in seconds.
+- **`resource.properties.params`** are the policy's `params`: the Vault role or policies, AWS role, Google service
+  account, Entra or upstream scope the credential is issued with. For a policy's SSH resource,
+  `ssh_principals` and `ssh_ttl` are added (see above).
 
 ## The answer
 

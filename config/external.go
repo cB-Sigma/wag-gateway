@@ -35,7 +35,7 @@ func buildExternalPolicies(f *File) (map[string]*extpolicy.Client, error) {
 		}
 		c, err := extpolicy.New(extpolicy.Options{
 			Name: ec.Name, Kind: ec.Type, URL: ec.URL, Timeout: ec.Timeout, BearerToken: token,
-			CAFile: ec.CAFile, CertFile: ec.CertFile, KeyFile: ec.KeyFile, CacheTTL: ec.CacheTTL, AllowHTTP: f.InsecureDev,
+			CAFile: ec.CAFile, CertFile: ec.CertFile, KeyFile: ec.KeyFile, CacheTTL: ec.CacheTTL, MaxConcurrent: ec.MaxConcurrent, AllowHTTP: f.InsecureDev,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("config: %w", err)

@@ -11,6 +11,16 @@ requests after it. Use `###` and below inside a section. Changes not yet release
   install script (`scripts/install.sh`) that checks each binary against `SHA256SUMS`. The README and the quick start
   now use the release binaries or the container image; building from source moved to `CONTRIBUTING.md`.
 - `wag-gateway version` and `wag version` print the module version when installed with `go install`.
+- **External policy (AuthZEN / OPA): the PDP is asked about everything the credential is issued with.** The
+  request now carries the policy's `params` (the Vault role or policies, AWS role, Google service account, Entra or
+  upstream scope) and, for a policy's SSH resource, every principal `/ssh/sign` may sign for and the certificate
+  lifetime (`resource.properties.ssh_principals`, `ssh_ttl`). Before, a PDP saw only the policy's name, so a rule
+  about which role or principals may be used had to restate the gateway's configuration. PDP rules can now refuse
+  on these fields directly.
+- External policy: at most `max_concurrent` (default 64) requests in flight to one PDP; with `cache_ttl`, identical
+  requests in flight share one answer.
+- Documented what the PDP is asked and why it can't be bypassed: the resource exactly as the token names it (other
+  spellings are refused before the PDP is asked), the granted scopes, and no issuance path without the PDP.
 
 ## v0.3.0
 

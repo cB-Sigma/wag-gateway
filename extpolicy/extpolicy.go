@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // Kinds of PDP.
@@ -41,7 +43,12 @@ const (
 	MaxTimeout      = 10 * time.Second
 	MaxResponseSize = 64 << 10
 	MaxCacheTTL     = time.Minute
-	maxCacheEntries = 10000
+	// DefaultMaxConcurrent and MaxMaxConcurrent bound the requests in flight
+	// to one PDP; a request that finds no free slot within the timeout is
+	// refused as unavailable.
+	DefaultMaxConcurrent = 64
+	MaxMaxConcurrent     = 1024
+	maxCacheEntries      = 10000
 )
 
 // Entity is an AuthZEN subject or resource.
@@ -74,6 +81,9 @@ type Decision struct {
 	Allowed bool
 	// Cached says the decision came from the cache.
 	Cached bool
+	// Shared says the decision was the answer to an identical request
+	// already in flight (only with a cache).
+	Shared bool
 	// RequestID is the X-Request-ID sent to the PDP, for correlating logs.
 	RequestID string
 	Err       error
@@ -102,6 +112,8 @@ type Options struct {
 	// CacheTTL caches allow decisions for identical requests (0: off; at
 	// most MaxCacheTTL). Denials are never cached.
 	CacheTTL time.Duration
+	// MaxConcurrent bounds the requests in flight (0: DefaultMaxConcurrent).
+	MaxConcurrent int
 	// AllowHTTP permits an http:// URL (development only).
 	AllowHTTP bool
 	// HTTPClient replaces the default client (tests).
@@ -114,6 +126,9 @@ type Client struct {
 	opt  Options
 	url  string
 	http *http.Client
+
+	sem   chan struct{} // one slot per request in flight
+	group singleflight.Group
 
 	mu    sync.Mutex
 	cache map[string]time.Time // request hash -> allow until
@@ -153,10 +168,16 @@ func New(opt Options) (*Client, error) {
 			return nil, fmt.Errorf("external policy %q: the bearer token contains a control character", opt.Name)
 		}
 	}
+	if opt.MaxConcurrent == 0 {
+		opt.MaxConcurrent = DefaultMaxConcurrent
+	}
+	if opt.MaxConcurrent < 0 || opt.MaxConcurrent > MaxMaxConcurrent {
+		return nil, fmt.Errorf("external policy %q: max_concurrent must be between 1 and %d", opt.Name, MaxMaxConcurrent)
+	}
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
-	c := &Client{opt: opt, url: u.String(), cache: map[string]time.Time{}}
+	c := &Client{opt: opt, url: u.String(), cache: map[string]time.Time{}, sem: make(chan struct{}, opt.MaxConcurrent)}
 	if opt.Kind == KindAuthZEN {
 		c.url = u.JoinPath("access/v1/evaluation").String()
 	}
@@ -224,9 +245,35 @@ func (c *Client) Decide(ctx context.Context, req *Request) Decision {
 		if ok && c.opt.Now().Before(until) {
 			return Decision{Allowed: true, Cached: true}
 		}
+		// Identical requests in flight share one answer. The answer is
+		// fetched without the first caller's cancellation (but with the
+		// timeout), so one caller giving up does not fail the others.
+		ch := c.group.DoChan(key, func() (any, error) {
+			return c.ask(context.WithoutCancel(ctx), body, key), nil
+		})
+		select {
+		case r := <-ch:
+			d := r.Val.(Decision)
+			d.Shared = r.Shared
+			return d
+		case <-ctx.Done():
+			return Decision{Unavailable: true, Err: fmt.Errorf("external policy %s: %w", c.opt.Name, ctx.Err())}
+		}
 	}
+	return c.ask(ctx, body, "")
+}
+
+// ask sends one request to the PDP; key, if set, caches an allow.
+func (c *Client) ask(ctx context.Context, body []byte, key string) Decision {
 	ctx, cancel := context.WithTimeout(ctx, c.opt.Timeout)
 	defer cancel()
+	select {
+	case c.sem <- struct{}{}:
+		defer func() { <-c.sem }()
+	case <-ctx.Done():
+		return Decision{Unavailable: true, Err: fmt.Errorf("external policy %s: no free request slot (max_concurrent %d): %w",
+			c.opt.Name, c.opt.MaxConcurrent, ctx.Err())}
+	}
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
 		return Decision{Err: err}

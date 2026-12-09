@@ -2,7 +2,14 @@ package e2e
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -177,6 +184,17 @@ func TestExternalPolicyConfig(t *testing.T) {
 		"bad type":     {"external_policies:\n  - name: p\n    type: xacml\n    url: https://pdp.example.com\n", "type must be"},
 		"opa path":     {"external_policies:\n  - name: p\n    type: opa\n    url: https://opa.example.com/allow\n", "names a rule"},
 		"name none":    {"external_policies:\n  - name: none\n    type: opa\n    url: https://opa.example.com/v1/data/x\n", "not none"},
+		"token file": {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n    bearer_token_file: /nonexistent/token\n",
+			"bearer_token_file must be readable"},
+		"ca file": {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n    ca_file: /nonexistent/ca.pem\n", "ca_file"},
+		"cert alone": {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n    cert_file: /nonexistent/c.pem\n",
+			"go together"},
+		"userinfo":       {"external_policies:\n  - name: p\n    type: authzen\n    url: https://u:p@pdp.example.com\n", "without userinfo"},
+		"relative":       {"external_policies:\n  - name: p\n    type: authzen\n    url: /pdp\n", "https URL"},
+		"max_concurrent": {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n    max_concurrent: 5000\n", "max_concurrent"},
+		"duplicate": {"external_policies:\n  - name: p\n    type: authzen\n    url: https://pdp.example.com\n  - name: p\n    type: authzen\n    url: https://pdp2.example.com\n",
+			"unique"},
+		"empty name": {"external_policies:\n  - name: \"\"\n    type: authzen\n    url: https://pdp.example.com\n", "external policy name"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := config.Parse([]byte(baseYAML(t) + tc.extra))
@@ -187,6 +205,51 @@ func TestExternalPolicyConfig(t *testing.T) {
 				t.Fatalf("got %v; want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// Without insecure_dev, an http PDP URL is refused.
+func TestExternalPolicyHTTPNeedsInsecureDev(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalECPrivateKey(k)
+	keyFile := filepath.Join(t.TempDir(), "signing.pem")
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	y := strings.Replace(strings.Replace(baseYAML(t), "insecure_dev: true\n", "", 1), "  generate: true\n", "  key_file: "+keyFile+"\n", 1) +
+		"external_policies:\n  - name: p\n    type: authzen\n    url: http://pdp.example.com\n"
+	f, err := config.Parse([]byte(y))
+	if err == nil {
+		_, err = config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	if err == nil || !strings.Contains(err.Error(), "https URL") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A policy without external_policy uses the top-level one; only an
+// explicit "none" opts out.
+func TestExternalPolicyInherited(t *testing.T) {
+	pdp := &fakePDP{reply: `{"decision": false}`}
+	srv := httptest.NewServer(http.HandlerFunc(pdp.handler))
+	defer srv.Close()
+	e := setup(t, `  - name: other
+    issuer: acme
+    match:
+      workspace: [wrkspc_2]
+    resources: [https://other.example.com]
+`+pdpYAML(srv.URL, ""))
+	for _, c := range []struct{ ws, res string }{{"wrkspc_1", mcp}, {"wrkspc_2", "https://other.example.com"}} {
+		status, body, _ := e.post(form(e.grant(map[string]any{"workspace": c.ws}), "resource", c.res))
+		if status != 400 || body["error"] != "invalid_grant" {
+			t.Errorf("%s: %d %v; the PDP said no", c.ws, status, body)
+		}
+	}
+	if _, _, _, n := pdp.request(); n != 2 {
+		t.Fatalf("%d PDP calls; want 2", n)
 	}
 }
 
@@ -204,4 +267,144 @@ func baseYAML(t *testing.T) string {
 	}
 	return "issuer: " + gwIssuer + "\ninsecure_dev: true\nsigning:\n  generate: true\nissuers:\n  - name: acme\n    issuer: " + wipIss +
 		"\n    keys:\n      jwks_file: " + p + "\npolicies:\n  - name: triage\n    issuer: acme\n    match:\n      workspace: [w]\n    resources: [" + mcp + "]\n"
+}
+
+// pdpRequest returns the last request the PDP received (AuthZEN body).
+func (p *fakePDP) request() (subj, res, ctx map[string]any, calls int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	subj, _ = p.last["subject"].(map[string]any)
+	res, _ = p.last["resource"].(map[string]any)
+	ctx, _ = p.last["context"].(map[string]any)
+	return subj, res, ctx, p.calls
+}
+
+func pdpYAML(url string, extra string) string {
+	return "external_policies:\n  - name: pdp\n    type: authzen\n    url: " + url + "\n    timeout: 500ms\n" + extra + "external_policy: pdp\n"
+}
+
+// The PDP is asked about the resource exactly as the token names it. Other
+// spellings of the same URL are refused by the gateway before the PDP is
+// asked, so the PDP can never allow a spelling the gateway treats as a
+// different resource, or the reverse.
+func TestExternalPolicyCanonicalResource(t *testing.T) {
+	pdp := &fakePDP{reply: `{"decision": true}`}
+	srv := httptest.NewServer(http.HandlerFunc(pdp.handler))
+	defer srv.Close()
+	e := setup(t, pdpYAML(srv.URL, ""))
+	for _, spelling := range []string{
+		strings.Replace(mcp, "https://mcp.", "https://MCP.", 1), mcp + "/", strings.Replace(mcp, ".com", ".com:443", 1),
+		strings.Replace(mcp, "/mcp", "/%6Dcp", 1), strings.Replace(mcp, "https:", "HTTPS:", 1), mcp + "?x=1",
+	} {
+		_, _, _, before := pdp.request()
+		status, body, _ := e.post(form(e.grant(nil), "resource", spelling))
+		if status != 400 || body["error"] != "invalid_target" {
+			t.Errorf("%s: %d %v", spelling, status, body)
+		}
+		if _, _, _, after := pdp.request(); after != before {
+			t.Errorf("%s: the PDP was asked", spelling)
+		}
+	}
+	status, body, _ := e.post(form(e.grant(nil), "resource", mcp))
+	if status != 200 {
+		t.Fatalf("%d %v", status, body)
+	}
+	_, res, _, _ := pdp.request()
+	if res["id"] != mcp {
+		t.Fatalf("PDP asked about %v; want %s", res["id"], mcp)
+	}
+	if aud := claimsOf(t, body["access_token"].(string))["aud"]; aud != mcp {
+		t.Fatalf("token aud %v; the PDP was asked about %s", aud, mcp)
+	}
+}
+
+// The PDP is asked about the scopes and params the credential is issued
+// with, and a cached yes is never reused for a broader request.
+func TestExternalPolicyAskedWhatIsIssued(t *testing.T) {
+	pdp := &fakePDP{reply: `{"decision": true}`}
+	srv := httptest.NewServer(http.HandlerFunc(pdp.handler))
+	defer srv.Close()
+	e := setup(t, "    params: {vault_role: triage-role}\n"+pdpYAML(srv.URL, "    cache_ttl: 1m\n"))
+
+	// No scope asked for: the policy's default is what is granted and asked.
+	status, body, _ := e.post(form(e.grant(nil), "resource", mcp))
+	if status != 200 {
+		t.Fatalf("%d %v", status, body)
+	}
+	_, res, ctx, calls := pdp.request()
+	props, _ := res["properties"].(map[string]any)
+	params, _ := props["params"].(map[string]any)
+	if fmt.Sprint(ctx["scopes"]) != "[tickets:read]" || ctx["grant_type"] != "wag" || params["vault_role"] != "triage-role" || props["backend"] != "default" {
+		t.Fatalf("request: resource %v context %v", res, ctx)
+	}
+	if _, ok := props["ssh_principals"]; ok {
+		t.Fatalf("ssh_principals for a resource that is not an SSH resource: %v", props)
+	}
+
+	// The same question is answered from the cache.
+	if status, _, _ := e.post(form(e.grant(nil), "resource", mcp)); status != 200 {
+		t.Fatal(status)
+	}
+	if _, _, _, n := pdp.request(); n != calls {
+		t.Fatalf("identical request not cached (%d calls, want %d)", n, calls)
+	}
+	// A broader request is asked again, and the PDP's no holds.
+	pdp.set(`{"decision": false}`, 0, 0)
+	status, body, _ = e.post(form(e.grant(nil), "resource", mcp, "scope", "tickets:read comments:write"))
+	if status != 400 || body["error"] != "invalid_grant" {
+		t.Fatalf("broader request: %d %v", status, body)
+	}
+	_, _, ctx, n := pdp.request()
+	if n != calls+1 || fmt.Sprint(ctx["scopes"]) != "[tickets:read comments:write]" {
+		t.Fatalf("broader request: %d calls, scopes %v", n, ctx["scopes"])
+	}
+}
+
+// For a policy's SSH resource, the PDP sees every principal /ssh/sign may
+// sign for and the certificate lifetime.
+func TestExternalPolicySSHPrincipals(t *testing.T) {
+	pdp := &fakePDP{reply: `{"decision": true}`}
+	srv := httptest.NewServer(http.HandlerFunc(pdp.handler))
+	defer srv.Close()
+	const sshRes = "https://ssh.example.com/sign"
+	e := setup(t, `  - name: shell
+    issuer: acme
+    match:
+      workspace: [wrkspc_1]
+    resources: [`+sshRes+`]
+    params: {ssh_backend: vault-ssh, ssh_resource: `+sshRes+`, ssh_principals: "deploy, ops, deploy", ssh_ttl: 2m}
+backends:
+  - name: default
+    type: jwt
+  - name: vault-ssh
+    type: vault
+    config:
+      address: http://127.0.0.1:1
+      mode: ssh
+      auth: {method: jwt, role: wag-gateway}
+      ssh: {mount: ssh, role: agents, max_ttl: 10m}
+`+pdpYAML(srv.URL, ""))
+	if status, body, _ := e.post(form(e.grant(nil), "resource", sshRes)); status != 200 {
+		t.Fatalf("%d %v", status, body)
+	}
+	_, res, _, _ := pdp.request()
+	props, _ := res["properties"].(map[string]any)
+	if fmt.Sprint(props["ssh_principals"]) != "[deploy ops]" || props["ssh_ttl"] != float64(120) {
+		t.Fatalf("resource properties %v", props)
+	}
+}
+
+// claimsOf decodes a JWT's claims without verifying it.
+func claimsOf(t *testing.T, jwt string) map[string]any {
+	t.Helper()
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		t.Fatalf("not a JWT: %q", jwt)
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var c map[string]any
+	if err != nil || json.Unmarshal(b, &c) != nil {
+		t.Fatalf("claims of %q", jwt)
+	}
+	return c
 }

@@ -93,6 +93,8 @@ type ExternalPolicy struct {
 	KeyFile  string `yaml:"key_file"`
 	// CacheTTL caches allow decisions (off by default; at most 1m).
 	CacheTTL time.Duration `yaml:"cache_ttl"`
+	// MaxConcurrent bounds the requests in flight to this PDP (default 64).
+	MaxConcurrent int `yaml:"max_concurrent"`
 }
 
 // IdentityProvider is an enterprise identity provider that issues ID-JAGs

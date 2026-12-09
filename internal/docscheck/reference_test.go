@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,7 @@ func TestReferenceDefaults(t *testing.T) {
 		"id_jag.max_client_assertion_lifetime":        {"`" + dur(wag.DefaultClientAssertionLifetime) + "`", "at most `" + dur(wag.MaxClientAssertionLifetime) + "`"},
 		"external_policies[].timeout":                 {"`" + dur(extpolicy.DefaultTimeout) + "`", "at most `" + dur(extpolicy.MaxTimeout) + "`"},
 		"external_policies[].cache_ttl":               {"at most `" + dur(extpolicy.MaxCacheTTL) + "`"},
+		"external_policies[].max_concurrent":          {"`" + strconv.Itoa(extpolicy.DefaultMaxConcurrent) + "`", "`" + strconv.Itoa(extpolicy.MaxMaxConcurrent) + "`"},
 		"cimd.max_document_bytes":                     {fmt.Sprintf("`%d`", cs.MaxDocumentBytes)},
 		"cimd.fetch_timeout":                          {"`" + dur(cs.FetchTimeout) + "`"},
 		"cimd.min_cache_ttl":                          {"`" + dur(cs.MinCacheTTL) + "`"},

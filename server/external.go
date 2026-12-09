@@ -3,13 +3,17 @@ package server
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/cB-Sigma/oauth-wag/go/idjag"
 
 	"github.com/cB-Sigma/wag-gateway/entrapeople"
 	"github.com/cB-Sigma/wag-gateway/extpolicy"
+	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
+	"github.com/cB-Sigma/wag-gateway/sshcert"
 	"github.com/cB-Sigma/wag-gateway/wag"
 )
 
@@ -17,7 +21,16 @@ import (
 // after the gateway's own rules have allowed the request. It returns a
 // refusal unless the PDP explicitly allows; every failure is a refusal.
 // The decision is added to the log.
-func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Decision, subject extpolicy.Entity, grant string) (*slog.Logger, *wag.Error) {
+//
+// The question carries everything that decides what is issued: the
+// subject, the resource exactly as the token will name it, the scopes and
+// lifetime the policy grants, the backend and the policy's params (the
+// role, service account, Vault policies, scope and so on the credential is
+// issued with) and, for a policy's SSH resource, the principals and
+// certificate lifetime /ssh/sign may use. A cached allow is reused only for
+// an identical question. person is the local user for a person's request
+// (nil for an agent).
+func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Decision, subject extpolicy.Entity, grant string, person *people.User) (*slog.Logger, *wag.Error) {
 	name := dec.Rule.ExternalPolicy
 	if name == "" {
 		return log, nil
@@ -45,10 +58,9 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 		return log, e
 	}
 	req := &extpolicy.Request{
-		Subject: subject,
-		Action:  extpolicy.Action{Name: extpolicy.ActionIssueCredential},
-		Resource: extpolicy.Entity{Type: "resource", ID: dec.Resource,
-			Properties: map[string]any{"backend": dec.Rule.Backend, "policy": dec.Rule.Name}},
+		Subject:  subject,
+		Action:   extpolicy.Action{Name: extpolicy.ActionIssueCredential},
+		Resource: extpolicy.Entity{Type: "resource", ID: dec.Resource, Properties: resourceProps(dec, person)},
 		Context: map[string]any{
 			"grant_type": grant, "scopes": nonNil(dec.Scopes), "token_ttl": int64(dec.TTL / time.Second),
 			"time": time.Now().UTC().Format(time.RFC3339),
@@ -65,6 +77,36 @@ func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Dec
 	}
 	return log.With("external_policy", name, "external_decision", "allow", "external_cached", d.Cached,
 		"external_request_id", d.RequestID), nil
+}
+
+// resourceProps describes what the credential is issued with.
+func resourceProps(dec *policy.Decision, person *people.User) map[string]any {
+	params := map[string]string{}
+	for k, v := range dec.Rule.Params {
+		params[k] = v
+	}
+	props := map[string]any{"backend": dec.Rule.Backend, "policy": dec.Rule.Name, "params": params}
+	if res := dec.Rule.Params["ssh_resource"]; res != "" && res == dec.Resource {
+		// The most /ssh/sign will sign: a request there can only narrow the
+		// principals, and the lifetime is the policy's.
+		var principals []string
+		if person != nil {
+			principals = slices.Clone(person.SSHPrincipals)
+		} else {
+			for _, p := range strings.Split(dec.Rule.Params["ssh_principals"], ",") {
+				if p = strings.TrimSpace(p); p != "" && !slices.Contains(principals, p) {
+					principals = append(principals, p)
+				}
+			}
+		}
+		ttl := sshcert.DefaultTTL
+		if d, err := time.ParseDuration(dec.Rule.Params["ssh_ttl"]); err == nil {
+			ttl = d
+		}
+		props["ssh_principals"] = nonNil(principals)
+		props["ssh_ttl"] = int64(ttl / time.Second)
+	}
+	return props
 }
 
 func nonNil(s []string) []string {
