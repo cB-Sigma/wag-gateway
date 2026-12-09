@@ -1,11 +1,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 
+	"github.com/cB-Sigma/oauth-wag/go/cimd"
 	"github.com/cB-Sigma/oauth-wag/go/idjag"
 
 	"github.com/cB-Sigma/wag-gateway/backend"
@@ -30,6 +32,7 @@ type idjagParts struct {
 	idpTenant       map[string]string
 	idpClients      map[string][]string // nil: any client
 	clientIDs       map[string]bool
+	cimd            *cimd.Settings     // nil unless metadata-document clients are enabled
 	keySources      []wag.Registration // for warming remote keys at startup
 }
 
@@ -40,8 +43,8 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	}
 	if len(f.IdentityProviders) == 0 {
 		switch {
-		case len(f.Clients) > 0 || len(f.Users) > 0:
-			return fail("clients and users are for ID-JAGs; configure identity_providers too")
+		case len(f.Clients) > 0 || len(f.Users) > 0 || f.CIMD.Enabled:
+			return fail("clients, users and cimd are for ID-JAGs; configure identity_providers too")
 		}
 		for _, p := range f.Policies {
 			if p.IdentityProvider != "" {
@@ -50,8 +53,8 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		return id, nil
 	}
-	if len(f.Clients) == 0 {
-		return fail("identity_providers need clients: an ID-JAG is presented by an authenticated client")
+	if len(f.Clients) == 0 && !f.CIMD.Enabled {
+		return fail("identity_providers need clients (or cimd): an ID-JAG is presented by an authenticated client")
 	}
 
 	// Issuer URLs of both kinds: one issuer is either a workload identity
@@ -181,6 +184,44 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		return fail("identity_providers are configured but no policy for people (identity_provider) lists resources")
 	}
 
+	// Metadata-document clients.
+	if f.CIMD.Enabled {
+		trusted := slices.Clone(resources)
+		for _, ic := range f.Issuers {
+			if ic.Issuer != "" {
+				trusted = append(trusted, ic.Issuer)
+			}
+		}
+		for _, ic := range f.IdentityProviders {
+			trusted = append(trusted, ic.Issuer)
+		}
+		cs, err := cimdSettings(f, trusted)
+		if err != nil {
+			return fail("cimd: %v", err)
+		}
+		// Assertion jtis go to their own store (keys are prefixed apart
+		// from grants' and registered clients' anyway).
+		cimdCache := cache
+		if f.Replay.Type == "memory" {
+			cimdCache = replay.NewMemory(0)
+		}
+		resolver, err := cimd.NewResolver(cs, cimd.ResolverOptions{})
+		if err != nil {
+			return fail("cimd: %v", err)
+		}
+		auth, err := cimd.NewAuthenticator(cs, cimdCache, cimd.AuthOptions{})
+		if err != nil {
+			return fail("cimd: %v", err)
+		}
+		id.clients.SetCIMD(&server.CIMD{Settings: cs, Resolver: resolver, Auth: auth})
+		id.cimd = cs
+		for c := range id.clientIDs {
+			if cimd.CheckClientID(c, cs) == nil {
+				logger.Warn("a registered client's id is also a valid metadata-document client_id; the registration takes precedence", "client", c)
+			}
+		}
+	}
+
 	// Identity providers.
 	var regs []idjag.Registration
 	dirIDPs := map[string]people.IdentityProvider{}
@@ -195,7 +236,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		id.keySources = append(id.keySources, wag.Registration{Name: ic.Name, Keys: src})
 		for _, c := range ic.Clients {
-			if !id.clientIDs[c] {
+			if !id.knownClient(c) {
 				return fail("identity provider %q: client %q is not in clients", ic.Name, c)
 			}
 		}
@@ -271,7 +312,7 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 			continue
 		}
 		for _, c := range r.Match.Clients {
-			if !id.clientIDs[c] {
+			if !id.knownClient(c) {
 				return fmt.Errorf("config: policy %q: client %q is not in clients", r.Name, c)
 			}
 		}
@@ -323,9 +364,58 @@ func normIssuer(s string) string {
 // issuer and accepts client (for re-checks of issued tokens).
 func (id *idjagParts) allows(idp, issuer, tenant, client string) bool {
 	iss, ok := id.idpIssuer[idp]
-	if !ok || iss != issuer || id.idpTenant[idp] != tenant || !id.clientIDs[client] {
+	if !ok || iss != issuer || id.idpTenant[idp] != tenant || !id.knownClient(client) {
 		return false
 	}
 	cs := id.idpClients[idp]
 	return cs == nil || slices.Contains(cs, client)
+}
+
+// knownClient reports whether c is a registered client or, with cimd, a
+// client_id URL that metadata-document clients may use.
+func (id *idjagParts) knownClient(c string) bool {
+	return id.clientIDs[c] || (id.cimd != nil && cimd.CheckClientID(c, id.cimd) == nil)
+}
+
+// cimdSettings turns the cimd section into go/cimd settings: private_key_jwt
+// only (an ID-JAG needs an authenticated client), the jwt-bearer grant, and
+// this server's issuer as the only assertion audience.
+func cimdSettings(f *File, trusted []string) (*cimd.Settings, error) {
+	c := f.CIMD
+	if len(c.AllowedHosts) == 0 {
+		return nil, errors.New("allowed_hosts is required: list the hosts whose client_id URLs you accept")
+	}
+	if c.AllowLoopback && !f.InsecureDev {
+		return nil, errors.New("allow_loopback needs insecure_dev")
+	}
+	s := cimd.DefaultSettings(f.Issuer)
+	s.TrustedIdentifiers = trusted
+	s.AllowedHosts = c.AllowedHosts
+	s.AllowQuery = c.AllowQuery
+	s.AllowLoopback = c.AllowLoopback
+	s.AuthMethods = []string{cimd.AuthPrivateKeyJWT}
+	s.GrantTypes = []string{cimd.JWTBearer}
+	if c.MaxDocumentBytes != 0 {
+		s.MaxDocumentBytes = c.MaxDocumentBytes
+	}
+	if c.FetchTimeout != 0 {
+		s.FetchTimeout = c.FetchTimeout
+	}
+	if c.MinCacheTTL != 0 {
+		s.MinCacheTTL = c.MinCacheTTL
+	}
+	if c.MaxCacheTTL != 0 {
+		s.MaxCacheTTL = c.MaxCacheTTL
+	}
+	s.ClockSkew = f.ClockSkew
+	if s.ClockSkew == 0 {
+		s.ClockSkew = wag.DefaultClockSkew
+	}
+	if f.IDJAG.MaxClientAssertionLifetime != 0 {
+		s.MaxAssertionLifetime = f.IDJAG.MaxClientAssertionLifetime
+	}
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	return &s, nil
 }

@@ -115,11 +115,12 @@ policies:
 - Some policy matches the agent but none lists the resource → `invalid_target`. No policy matches the agent →
   `invalid_grant`. A scope outside `allowed` → `invalid_scope`.
 
-## `identity_providers`, `clients`, `users`, `id_jag`
+## `identity_providers`, `clients`, `users`, `id_jag`, `cimd`
 
 These sections let clients act for **people**, using Identity Assertion JWT Authorization Grants (ID-JAG), alongside
 agents. A policy for people names `identity_provider` instead of `issuer`, and matches `users` (or
-`all_users: true`) and optionally `clients`. See [People (ID-JAG)](guides/id-jag.md) for every field and rule.
+`all_users: true`) and optionally `clients`. `cimd` (off by default) also accepts clients named by the URL of a
+Client ID Metadata Document. See [People (ID-JAG)](guides/id-jag.md) for every field and rule.
 
 ## `external_policies`, `external_policy`
 

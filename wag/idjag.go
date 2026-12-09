@@ -73,5 +73,5 @@ func FromIDJAG(err error) error {
 		return err
 	}
 	return &Error{Code: oe.Code, Reason: Reason(oe.Reason), Actor: Actor(oe.Actor), Description: oe.Description,
-		Err: oe.Err, idjag: true}
+		Err: oe.Err, HTTPStatus: oe.HTTPStatus, idjag: true}
 }

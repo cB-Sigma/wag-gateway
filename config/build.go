@@ -249,7 +249,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		extra["POST "+issuerPathOf(f.Issuer)+"/ssh/sign"] = &sshcert.Handler{
 			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
 			People:      func() *people.Directory { return directory },
-			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Has(id) },
+			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Known(id) },
 			IdentityProviderAllows: func(idp, iss, tenant, client string) bool {
 				return idjagInfo != nil && idjagInfo.allows(idp, iss, tenant, client)
 			},

@@ -109,6 +109,37 @@ id_jag:
   max_client_assertion_lifetime: 5m         # private_key_jwt assertions
 ```
 
+### Clients by metadata document (CIMD)
+
+Instead of registering every client, you can accept clients whose `client_id` is the https URL of a **Client ID
+Metadata Document** (draft-ietf-oauth-client-id-metadata-document). The gateway fetches the document, checks it and
+verifies the client's `private_key_jwt` assertion with the keys it publishes. It is off by default:
+
+```yaml
+cimd:
+  enabled: true
+  allowed_hosts: [agents.example.com, "*.partner.example"]   # required
+  # allow_query: false        # a query in client_id URLs
+  # max_document_bytes: 5120
+  # fetch_timeout: 5s
+  # min_cache_ttl: 5m         # documents are cached for their Cache-Control max-age, within these bounds
+  # max_cache_ttl: 24h
+```
+
+- **Only `private_key_jwt`.** An ID-JAG needs an authenticated client, so documents must declare
+  `token_endpoint_auth_method: private_key_jwt` with `jwks` or `jwks_uri`, and list
+  `urn:ietf:params:oauth:grant-type:jwt-bearer` in `grant_types`.
+- **Hosts.** `allowed_hosts` is required: exact host names, or `*.example.com` for any subdomain (not the apex).
+  `jwks_uri` hosts follow the same rule. Fetches are SSRF-safe: https only, no redirects, no private, loopback or
+  special-use addresses, bounded size and time. `allow_loopback` (with `insecure_dev`) is for local testing only.
+- **Naming them.** A document client may be listed in an identity provider's `clients` and a policy's
+  `match.clients` by its URL, like a registered client. A registered client with the same id takes precedence.
+- **The identity provider still decides.** The client must be the ID-JAG's `client_id`; people, policies and
+  scopes apply exactly as for registered clients.
+- A document that can't be fetched gets `invalid_client` with HTTP 503, so the client retries; failures are
+  remembered briefly so one client can't make the gateway fetch repeatedly. The verification is oauth-wag's
+  `go/cimd`.
+
 ### Configuration rules
 
 - **Issuers and clients.**
@@ -209,6 +240,7 @@ With identity providers configured, `/.well-known/oauth-authorization-server` li
 
 - both grant profiles, `urn:ietf:params:oauth:grant-profile:wag` and `urn:ietf:params:oauth:grant-profile:id-jag`;
 - the client authentication methods in use (`none` for WAGs, plus `client_secret_basic` and/or `private_key_jwt`);
-- the client assertion algorithms.
+- the client assertion algorithms;
+- `client_id_metadata_document_supported: true` when `cimd` is enabled.
 
 It never lists the identity providers you trust.

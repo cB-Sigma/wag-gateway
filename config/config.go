@@ -57,6 +57,7 @@ type File struct {
 	Clients           []Client           `yaml:"clients"`
 	Users             []User             `yaml:"users"`
 	IDJAG             IDJAGSettings      `yaml:"id_jag"`
+	CIMD              CIMDSettings       `yaml:"cimd"`
 
 	// ExternalPolicies are policy decision points (OpenID AuthZEN or Open
 	// Policy Agent) that can further restrict what policies allow.
@@ -184,6 +185,26 @@ type IDJAGSettings struct {
 	MaxAssertionLifetime time.Duration `yaml:"max_assertion_lifetime"`
 	// MaxClientAssertionLifetime bounds private_key_jwt assertions. Default 5m.
 	MaxClientAssertionLifetime time.Duration `yaml:"max_client_assertion_lifetime"`
+}
+
+// CIMDSettings accept ID-JAG clients whose client_id is the https URL of a
+// Client ID Metadata Document (draft-ietf-oauth-client-id-metadata-document)
+// instead of a registered client. Off by default.
+type CIMDSettings struct {
+	Enabled bool `yaml:"enabled"`
+	// AllowedHosts restricts client_id (and jwks_uri) hosts: exact names, or
+	// "*.example.com" for any subdomain. Required when enabled.
+	AllowedHosts []string `yaml:"allowed_hosts"`
+	// AllowQuery permits a query in client_id URLs.
+	AllowQuery bool `yaml:"allow_query"`
+	// AllowLoopback permits localhost client_ids over http (needs insecure_dev).
+	AllowLoopback bool `yaml:"allow_loopback"`
+	// MaxDocumentBytes default 5120; FetchTimeout default 5s;
+	// MinCacheTTL default 5m; MaxCacheTTL default 24h.
+	MaxDocumentBytes int64         `yaml:"max_document_bytes"`
+	FetchTimeout     time.Duration `yaml:"fetch_timeout"`
+	MinCacheTTL      time.Duration `yaml:"min_cache_ttl"`
+	MaxCacheTTL      time.Duration `yaml:"max_cache_ttl"`
 }
 
 // TLSConfig serves HTTPS directly. Usually TLS terminates at a proxy.
