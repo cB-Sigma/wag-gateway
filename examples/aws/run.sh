@@ -41,7 +41,8 @@ echo "STS (moto) HTTP $code"; [ "$code" = 200 ] && echo "ok: the agent assumed t
 echo "== a person, through a client, gets credentials for the people's role (ID-JAG)"
 wag mint -seed corp -typ oauth-id-jag+jwt -iss https://idp.example.com -sub 00u-alice -aud "$GATEWAY" -aud-array=false \
   -lifetime 2m -claim client_id=desk-agent -claim resource=https://aws.example.test/people > idjag.jwt
-code=$(curl -s -o .body.json -w '%{http_code}' -u "desk-agent:$(cat ../common/client-secret)" \
+# The client secret goes to curl as a config file on stdin, never in argv.
+code=$(printf 'user = "desk-agent:%s"\n' "$(cat ../common/client-secret)" | curl -s -K - -o .body.json -w '%{http_code}' \
   -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer --data-urlencode "assertion=$(cat idjag.jwt)" \
   --data-urlencode resource=https://aws.example.test/people $GATEWAY/token)
 jq -n --argjson status "$code" --slurpfile body .body.json '{status: $status, body: $body[0]}' > .last.json

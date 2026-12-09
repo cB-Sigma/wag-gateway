@@ -184,7 +184,9 @@ policies:
 ```
 
 A policy for people must set its own `params.aws_role_arn`. It never falls back to the backend's `role_arn`, and the
-configuration check refuses a policy for people without it. `aws_session_policy` and `aws_policy_arns` work as for
+configuration check refuses a policy for people without it. People and agents never share a role: the configuration
+check also refuses a policy for people whose role (compared case-insensitively) is any `aws` backend's `role_arn` or
+the role of a policy for agents. `aws_session_policy` and `aws_policy_arns` work as for
 agents. Lifetimes are bounded the same way: `DurationSeconds` and the `session_duration` claim are the policy's
 `token_ttl`, which must be between 15 minutes and 12 hours, and the role's maximum session duration must allow it.
 
@@ -205,25 +207,36 @@ agent's subject is `<registration>:<agent sub>`, and `@` never appears in a regi
 name. A trust policy written for agents (`acme:*`) therefore never admits a person, and one written
 for people never admits an agent. Never write `"*"` as the subject condition of a role.
 
+**A trust policy that conditions only on `aud` (and tags) now admits people as well as agents**, because the same OIDC
+provider signs both. Every role that trusts the gateway needs a `sub` condition: `<registration>:…` for agents,
+`person@<identity provider>:…` for people.
+
 CloudTrail records the token's `sub` in the `AssumeRoleWithWebIdentity` event. AWS recommends keeping personal data out
 of it; here it holds the local user name, which you choose in `users`.
 
 `RoleSessionName` is `<user>+<client>.<hash>`, at most 64 characters:
 
 - the user name, shortened to 24 characters;
-- the client ID without `https://` or `http://`, with every character STS doesn't allow (outside `[\w+=,.@-]`) replaced
-  by `-`, shortened to 21 characters (left out if nothing remains);
+- the client ID without `https://` or `http://`, with every character outside `[A-Za-z0-9_-]` (including `.`) replaced
+  by `-`, shortened to 21 characters (left out if nothing remains), so the only `.` after the `+` is the one before the
+  hash;
 - a hash of the person's subject and the full client ID, so two people, or one person through two clients, never share
   a session name however the parts are shortened.
 
-For example `alice+desk-agent.7d50cc202c698798`, or `alice+client.example.com-ap.…` for the client
+For example `alice+desk-agent.7d50cc202c698798`, or `alice+client-example-com-ap.…` for the client
 `https://client.example.com/app.json`. The `+` (never in a registration name) tells people's sessions from agents'
 (`<registration>@…`) in CloudTrail and in `aws:userid`.
 
+**The session name is for display and CloudTrail, not for IAM conditions.** Its parts are shortened and rewritten, so
+different clients can share a prefix (`desk-agent-aaaaaaaaaa…` and `desk-agent-aaaaaaaaaaX…`). Condition on `sub` and on
+the `wag_client` tag (`aws:RequestTag/wag_client` in the trust policy, `aws:PrincipalTag/wag_client` afterwards)
+instead of `sts:RoleSessionName` or `aws:userid`.
+
 ### Source identity
 
-The token always carries `https://aws.amazon.com/source_identity` = the user name (a one-character name gets a `+`
-appended, since STS needs at least two characters). AWS records it as `sourceIdentity` in CloudTrail for every action of
+The token always carries `https://aws.amazon.com/source_identity` = the user name. **A one-character user name gets a
+`+` appended** (user `a` has source identity `a+`), since STS needs at least two characters; write `a+` in
+`sts:SourceIdentity` conditions for such a user. AWS records it as `sourceIdentity` in CloudTrail for every action of
 the session. Things to know (see AWS's
 [Monitor and control actions taken with assumed roles](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_monitor.html)):
 
@@ -236,11 +249,25 @@ the session. Things to know (see AWS's
 - It is the local user name, not the identity provider's subject; condition on it with `sts:SourceIdentity` (when the
   session is created) or `aws:SourceIdentity` (afterwards).
 - CloudTrail doesn't capture it when an AWS service acts on the session's behalf.
+- **It is for audit, not authorization, unless you lock it down.** Any principal allowed to `sts:AssumeRole` into a role
+  whose trust policy allows `sts:SetSourceIdentity` can set any source identity, `alice` included, on a session that
+  has none yet. `aws:SourceIdentity` and `sts:SourceIdentity` only identify the person if every trust policy in your
+  accounts that allows `sts:SetSourceIdentity` also constrains `sts:SourceIdentity` (an SCP can enforce that). Agents'
+  roles should explicitly deny it, in their trust policies (so no one sets a person's name on an agent's role) and in
+  their permissions policies (so an agent's session can't chain into another role with a name of its choosing):
+
+    ```json
+    {"Effect": "Deny", "Principal": "*", "Action": "sts:SetSourceIdentity"}
+    ```
+
+    (a trust policy statement; in a permissions policy, drop `Principal` and add `"Resource": "*"`). Authorize people
+    on `sub` and session tags in the trust policy instead.
 
 ### Trust policy for people
 
 Condition on `aud`, on `sub` per person (`StringEquals`) or per group (`StringLike` on an identity provider's
-people, or a list), and allow `sts:SetSourceIdentity` (and `sts:TagSession` with `session_tags`):
+people, or a list), and allow `sts:SetSourceIdentity` (and `sts:TagSession` with `session_tags`). With a one-character
+user name, remember its source identity has a trailing `+`.
 
 ```json
 {
@@ -263,13 +290,14 @@ people, or a list), and allow `sts:SetSourceIdentity` (and `sts:TagSession` with
 ```
 
 - `"StringLike": {"wag.example.com:sub": "person@corp:*"}` admits every linked person of identity provider `corp`.
+  Keep the `:` in the pattern: `person@corp*` would also match an identity provider named `corp2`.
   The gateway's policy (`match.users`, `match.clients`) still decides who gets a token; the trust policy is the AWS-side
   bound.
 - Groups: the gateway has no group claim. List the people, or give each group its own gateway policy and role.
 - `aws:RequestTag/wag_client` (with `session_tags: [client]`) limits the clients that may act for people with this
   role; `sts:SourceIdentity` can restrict the user names as well.
-- Give people their own roles. A role shared with agents is reached under every policy that names it; the session
-  policy check above applies to people's policies too.
+- People have their own roles (the configuration check refuses a role shared with agents). Several policies for people
+  may share a role; the session policy check above applies to them too.
 
 Session tags are opt-in: without `session_tags` the token carries none, and the role needs no `sts:TagSession`.
 Agent-only names (`workspace`, `agent_id`, `registration`, `tenant`) are left out of people's sessions, and

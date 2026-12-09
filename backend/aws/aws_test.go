@@ -270,6 +270,7 @@ func TestNewValidation(t *testing.T) {
 		{Output: "both"},
 		{SessionTags: []string{"email"}},
 		{SessionTags: []string{"subject"}},
+		{SessionTags: []string{"user", "policy", "user"}},   // duplicates would repeat transitive_tag_keys
 		{STSEndpoint: "https://sts.attacker.example"},       // not AWS: tokens sent there would be exchangeable
 		{STSEndpoint: "https://my-bucket.s3.amazonaws.com"}, // AWS, but not STS: customer-controlled
 		{STSEndpoint: "https://abc.execute-api.us-east-1.amazonaws.com"},
@@ -459,8 +460,17 @@ func TestPersonRequestShape(t *testing.T) {
 	noIDP.Person.IdentityProvider = ""
 	badUser := personReq()
 	badUser.Person.User = "Alice Smith"
-	for name, r := range map[string]*backend.Request{"agent and person": both, "no client": noClient, "no user": noUser,
-		"no identity provider": noIDP, "user AWS cannot carry": badUser} {
+	reqs := map[string]*backend.Request{"agent and person": both, "no client": noClient, "no user": noUser,
+		"no identity provider": noIDP, "user AWS cannot carry": badUser}
+	for _, sep := range []string{"@", ":", "+"} {
+		u := personReq()
+		u.Person.User = "al" + sep + "ice"
+		reqs["user with "+sep] = u
+		i := personReq()
+		i.Person.IdentityProvider = "co" + sep + "rp"
+		reqs["identity provider with "+sep] = i
+	}
+	for name, r := range reqs {
 		if _, err := b.Issue(context.Background(), r); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
@@ -503,8 +513,15 @@ func TestPersonSessionName(t *testing.T) {
 		t.Fatal(n)
 	}
 	r.Person.ClientID = "https://client.example.com/app/client.json"
-	if n := SessionName(r); !strings.HasPrefix(n, "alice+client.example.com-ap.") {
+	if n := SessionName(r); !strings.HasPrefix(n, "alice+client-example-com-ap.") {
 		t.Fatalf("URL client: %q", n)
+	}
+	// The client part never holds '.', the hash separator: a pattern like
+	// alice+desk-agent.* does not match another client that starts with
+	// "desk-agent." (the name is still for display, not for conditions).
+	r.Person.ClientID = "https://desk-agent.evil.com/app.json"
+	if n := SessionName(r); strings.HasPrefix(n, "alice+desk-agent.") || n != "alice+desk-agent-evil-com-a."+n[len(n)-16:] {
+		t.Fatalf("dotted client: %q", n)
 	}
 	// Two people, or one person through two clients or identity providers,
 	// never share a name, however long or odd the parts; and no name is
@@ -519,6 +536,10 @@ func TestPersonSessionName(t *testing.T) {
 				n := SessionName(r)
 				if len(n) > 64 || len(n) < 2 || sessionChar.MatchString(n) || !strings.Contains(n, "+") {
 					t.Fatalf("invalid session name %q", n)
+				}
+				clientPart := n[strings.Index(n, "+")+1 : len(n)-16]
+				if strings.Count(clientPart, ".") > 1 || (clientPart != "" && !strings.HasSuffix(clientPart, ".")) {
+					t.Fatalf("client part of %q holds the hash separator", n)
 				}
 				key := user + "|" + idp + "|" + client
 				if other, ok := seen[n]; ok && other != key {
@@ -557,5 +578,44 @@ func TestPersonTagsFailClosed(t *testing.T) {
 	r.Person.ClientID = "https://client.example.com/app.json"
 	if _, err := b.webIdentityToken(r, peopleRole, time.Minute); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPersonTransitiveTags(t *testing.T) {
+	b, ks := newBackend(t, Config{RoleARN: role, SessionTags: []string{"user", "client", "workspace"}, TransitiveTags: true}, nil)
+	b.cfg.Output = OutputWebIdentityToken
+	tok, err := b.Issue(context.Background(), personReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := claims(t, ks, tok.AccessToken)[tagsClaim].(map[string]any)
+	if fmt.Sprint(tc["transitive_tag_keys"]) != "[wag_user wag_client]" || len(tc["principal_tags"].(map[string]any)) != 2 {
+		t.Fatalf("tags claim %v", tc)
+	}
+}
+
+func TestPersonAgentOnlyTags(t *testing.T) {
+	// session_tags naming only agents' attributes leave people's tokens
+	// without a tags claim (the role then needs no sts:TagSession for them).
+	b, ks := newBackend(t, Config{RoleARN: role, Output: OutputWebIdentityToken,
+		SessionTags: []string{"workspace", "agent_id", "registration", "tenant"}}, nil)
+	tok, err := b.Issue(context.Background(), personReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := claims(t, ks, tok.AccessToken); c[tagsClaim] != nil {
+		t.Fatalf("tags for a person: %v", c[tagsClaim])
+	}
+}
+
+func TestPersonWebIdentityTokenRefusesSessionPolicy(t *testing.T) {
+	b, _ := newBackend(t, Config{RoleARN: role, Output: OutputWebIdentityToken}, nil)
+	for k, v := range map[string]string{"aws_session_policy": `{"Version":"2012-10-17","Statement":[]}`,
+		"aws_policy_arns": "arn:aws:iam::aws:policy/ReadOnlyAccess"} {
+		r := personReq()
+		r.Params[k] = v
+		if _, err := b.Issue(context.Background(), r); err == nil {
+			t.Errorf("%s accepted for a person with output: web_identity_token", k)
+		}
 	}
 }

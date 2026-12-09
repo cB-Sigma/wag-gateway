@@ -166,6 +166,15 @@ func TestIDJAGAWSConfigErrors(t *testing.T) {
 		// "person@..." can never be "<registration>:<sub>": no name is reserved.
 		"issuer named person": {strings.ReplaceAll(strings.Replace(valid, "  - name: acme\n", "  - name: person\n", 1), "issuer: acme\n", "issuer: person\n"), ""},
 		"valid configuration": {valid, ""},
+		// People and agents never share a role (compared case-insensitively).
+		// Even with no agent policy on it: role_arn is the agents' role.
+		"people role is the backend's role_arn": {strings.Replace(strings.Replace(valid, "aws_role_arn: "+awsPeopleRole, "aws_role_arn: arn:aws:iam::123456789012:role/AGENTS", 1),
+			"    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m",
+			"    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m\n    params:\n      aws_role_arn: arn:aws:iam::123456789012:role/other-agents", 1),
+			"also the role_arn of backend aws"},
+		"people role is an agent policy's role": {strings.Replace(valid, "    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m",
+			"    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m\n    params:\n      aws_role_arn: "+strings.ToUpper(awsPeopleRole[:20])+awsPeopleRole[20:], 1),
+			"also the agent policy agents-aws"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := config.Parse([]byte(tc.yml))
@@ -186,5 +195,53 @@ func TestIDJAGAWSConfigErrors(t *testing.T) {
 				t.Fatalf("got %v; want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestIDJAGAWSCIMDClient: a client named by its metadata document URL acts
+// for a person; the session name and the wag_client tag carry it.
+func TestIDJAGAWSCIMDClient(t *testing.T) {
+	sts, got := recordingSTS(t)
+	var doc []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent.json" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(doc)
+	}))
+	defer srv.Close()
+	clientID := srv.URL + "/agent.json"
+	cl, err := mockissuer.New(clientID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jwks map[string]any
+	_ = json.Unmarshal(cl.JWKS(), &jwks)
+	doc, _ = json.Marshal(map[string]any{"client_id": clientID, "token_endpoint_auth_method": "private_key_jwt", "jwks": jwks,
+		"grant_types": []string{"urn:ietf:params:oauth:grant-type:jwt-bearer"}})
+	host := strings.Split(strings.TrimPrefix(srv.URL, "http://"), ":")[0]
+	pol, tail := awsPeopleYAML(sts.URL)
+	pol = strings.Replace(pol, "clients: ["+secretID+"]", "clients: ["+clientID+"]", 1)
+	e := setupIDJAG(t, pol, tail+"cimd:\n  enabled: true\n  allowed_hosts: ["+host+"]\n  allow_loopback: true\n")
+
+	ca, _ := cl.MintClientAssertion(clientID, gwIssuer, nil)
+	f := form(e.idjag("00u-alice", clientID, map[string]any{"resource": awsPeople}), "resource", awsPeople,
+		"client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
+	status, body, _ := e.postAs("", "", f)
+	if status != 200 {
+		t.Fatalf("status %d %v", status, body)
+	}
+	req := got()[0]
+	name := req.Get("RoleSessionName")
+	// http://127.0.0.1:<port>/agent.json -> 127-0-0-1-<port>-agent, shortened
+	if !strings.HasPrefix(name, "alice+127-0-0-1-") || strings.Count(name, ".") != 1 || len(name) > 64 {
+		t.Fatalf("session name %q", name)
+	}
+	c := jwtPayload(t, req.Get("WebIdentityToken"))
+	tags := c["https://aws.amazon.com/tags"].(map[string]any)["principal_tags"].(map[string]any)
+	if tags["wag_client"].([]any)[0] != clientID || c["client_id"] != clientID || c["sub"] != "person@corp:alice" {
+		t.Fatalf("claims %v", c)
 	}
 }

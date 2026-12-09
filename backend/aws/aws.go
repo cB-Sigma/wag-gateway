@@ -122,6 +122,7 @@ var (
 	policyARN   = regexp.MustCompile(`^arn:aws[a-z-]*:iam::([0-9]{12}|aws):policy/[\w+=,.@/-]{1,512}$`)
 	region      = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
 	sessionChar = regexp.MustCompile(`[^\w+=,.@-]`)
+	clientChar  = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 	// stsHost admits AWS STS endpoints only (global, regional, FIPS,
 	// dual-stack, China), not other *.amazonaws.com hosts customers control.
 	stsHost = regexp.MustCompile(`^(sts(-fips)?(\.[a-z]{2}(-[a-z]+)+-[0-9])?\.(amazonaws\.com(\.cn)?|api\.aws)` +
@@ -178,7 +179,12 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 	default:
 		return nil, fmt.Errorf("aws: output must be credentials or web_identity_token (got %q)", cfg.Output)
 	}
+	seenTags := map[string]bool{}
 	for _, t := range cfg.SessionTags {
+		if seenTags[t] {
+			return nil, fmt.Errorf("aws: session tag %q is listed twice", t)
+		}
+		seenTags[t] = true
 		if _, ok := tagSources[t]; !ok && !personTags[t] {
 			return nil, fmt.Errorf("aws: unknown session tag %q (known: workspace, agent_id, registration, tenant, policy, user, client, identity_provider)", t)
 		}
@@ -287,6 +293,11 @@ func (b *Backend) Issue(ctx context.Context, req *backend.Request) (*backend.Tok
 		if p.User == "" || p.ClientID == "" || p.IdentityProvider == "" {
 			return nil, errors.New("aws: person request without user, client or identity provider")
 		}
+		// The subject, session name and source identity rely on these never
+		// holding a separator (configuration guarantees it; check anyway).
+		if strings.ContainsAny(p.User, "@:+") || strings.ContainsAny(p.IdentityProvider, "@:+") {
+			return nil, fmt.Errorf("aws: user %q or identity provider %q contains '@', ':' or '+'", p.User, p.IdentityProvider)
+		}
 		if req.Params["aws_role_arn"] == "" {
 			// The configuration check refuses such a policy; never fall
 			// back to the agents' role.
@@ -379,11 +390,14 @@ func SessionName(req *backend.Request) string {
 }
 
 // personSessionName is "<user>+<client>.<hash>": the user name, the client
-// ID without its scheme and with characters STS does not allow replaced by
-// '-', each shortened, and a hash of the person's subject and the full
-// client ID, so two people (or one person through two clients) never share
-// a session name however the parts are shortened. '+' (never in an agent's
-// registration) tells people's sessions from agents' in CloudTrail.
+// ID without its scheme and with every character but [A-Za-z0-9_-]
+// replaced by '-' (so the client part never holds the '.' before the hash),
+// each shortened, and a hash of the person's subject and the full client
+// ID, so two people (or one person through two clients) never share a
+// session name however the parts are shortened. '+' (never in an agent's
+// registration) tells people's sessions from agents' in CloudTrail. The
+// name is for display: shortened parts are ambiguous, so IAM conditions
+// belong on sub and the wag_client tag, not on the session name.
 func personSessionName(p *backend.Person) string {
 	h := sha256.Sum256([]byte(backend.PersonSubject(p) + "\x00" + p.ClientID))
 	sum := hex.EncodeToString(h[:8])
@@ -397,9 +411,9 @@ func personSessionName(p *backend.Person) string {
 			client = client[len(scheme):]
 		}
 	}
-	client = strings.Trim(sessionChar.ReplaceAllString(client, "-"), "-")
+	client = strings.Trim(clientChar.ReplaceAllString(client, "-"), "-")
 	if len(client) > 21 {
-		client = strings.TrimRight(client[:21], "-.")
+		client = strings.TrimRight(client[:21], "-")
 	}
 	if client != "" {
 		client += "."
@@ -588,6 +602,9 @@ func randomID() string {
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
+
+// DefaultRole is role_arn, the role of agent policies without aws_role_arn.
+func (b *Backend) DefaultRole() string { return b.cfg.RoleARN }
 
 // RoleFor is the role a policy with these params assumes.
 func (b *Backend) RoleFor(params map[string]string) string {
