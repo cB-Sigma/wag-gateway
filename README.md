@@ -32,7 +32,7 @@ It works standalone with safe defaults. Every integration only narrows access, a
 
 <p align="center">
   <img src="docs/media/architecture.png" width="900"
-       alt="1: a grant issuer signs a grant for one AI agent; 2: the agent presents it to wag-gateway; 3: the gateway fetches the issuer's public keys; 4: it checks the grant and your policy; 5: it asks Vault, OpenBao, Keycloak, Ory Hydra, Entra ID, AWS IAM or Google Cloud for a credential, or signs its own token; 6: it returns the credential; 7: the agent calls an MCP server, API, the Kubernetes API or an SSH server">
+       alt="Two paths into wag-gateway. 1: a grant issuer signs a WAG for one AI agent, or an enterprise identity provider issues an ID-JAG for a signed-in person; 2: the agent, or a client acting for the person, presents it; 3: the gateway fetches the issuers' public keys; 4: it checks the grant and your policy; 5: it asks Vault, OpenBao, Keycloak, Ory Hydra, Entra ID, AWS IAM or Google Cloud for a credential, or signs its own token; 6: it returns the credential; 7: the agent or client calls an MCP server, API, the Kubernetes API or an SSH server">
 </p>
 
 [How it works, arrow by arrow](https://cb-sigma.github.io/wag-gateway/how-it-works/).
