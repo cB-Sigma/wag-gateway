@@ -30,6 +30,11 @@ one-element array), treats Claude Tag's token format as an opt-in profile, and i
 
 It works standalone with safe defaults. Every integration only narrows access, and every failure refuses.
 
+**People too.** The same token endpoint also accepts Identity Assertion JWT Authorization Grants (ID-JAG): an
+enterprise identity provider such as Okta or Entra ID vouches that a client may act for a signed-in person
+(MCP Enterprise-Managed Authorization). The client authenticates, the person must be linked to a local user, and the
+token says who the person is and which client acts for them ([People (ID-JAG)](https://cb-sigma.github.io/wag-gateway/guides/id-jag/)).
+
 <p align="center">
   <img src="docs/media/architecture.png" width="900"
        alt="AI agents present a Workload Authorization Grant to wag-gateway, which checks it, applies your policy, gets a token from its own JWT signer, Vault/OpenBao, Microsoft Entra ID or Keycloak/Ory Hydra, and returns it; the agent then calls MCP servers, APIs or SSH servers">

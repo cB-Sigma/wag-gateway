@@ -15,8 +15,29 @@ import (
 	"github.com/cB-Sigma/wag-gateway/wag"
 )
 
-// Request is a policy-approved token request.
+// Person is the person an ID-JAG names, linked to a local user, and the
+// client acting for them.
+type Person struct {
+	// User is the local user name from the link table.
+	User string
+	// IdentityProvider is the configured identity provider (registration);
+	// Issuer, Tenant and Subject identify the person there.
+	IdentityProvider string
+	Issuer           string
+	Tenant           string
+	Subject          string
+	// ClientID is the authenticated OAuth client acting for the person.
+	ClientID string
+	// SSHPrincipals are the user's SSH certificate principals.
+	SSHPrincipals []string
+}
+
+// Request is a policy-approved token request: for an agent (Grant and Agent
+// set, Person nil) or for a person (Person set, Grant nil). Only backends
+// that implement PeopleSupporter receive person requests.
 type Request struct {
+	// Person is set for an ID-JAG request.
+	Person *Person
 	// Grant is the validated grant (claims only; never the raw assertion).
 	Grant *wag.Grant
 	// Agent identifies the agent.
@@ -93,6 +114,19 @@ type Backend interface {
 // credential.
 type AudienceReserver interface {
 	ReservedAudiences() []string
+}
+
+// PeopleSupporter is implemented by backends that can issue tokens for a
+// person (an ID-JAG request, Request.Person set). Policies for people may
+// only use such backends.
+type PeopleSupporter interface {
+	SupportsPeople() bool
+}
+
+// SupportsPeople reports whether b accepts person requests.
+func SupportsPeople(b Backend) bool {
+	ps, ok := b.(PeopleSupporter)
+	return ok && ps.SupportsPeople()
 }
 
 // PolicyChecker is implemented by backends that validate, at configuration

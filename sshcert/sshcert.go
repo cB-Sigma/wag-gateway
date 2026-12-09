@@ -185,6 +185,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if claims.WAG == nil {
+		h.log("ssh sign refused", "reason", "person token", "sub", claims.Subject)
+		writeErr(w, http.StatusForbidden, "access_denied", "SSH certificates are issued to agents only")
+		return
+	}
 	rule, signer, allowed, ttl, werr := h.authorize(claims)
 	if werr != "" {
 		h.log("ssh sign refused", "reason", werr, "registration", claims.WAG.Registration, "sub", claims.WAG.Subject, "policy", claims.WAG.Policy)

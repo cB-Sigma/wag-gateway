@@ -1,0 +1,335 @@
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cB-Sigma/wag-gateway/config"
+	"github.com/cB-Sigma/wag-gateway/mockissuer"
+	"github.com/cB-Sigma/wag-gateway/protectedresource"
+	"github.com/cB-Sigma/wag-gateway/wag/keys"
+)
+
+const (
+	idpIss    = "https://idp.example.com"
+	secretID  = "desk-agent"
+	secret    = "s3cr3t-s3cr3t-s3cr3t-s3cr3t-s3cr3t-0123"
+	keyClient = "https://client.example.com"
+	docs      = "https://docs.example.com/mcp"
+)
+
+type idjagEnv struct {
+	*env
+	idp    *mockissuer.Issuer
+	client *mockissuer.Issuer // private_key_jwt client keys
+}
+
+func idjagYAML(extra string) string {
+	// Appended to setup's policies list: person policies first, then the
+	// top-level ID-JAG sections.
+	return extra + `
+  - name: people-docs
+    identity_provider: corp
+    match:
+      users: [alice, bob]
+      clients: [` + secretID + `, ` + keyClient + `]
+    resources: [` + docs + `]
+    scopes:
+      allowed: [docs:read]
+      default: [docs:read]
+      mode: subset
+identity_providers:
+  - name: corp
+    issuer: ` + idpIss + `
+    keys:
+      jwks_file: ${IDP_JWKS}
+    algorithms: [ES256]
+    trust_email: true
+    scopes: [docs:read, docs:write]
+    default_resource: ` + docs + `
+clients:
+  - client_id: ` + secretID + `
+    auth_method: client_secret_basic
+    secret_file: ${CLIENT_SECRET}
+  - client_id: ` + keyClient + `
+    auth_method: private_key_jwt
+    keys:
+      jwks_file: ${CLIENT_JWKS}
+users:
+  - name: alice
+    links:
+      - identity_provider: corp
+        subject: 00u-alice
+  - name: bob
+    links:
+      - identity_provider: corp
+        email: Bob@Example.com
+`
+}
+
+func setupIDJAG(t *testing.T, extra string) *idjagEnv {
+	t.Helper()
+	idp, err := mockissuer.New(idpIss, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := mockissuer.New(keyClient, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, b := range map[string][]byte{"idp.jwks": idp.JWKS(), "client.jwks": cl.JWKS(), "secret": []byte(secret + "\n")} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("IDP_JWKS", filepath.Join(dir, "idp.jwks"))
+	t.Setenv("CLIENT_JWKS", filepath.Join(dir, "client.jwks"))
+	t.Setenv("CLIENT_SECRET", filepath.Join(dir, "secret"))
+	return &idjagEnv{env: setup(t, idjagYAML(extra)), idp: idp, client: cl}
+}
+
+func (e *idjagEnv) idjag(sub, client string, overrides map[string]any) string {
+	e.t.Helper()
+	tok, err := e.idp.MintIDJAG(sub, gwIssuer, client, overrides)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return tok
+}
+
+// postAs sends a token request with HTTP Basic client authentication
+// (user empty: none).
+func (e *idjagEnv) postAs(user, pass string, f url.Values) (int, map[string]any, http.Header) {
+	e.t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/token", strings.NewReader(f.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if user != "" {
+		req.SetBasicAuth(url.QueryEscape(user), url.QueryEscape(pass))
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	return resp.StatusCode, body, resp.Header
+}
+
+func (e *idjagEnv) verifier(acceptPeople bool) *protectedresource.Verifier {
+	e.t.Helper()
+	resp, err := http.Get(e.srv.URL + "/jwks.json")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	ks, err := keys.NewStatic(b)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return &protectedresource.Verifier{Issuer: gwIssuer, Audiences: []string{docs}, Keys: ks, AcceptPeople: acceptPeople}
+}
+
+func TestIDJAGSecretClient(t *testing.T) {
+	e := setupIDJAG(t, "")
+	grant := e.idjag("00u-alice", secretID, map[string]any{"scope": "docs:read docs:write", "resource": docs})
+	status, body, _ := e.postAs(secretID, secret, form(grant))
+	if status != 200 {
+		t.Fatalf("status %d %v", status, body)
+	}
+	if body["scope"] != "docs:read" { // subset of the policy
+		t.Fatalf("scope %v", body["scope"])
+	}
+	tok := body["access_token"].(string)
+	if _, err := e.verifier(false).Verify(context.Background(), tok); err == nil {
+		t.Fatal("a resource server for agents accepted a person's token")
+	}
+	c, err := e.verifier(true).Verify(context.Background(), tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Subject != "alice" || c.ClientID != secretID || c.Act == nil || c.Act.Subject != secretID || c.WAG != nil ||
+		c.Person == nil || c.Person.IdentityProvider != "corp" || c.Person.Subject != "00u-alice" || c.Person.Policy != "people-docs" {
+		t.Fatalf("claims %+v %+v", c, c.Person)
+	}
+	// The same grant again is a replay.
+	status, body, _ = e.postAs(secretID, secret, form(grant))
+	if status != 400 || body["error"] != "invalid_grant" {
+		t.Fatalf("replay: %d %v", status, body)
+	}
+}
+
+func TestIDJAGKeyClient(t *testing.T) {
+	e := setupIDJAG(t, "")
+	ca, err := e.client.MintClientAssertion(keyClient, gwIssuer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := form(e.idjag("00u-alice", keyClient, nil),
+		"client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
+	status, body, _ := e.postAs("", "", f)
+	if status != 200 || body["scope"] != "docs:read" {
+		t.Fatalf("status %d %v", status, body)
+	}
+	// The client assertion is single-use.
+	f.Set("assertion", e.idjag("00u-alice", keyClient, nil))
+	status, body, _ = e.postAs("", "", f)
+	if status != 401 || body["error"] != "invalid_client" {
+		t.Fatalf("replayed client assertion: %d %v", status, body)
+	}
+	// An ID-JAG is not a client assertion.
+	g := e.idjag("00u-alice", keyClient, nil)
+	f = form(g, "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", g)
+	if status, body, _ = e.postAs("", "", f); status != 401 {
+		t.Fatalf("ID-JAG as client assertion: %d %v", status, body)
+	}
+	// A client assertion for another audience.
+	ca, _ = e.client.MintClientAssertion(keyClient, "https://other.example.com", nil)
+	f = form(e.idjag("00u-alice", keyClient, nil), "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", "client_assertion", ca)
+	if status, body, _ = e.postAs("", "", f); status != 401 {
+		t.Fatalf("foreign audience: %d %v", status, body)
+	}
+}
+
+func TestIDJAGRefusals(t *testing.T) {
+	e := setupIDJAG(t, "")
+	for _, tc := range []struct {
+		name       string
+		user, pass string
+		grant      string
+		extra      []string
+		status     int
+		err        string
+	}{
+		{"no client authentication", "", "", e.idjag("00u-alice", secretID, nil), nil, 401, "invalid_client"},
+		{"wrong secret", secretID, secret + "x", e.idjag("00u-alice", secretID, nil), nil, 401, "invalid_client"},
+		{"unknown client", "nobody", secret, e.idjag("00u-alice", "nobody", nil), nil, 401, "invalid_client"},
+		{"grant for another client", secretID, secret, e.idjag("00u-alice", keyClient, nil), nil, 400, "invalid_grant"},
+		{"client_id parameter differs", secretID, secret, e.idjag("00u-alice", secretID, nil), []string{"client_id", keyClient}, 401, "invalid_client"},
+		{"client_secret_post", "", "", e.idjag("00u-alice", secretID, nil), []string{"client_id", secretID, "client_secret", secret}, 401, "invalid_client"},
+		{"unlinked person", secretID, secret, e.idjag("00u-mallory", secretID, nil), nil, 400, "access_denied"},
+		{"email not verified", secretID, secret, e.idjag("00u-bob", secretID, map[string]any{"email": "bob@example.com"}), nil, 400, "access_denied"},
+		{"scope beyond the grant", secretID, secret, e.idjag("00u-alice", secretID, map[string]any{"scope": "docs:read"}), []string{"scope", "docs:write"}, 400, "invalid_scope"},
+		{"resource not governed", secretID, secret, e.idjag("00u-alice", secretID, nil), []string{"resource", mcp}, 400, "invalid_grant"},
+		{"actor_token", secretID, secret, e.idjag("00u-alice", secretID, nil), []string{"actor_token", "x"}, 400, "invalid_request"},
+		{"tenant claim on a single-tenant provider", secretID, secret, e.idjag("00u-alice", secretID, map[string]any{"tenant": "t1"}), nil, 400, "invalid_grant"},
+		{"WAG typ from the identity provider", secretID, secret, func() string {
+			tok, _ := e.idp.Mint("00u-alice", gwIssuer, nil)
+			return tok
+		}(), nil, 400, "invalid_grant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body, hdr := e.postAs(tc.user, tc.pass, form(tc.grant, tc.extra...))
+			if status != tc.status || body["error"] != tc.err {
+				t.Fatalf("got %d %v; want %d %s", status, body, tc.status, tc.err)
+			}
+			if tc.user != "" && status == 401 && !strings.HasPrefix(hdr.Get("WWW-Authenticate"), "Basic") {
+				t.Fatalf("401 without a Basic challenge")
+			}
+		})
+	}
+}
+
+func TestIDJAGEmailLink(t *testing.T) {
+	e := setupIDJAG(t, "")
+	g := e.idjag("00u-bob", secretID, map[string]any{"email": "bob@example.COM", "email_verified": true})
+	status, body, _ := e.postAs(secretID, secret, form(g))
+	if status != 200 {
+		t.Fatalf("status %d %v", status, body)
+	}
+	c, err := e.verifier(true).Verify(context.Background(), body["access_token"].(string))
+	if err != nil || c.Subject != "bob" {
+		t.Fatalf("%v %+v", err, c)
+	}
+}
+
+func TestIDJAGPolicyClients(t *testing.T) {
+	e := setupIDJAG(t, `
+  - name: only-key-client
+    identity_provider: corp
+    match:
+      all_users: true
+      clients: [`+keyClient+`]
+    resources: [`+mcp+`]
+    scopes:
+      allowed: [docs:read]
+      default: [docs:read]
+`)
+	// alice's secret client may not reach mcp: only the key client may.
+	status, body, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, map[string]any{"resource": mcp})))
+	if status != 400 || body["error"] != "invalid_target" {
+		t.Fatalf("%d %v", status, body)
+	}
+}
+
+func TestIDJAGAndWAGTogether(t *testing.T) {
+	e := setupIDJAG(t, "")
+	status, body, _ := e.post(form(e.grant(nil), "resource", mcp))
+	if status != 200 {
+		t.Fatalf("WAG: %d %v", status, body)
+	}
+	resp, err := http.Get(e.srv.URL + "/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var md map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&md)
+	b, _ := json.Marshal(md)
+	for _, want := range []string{"grant-profile:wag", "grant-profile:id-jag", `"none"`, "client_secret_basic", "private_key_jwt",
+		"token_endpoint_auth_signing_alg_values_supported"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("metadata lacks %s: %s", want, b)
+		}
+	}
+	if strings.Contains(string(b), idpIss) {
+		t.Fatal("metadata lists a trusted identity provider")
+	}
+}
+
+func TestIDJAGConfigErrors(t *testing.T) {
+	idp, _ := mockissuer.New(idpIss, nil)
+	cl, _ := mockissuer.New(keyClient, nil)
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "idp.jwks"), idp.JWKS(), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "client.jwks"), cl.JWKS(), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "secret"), []byte(secret), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "short"), []byte("short"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "wip.jwks"), idp.JWKS(), 0o600)
+	t.Setenv("IDP_JWKS", filepath.Join(dir, "idp.jwks"))
+	t.Setenv("CLIENT_JWKS", filepath.Join(dir, "client.jwks"))
+	t.Setenv("CLIENT_SECRET", filepath.Join(dir, "secret"))
+	t.Setenv("WIP_JWKS", filepath.Join(dir, "wip.jwks"))
+	base := "issuer: " + gwIssuer + "\ninsecure_dev: true\nsigning:\n  generate: true\nissuers:\n  - name: acme\n    issuer: " + wipIss +
+		"\n    keys:\n      jwks_file: ${WIP_JWKS}\npolicies:\n  - name: triage\n    issuer: acme\n    match:\n      workspace: [w]\n    resources: [" + mcp + "]\n"
+	for name, tc := range map[string]struct{ yml, want string }{
+		"unknown user in policy":                 {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice, carol]", 1), `user "carol" is not in users`},
+		"identity provider named like an issuer": {strings.Replace(idjagYAML(""), "name: corp", "name: acme", 1), "unique across issuers"},
+		"short secret":                           {strings.Replace(idjagYAML(""), "${CLIENT_SECRET}", filepath.Join(dir, "short"), 1), "at least 32"},
+		"agent matcher in a person policy":       {strings.Replace(idjagYAML(""), "users: [alice, bob]", "users: [alice]\n      workspace: [w]", 1), "not agent matchers"},
+		"original-subject jwt backend":           {idjagYAML("") + "backends:\n  - name: default\n    type: jwt\n    config:\n      subject: original\n", "cannot tell users from agents"},
+		"email link without trust_email":         {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: false", 1), "does not set trust_email"},
+		"no clients":                             {"\nidentity_providers:\n  - name: corp\n    issuer: " + idpIss + "\n    keys:\n      jwks_file: ${IDP_JWKS}\n", "need clients"},
+		"person policy without users":            {strings.Replace(idjagYAML(""), "users: [alice, bob]", "all_users: false", 1), "list users"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, err := config.Parse([]byte(base + tc.yml))
+			if err == nil {
+				_, err = config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v; want %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,134 @@
+// Package people links the people named in ID-JAGs to local users.
+//
+// The link table is explicit: a person is a local user only if an
+// administrator listed their identity provider and subject (or, for an
+// identity provider whose email claims are trusted, their verified email).
+// Nobody is linked by default.
+package people
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/cB-Sigma/wag-gateway/wag"
+)
+
+// UserNamePattern is what a local user name may look like: short, lower
+// case, usable as an SSH principal or a Vault entity alias, and without ':'
+// so it never collides with an agent subject ("<registration>:<sub>").
+var UserNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// Link names one identity of a user at an identity provider: a subject, or
+// an email address (only for identity providers with trust_email).
+type Link struct {
+	IdentityProvider string
+	Subject          string
+	Email            string
+}
+
+// User is a local user.
+type User struct {
+	Name  string
+	Links []Link
+	// SSHPrincipals are the principals of SSH certificates issued for the
+	// user. Default: the user name.
+	SSHPrincipals []string
+}
+
+// IdentityProvider is what the directory needs to know about one.
+type IdentityProvider struct {
+	TrustEmail bool
+}
+
+type key struct{ idp, value string }
+
+// Directory resolves verified ID-JAGs to users.
+type Directory struct {
+	bySubject map[key]*User
+	byEmail   map[key]*User
+	byName    map[string]*User
+}
+
+// New checks and indexes the link table.
+func New(users []User, idps map[string]IdentityProvider) (*Directory, error) {
+	d := &Directory{bySubject: map[key]*User{}, byEmail: map[key]*User{}, byName: map[string]*User{}}
+	for i := range users {
+		u := users[i]
+		if !UserNamePattern.MatchString(u.Name) {
+			return nil, fmt.Errorf("user %q: names are 1-64 of a-z 0-9 . _ - and start with a letter or digit", u.Name)
+		}
+		if d.byName[u.Name] != nil {
+			return nil, fmt.Errorf("user %q is listed twice", u.Name)
+		}
+		if len(u.Links) == 0 {
+			return nil, fmt.Errorf("user %q has no links", u.Name)
+		}
+		if len(u.SSHPrincipals) == 0 {
+			u.SSHPrincipals = []string{u.Name}
+		}
+		for _, p := range u.SSHPrincipals {
+			if p == "" || strings.ContainsAny(p, ", \t\r\n") {
+				return nil, fmt.Errorf("user %q: SSH principal %q is empty or contains a comma or space", u.Name, p)
+			}
+		}
+		up := &u
+		d.byName[u.Name] = up
+		for _, l := range u.Links {
+			idp, ok := idps[l.IdentityProvider]
+			switch {
+			case !ok:
+				return nil, fmt.Errorf("user %q: unknown identity provider %q", u.Name, l.IdentityProvider)
+			case (l.Subject == "") == (l.Email == ""):
+				return nil, fmt.Errorf("user %q: a link names a subject or an email, not both", u.Name)
+			case l.Email != "" && !idp.TrustEmail:
+				return nil, fmt.Errorf("user %q: identity provider %q does not set trust_email; link by subject", u.Name, l.IdentityProvider)
+			case l.Email != "" && !strings.Contains(l.Email, "@"):
+				return nil, fmt.Errorf("user %q: %q is not an email address", u.Name, l.Email)
+			}
+			idx, k := d.bySubject, key{l.IdentityProvider, l.Subject}
+			if l.Email != "" {
+				idx, k = d.byEmail, key{l.IdentityProvider, strings.ToLower(l.Email)}
+			}
+			if prev := idx[k]; prev != nil {
+				return nil, fmt.Errorf("users %q and %q both claim %s at %q", prev.Name, u.Name, k.value, l.IdentityProvider)
+			}
+			idx[k] = up
+		}
+	}
+	return d, nil
+}
+
+// ErrUnknown is returned for a person who is not linked to a user.
+var ErrUnknown = errors.New("people: person not linked to a local user")
+
+// Resolve returns the user an accepted ID-JAG names: by subject first, then
+// by email when the verifier returned one (it does so only for identity
+// providers with trust_email) and email_verified is true.
+func (d *Directory) Resolve(r *wag.IDJAGResult) (*User, error) {
+	if u := d.bySubject[key{r.Registration, r.User.Subject}]; u != nil {
+		return u, nil
+	}
+	if r.Email != nil && r.EmailVerified {
+		if u := d.byEmail[key{r.Registration, strings.ToLower(*r.Email)}]; u != nil {
+			return u, nil
+		}
+	}
+	return nil, ErrUnknown
+}
+
+// User returns a user by name.
+func (d *Directory) User(name string) (*User, bool) {
+	u, ok := d.byName[name]
+	return u, ok
+}
+
+// Names returns every user name.
+func (d *Directory) Names() map[string]bool {
+	m := make(map[string]bool, len(d.byName))
+	for n := range d.byName {
+		m[n] = true
+	}
+	return m
+}

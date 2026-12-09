@@ -75,6 +75,10 @@ type Verifier struct {
 	// Keys are the gateway's keys, e.g. keys.NewRemote with the gateway's
 	// jwks_uri, or keys.NewStatic.
 	Keys keys.Source
+	// AcceptPeople also accepts tokens issued for a person (an ID-JAG):
+	// Claims.Person and Claims.Act are set and Claims.WAG is nil. Off by
+	// default, so a resource server written for agents never sees one.
+	AcceptPeople bool
 	// Leeway on exp/nbf. Default 30s.
 	Leeway time.Duration
 	Now    func() time.Time
@@ -150,8 +154,24 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*jwtbackend.Claims
 		return nil, fail("expired", nil)
 	case c.NotBefore != 0 && time.Unix(c.NotBefore, 0).After(t.Add(leeway)):
 		return nil, fail("not yet valid", nil)
-	case c.Subject == "" || c.WAG.Issuer == "" || c.WAG.Subject == "":
+	case c.Subject == "":
 		return nil, fail("missing subject", nil)
+	case c.WAG != nil && c.Person != nil:
+		return nil, fail("token is for both an agent and a person", nil)
+	case c.WAG != nil:
+		if c.WAG.Issuer == "" || c.WAG.Subject == "" || c.Act != nil {
+			return nil, fail("missing agent subject", nil)
+		}
+	case c.Person != nil:
+		if !v.AcceptPeople {
+			return nil, fail("token is for a person; this resource accepts agents only", nil)
+		}
+		if c.Person.User == "" || c.Person.User != c.Subject || c.Person.ClientID == "" || c.ClientID != c.Person.ClientID ||
+			c.Act == nil || c.Act.Subject != c.Person.ClientID {
+			return nil, fail("inconsistent person claims", nil)
+		}
+	default:
+		return nil, fail("token names neither an agent nor a person", nil)
 	}
 	if !v.AnyAudience {
 		ok := false

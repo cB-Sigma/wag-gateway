@@ -48,6 +48,83 @@ type File struct {
 	Backends []Backend  `yaml:"backends"`
 	Policies []Policy   `yaml:"policies"`
 	TLS      *TLSConfig `yaml:"tls"`
+
+	// ID-JAG: clients acting for people. identity_providers are the
+	// enterprise IdPs whose ID-JAGs are trusted (kept apart from issuers,
+	// which issue WAGs to agents); clients are the OAuth clients that
+	// present them; users link people to local users.
+	IdentityProviders []IdentityProvider `yaml:"identity_providers"`
+	Clients           []Client           `yaml:"clients"`
+	Users             []User             `yaml:"users"`
+	IDJAG             IDJAGSettings      `yaml:"id_jag"`
+}
+
+// IdentityProvider is an enterprise identity provider that issues ID-JAGs
+// (one tenant of it, for a multi-tenant provider).
+type IdentityProvider struct {
+	Name   string `yaml:"name"`
+	Issuer string `yaml:"issuer"`
+	Keys   Keys   `yaml:"keys"`
+	// Algorithms default to RS256 and ES256.
+	Algorithms []string `yaml:"algorithms"`
+	// MultiTenant and Tenant: for issuers shared by many tenants, the value
+	// of the grant's tenant claim this entry trusts.
+	MultiTenant          bool          `yaml:"multi_tenant"`
+	Tenant               string        `yaml:"tenant"`
+	AudTenants           []string      `yaml:"aud_tenants"`
+	MaxAssertionLifetime time.Duration `yaml:"max_assertion_lifetime"`
+	// TrustEmail allows users to be linked by verified email address.
+	TrustEmail bool `yaml:"trust_email"`
+	// Clients that may present this provider's grants (default: any
+	// registered client the grant names).
+	Clients []string `yaml:"clients"`
+	// Subjects / SubPrefix / Claims restrict which people.
+	Subjects  []string            `yaml:"subjects"`
+	SubPrefix string              `yaml:"sub_prefix"`
+	Claims    map[string][]string `yaml:"claims"`
+	// Scopes the provider's grants may carry (default: any) and the scope
+	// granted when a grant has none.
+	Scopes          []string `yaml:"scopes"`
+	DefaultScope    string   `yaml:"default_scope"`
+	DefaultResource string   `yaml:"default_resource"`
+}
+
+// Client is an OAuth client that presents ID-JAGs.
+type Client struct {
+	ClientID string `yaml:"client_id"`
+	// AuthMethod: client_secret_basic or private_key_jwt.
+	AuthMethod string `yaml:"auth_method"`
+	// SecretFile holds the client secret (client_secret_basic).
+	SecretFile string `yaml:"secret_file"`
+	// Keys and Algorithms verify private_key_jwt assertions (discovery is
+	// not used for clients).
+	Keys       Keys     `yaml:"keys"`
+	Algorithms []string `yaml:"algorithms"`
+}
+
+// User is a local user and the people linked to it.
+type User struct {
+	Name          string     `yaml:"name"`
+	Links         []UserLink `yaml:"links"`
+	SSHPrincipals []string   `yaml:"ssh_principals"`
+}
+
+// UserLink names one identity of a user: a subject, or a verified email at
+// a provider with trust_email.
+type UserLink struct {
+	IdentityProvider string `yaml:"identity_provider"`
+	Subject          string `yaml:"subject"`
+	Email            string `yaml:"email"`
+}
+
+// IDJAGSettings are verifier-wide ID-JAG settings.
+type IDJAGSettings struct {
+	// RequireResource refuses grants without a resource claim.
+	RequireResource bool `yaml:"require_resource"`
+	// MaxAssertionLifetime default 5m.
+	MaxAssertionLifetime time.Duration `yaml:"max_assertion_lifetime"`
+	// MaxClientAssertionLifetime bounds private_key_jwt assertions. Default 5m.
+	MaxClientAssertionLifetime time.Duration `yaml:"max_client_assertion_lifetime"`
 }
 
 // TLSConfig serves HTTPS directly. Usually TLS terminates at a proxy.
@@ -131,14 +208,16 @@ type Backend struct {
 
 // Policy is a rule.
 type Policy struct {
-	Name      string            `yaml:"name"`
-	Issuer    string            `yaml:"issuer"` // registration name
-	Match     Match             `yaml:"match"`
-	Resources []string          `yaml:"resources"`
-	Scopes    Scopes            `yaml:"scopes"`
-	TokenTTL  time.Duration     `yaml:"token_ttl"`
-	Backend   string            `yaml:"backend"`
-	Params    map[string]string `yaml:"params"`
+	Name   string `yaml:"name"`
+	Issuer string `yaml:"issuer"` // registration name (policies for agents)
+	// IdentityProvider makes this a policy for people (ID-JAG).
+	IdentityProvider string            `yaml:"identity_provider"`
+	Match            Match             `yaml:"match"`
+	Resources        []string          `yaml:"resources"`
+	Scopes           Scopes            `yaml:"scopes"`
+	TokenTTL         time.Duration     `yaml:"token_ttl"`
+	Backend          string            `yaml:"backend"`
+	Params           map[string]string `yaml:"params"`
 }
 
 // Match narrows a policy.
@@ -150,6 +229,10 @@ type Match struct {
 	AudTenant []string            `yaml:"aud_tenant"`
 	Claims    map[string][]string `yaml:"claims"`
 	AllAgents bool                `yaml:"all_agents"`
+	// People: local user names and the clients that may act for them.
+	Users    []string `yaml:"users"`
+	Clients  []string `yaml:"clients"`
+	AllUsers bool     `yaml:"all_users"`
 }
 
 // UnmarshalYAML refuses matcher keys that are present but null or empty:
@@ -162,7 +245,7 @@ func (m *Match) UnmarshalYAML(n *yaml.Node) error {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		switch k.Value {
-		case "workspace", "agent_id", "sub", "sub_prefix", "aud_tenant", "claims":
+		case "workspace", "agent_id", "sub", "sub_prefix", "aud_tenant", "claims", "users", "clients":
 			if v.Tag == "!!null" || len(v.Content) == 0 {
 				return fmt.Errorf("line %d: match.%s is empty; remove it or list values", k.Line, k.Value)
 			}
