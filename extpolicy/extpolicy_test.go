@@ -171,6 +171,7 @@ func TestOptions(t *testing.T) {
 		"OPA double slash": {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data//wag/allow"},
 		"OPA encoded":      {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/a%2Fb"},
 		"dot segment":      {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/a/../b"},
+		"double slash":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com//"},
 		"encoded dots":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/%2e%2e/"},
 		"DEL in token":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", BearerToken: "a\x7fb"},
 		"cert without key": {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", CertFile: "x"},
@@ -231,6 +232,7 @@ func TestUnavailable(t *testing.T) {
 		"503":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, true},
 		"slow":      {func(_ http.ResponseWriter, _ *http.Request) { time.Sleep(time.Second) }, true},
 		"403":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }, false},
+		"429":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }, true},
 		"undefined": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, false},
 		"oversized": {func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"decision": true, "pad": "` + strings.Repeat("x", MaxResponseSize) + `"}`))

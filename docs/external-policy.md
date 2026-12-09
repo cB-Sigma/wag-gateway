@@ -11,7 +11,7 @@ external **policy decision point** (PDP), and issues the credential only if the 
 - **The grant is not spent** when the PDP refuses. The same grant can be presented again once the PDP allows it.
 - Agents get `invalid_grant` when the PDP says no or gives an answer the gateway can't use (a 4xx, an undefined OPA
   rule, a malformed decision). They get `temporarily_unavailable` (HTTP 503, with `Retry-After`) when the PDP can't
-  be reached, times out or fails with a 5xx, since the grant is still good. A person gets `access_denied` either
+  be reached, times out or fails with a 5xx or 429, since the grant is still good. A person gets `access_denied` either
   way, with the same description as every other "this person may not" refusal.
 - With OPA, give the rule a default (`default allow := false`), so a "no" is an answer rather than an undefined rule.
 
@@ -48,7 +48,7 @@ policies:
 ```
 
 - **The PDP URL** is taken exactly as configured. Redirects are not followed, and query strings, fragments,
-  userinfo, encoded characters and `.`/`..` segments in the path are refused. The standard `HTTPS_PROXY` /
+  userinfo, non-canonical encodings (such as `%2F`), `//` and `.`/`..` segments in the path are refused. The standard `HTTPS_PROXY` /
   `NO_PROXY` variables apply, as for the gateway's other outbound
   calls; TLS still runs end to end with the PDP through a proxy. (With an `http://` URL under `insecure_dev`, a
   proxy would see the request and the bearer token.)

@@ -78,7 +78,7 @@ type Decision struct {
 	RequestID string
 	Err       error
 	// Unavailable marks an error worth retrying: the PDP could not be
-	// reached, timed out, failed with a 5xx, or its body could not be read.
+	// reached, timed out, failed with a 5xx or 429, or its body could not be read.
 	// A PDP that answers with anything else it should not (a 4xx, an
 	// undefined OPA rule, a malformed decision) is a final refusal.
 	Unavailable bool
@@ -132,7 +132,7 @@ func New(opt Options) (*Client, error) {
 		(u.Scheme != "https" && (!opt.AllowHTTP || u.Scheme != "http")) {
 		return nil, fmt.Errorf("external policy %q: url must be an https URL without userinfo, query or fragment", opt.Name)
 	}
-	if p := strings.TrimSuffix(u.Path, "/"); u.RawPath != "" || (p != "" && path.Clean(p) != p) {
+	if p := strings.TrimSuffix(u.Path, "/"); u.RawPath != "" || strings.Contains(u.Path, "//") || (p != "" && path.Clean(p) != p) {
 		return nil, fmt.Errorf("external policy %q: the url path must be plain: no encoded characters, '.' or '..' segments, or '//'", opt.Name)
 	}
 	if opt.Kind == KindOPA && (!strings.HasPrefix(u.Path, "/v1/data/") || path.Clean(u.Path) != u.Path ||
@@ -246,7 +246,7 @@ func (c *Client) Decide(ctx context.Context, req *Request) Decision {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxResponseSize))
-		return Decision{RequestID: rid, Unavailable: resp.StatusCode >= 500,
+		return Decision{RequestID: rid, Unavailable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
 			Err: fmt.Errorf("external policy %s: HTTP %d", c.opt.Name, resp.StatusCode)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseSize+1))
