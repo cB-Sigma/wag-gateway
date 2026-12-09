@@ -128,6 +128,12 @@ Optional policy decision points (OpenID AuthZEN or Open Policy Agent), asked aft
 only refuse, and every failure refuses. A policy sets `external_policy: <name>` or `none` to override the top-level
 default. See [External policy](external-policy.md).
 
+## `external_policies`, `external_policy`
+
+Optional policy decision points (OpenID AuthZEN or Open Policy Agent), asked after a policy allows a request. They can
+only refuse, and every failure refuses. A policy sets `external_policy: <name>` or `none` to override the top-level
+default. See [External policy](external-policy.md).
+
 ## Example
 
 A complete example is in [`examples/config.yaml`](https://github.com/cB-Sigma/wag-gateway/blob/main/examples/config.yaml).

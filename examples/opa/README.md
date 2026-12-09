@@ -2,7 +2,7 @@
 
 wag-gateway asks [Open Policy Agent](https://www.openpolicyagent.org/) before it issues a token. The gateway's own
 policy allows every agent of the demo workspace to get a token for the reports API. OPA (`policy/wag.rego`) then
-allows only `agent_011demo`, and only `reports:read`. A refusal from OPA, or OPA being unreachable, means no token.
+allows only `agent_011demo`, and only `reports:read`. A refusal from OPA means no token (`invalid_grant`); OPA being unreachable also means no token (`temporarily_unavailable`, 503, so the agent may retry).
 
 ```sh
 ../common/setup.sh        # builds the wag CLI and the demo issuer keys

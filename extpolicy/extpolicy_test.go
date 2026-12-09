@@ -168,6 +168,12 @@ func TestOptions(t *testing.T) {
 		"bare fragment":    {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/x#"},
 		"OPA dot-dot":      {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/../../health"},
 		"OPA whole tree":   {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/"},
+		"OPA double slash": {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data//wag/allow"},
+		"OPA encoded":      {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/a%2Fb"},
+		"dot segment":      {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/a/../b"},
+		"double slash":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com//"},
+		"encoded dots":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/%2e%2e/"},
+		"DEL in token":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", BearerToken: "a\x7fb"},
 		"cert without key": {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", CertFile: "x"},
 	} {
 		if _, err := New(o); err == nil {
@@ -178,8 +184,10 @@ func TestOptions(t *testing.T) {
 
 func TestDuplicateMembers(t *testing.T) {
 	for kind, bodies := range map[string][]string{
-		KindAuthZEN: {`{"decision":false,"decision":true}`, `{"decision":true,"context":{"a":1,"a":2}}`},
-		KindOPA:     {`{"result":false,"result":{"allow":true}}`, `{"result":{"allow":false,"allow":true}}`},
+		KindAuthZEN: {`{"decision":false,"decision":true}`, `{"decision":true,"context":{"a":1,"a":2}}`,
+			`{"decision":false,"\u0064ecision":true}`, `{"x":{},"decision":false,"y":[{}],"decision":true}`,
+			`{"x":[{"a":1,"a":1}],"decision":true}`, `{"decision":true}{"decision":true}`},
+		KindOPA: {`{"result":false,"result":{"allow":true}}`, `{"result":{"allow":false,"allow":true}}`},
 	} {
 		for _, b := range bodies {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(b)) }))
@@ -213,5 +221,46 @@ func TestEndpoint(t *testing.T) {
 		if got.Load() != want {
 			t.Errorf("%s: posted to %v, want %s", base, got.Load(), want)
 		}
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	for name, c := range map[string]struct {
+		h    http.HandlerFunc
+		want bool
+	}{
+		"503":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, true},
+		"slow":      {func(_ http.ResponseWriter, _ *http.Request) { time.Sleep(time.Second) }, true},
+		"403":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }, false},
+		"429":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }, true},
+		"undefined": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, false},
+		"oversized": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"decision": true, "pad": "` + strings.Repeat("x", MaxResponseSize) + `"}`))
+		}, false},
+	} {
+		srv := httptest.NewServer(c.h)
+		d := client(t, KindAuthZEN, srv.URL, nil).Decide(context.Background(), req())
+		srv.Close()
+		if d.Allowed || d.Err == nil || d.Unavailable != c.want || d.RequestID == "" {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+	if d := client(t, KindAuthZEN, "http://127.0.0.1:1", nil).Decide(context.Background(), req()); !d.Unavailable {
+		t.Errorf("unreachable: %+v", d)
+	}
+}
+
+func TestCacheTTLFromSend(t *testing.T) {
+	now := time.Unix(1000, 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		now = now.Add(20 * time.Second) // the PDP is slow
+		_, _ = w.Write([]byte(`{"decision": true}`))
+	}))
+	defer srv.Close()
+	c := client(t, KindAuthZEN, srv.URL, func(o *Options) { o.CacheTTL = 30 * time.Second; o.Now = func() time.Time { return now } })
+	c.Decide(context.Background(), req())
+	now = now.Add(11 * time.Second) // 31s after sending, 11s after the answer
+	if d := c.Decide(context.Background(), req()); d.Cached {
+		t.Fatal("allow cached past cache_ttl from when it was asked")
 	}
 }
