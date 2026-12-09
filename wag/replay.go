@@ -3,6 +3,7 @@ package wag
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"time"
 )
@@ -18,14 +19,15 @@ type ReplayCache interface {
 	Claim(ctx context.Context, key string, until time.Time) (fresh bool, err error)
 }
 
-// ReplayKey derives a fixed-length cache key from a namespace (the matched
-// registration's issuer and pinned tenant) and a jti, so identifiers from
-// different issuers never collide and untrusted jti values never reach the
-// store verbatim.
-func ReplayKey(namespace, jti string) string {
+// ReplayKey derives a fixed-length cache key from the agent's registration
+// scope (issuer and pinned tenant) and a jti, so identifiers from different
+// issuers never collide and untrusted jti values never reach the store
+// verbatim. Each part is length-prefixed, so the encoding is unambiguous.
+func ReplayKey(agent AgentKey, jti string) string {
 	h := sha256.New()
-	h.Write([]byte(namespace))
-	h.Write([]byte{0})
-	h.Write([]byte(jti))
+	for _, part := range []string{agent.Issuer, agent.Tenant, jti} {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(part))))
+		h.Write([]byte(part))
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }

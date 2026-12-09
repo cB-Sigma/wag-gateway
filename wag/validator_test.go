@@ -210,7 +210,7 @@ func TestAlgorithms(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := wag.New([]wag.Registration{{Name: "acme", Issuer: wipURL, Keys: staticKeys(t, f3.wip), Algorithms: []string{"EdDSA", "ES256"}}},
-		wag.Options{Audiences: []string{asIssuer}, Now: func() time.Time { return f3.now }})
+		wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, Now: func() time.Time { return f3.now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAlgorithms(t *testing.T) {
 	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonKeyNotFound)
 
 	for _, bad := range [][]string{{"none"}, {"HS256"}, {"RS1"}} {
-		_, err := wag.New([]wag.Registration{{Name: "x", Issuer: wipURL, Keys: staticKeys(t, f.wip), Algorithms: bad}}, wag.Options{Audiences: []string{asIssuer}})
+		_, err := wag.New([]wag.Registration{{Name: "x", Issuer: wipURL, Keys: staticKeys(t, f.wip), Algorithms: bad}}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true})
 		if err == nil {
 			t.Fatalf("algorithm %v accepted at config time", bad)
 		}
@@ -254,7 +254,7 @@ func TestIssuerAndTenantMatching(t *testing.T) {
 	v, err := wag.New([]wag.Registration{
 		{Name: "a", Issuer: shared.IssuerURL(), Keys: ks, Tenant: &wag.TenantPin{Claim: "tenant", Value: "org_a"}},
 		{Name: "b", Issuer: shared.IssuerURL(), Keys: ks, Tenant: &wag.TenantPin{Claim: "tenant", Value: "org_b"}},
-	}, wag.Options{Audiences: []string{asIssuer}, Now: func() time.Time { return now }})
+	}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestIssuerAndTenantMatching(t *testing.T) {
 func TestRegistrationRules(t *testing.T) {
 	wip := newIssuer(t, wipURL)
 	ks := staticKeys(t, wip)
-	aud := wag.Options{Audiences: []string{asIssuer}}
+	aud := wag.Options{Audiences: []string{asIssuer}, DisableReplay: true}
 	bad := map[string][]wag.Registration{
 		"http issuer":       {{Name: "a", Issuer: "http://wip.example.com", Keys: ks}},
 		"query issuer":      {{Name: "a", Issuer: wipURL + "?x=1", Keys: ks}},
@@ -300,7 +300,7 @@ func TestRegistrationRules(t *testing.T) {
 	if _, err := wag.New(nil, wag.Options{}); err == nil {
 		t.Error("no audience accepted")
 	}
-	if _, err := wag.New(nil, wag.Options{Audiences: []string{asIssuer}, ClockSkew: time.Minute}); err == nil {
+	if _, err := wag.New(nil, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, ClockSkew: time.Minute}); err == nil {
 		t.Error("skew above 30s accepted")
 	}
 }
@@ -453,7 +453,7 @@ func TestSignature(t *testing.T) {
 	// Keys in the header are ignored: a jwk header pointing at an attacker
 	// key does not help.
 	_, err = f.v.Validate(context.Background(), f.sign(map[string]any{"kid": kid, "jku": "https://evil.example/jwks"}, nil))
-	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonKeyNotFound)
+	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonMalformed)
 }
 
 // signWithKeyButKid signs with the key named signKid but labels the header
@@ -534,7 +534,7 @@ func TestClaudeTagProfile(t *testing.T) {
 	v, err := wag.New([]wag.Registration{{
 		Name: "tag", Issuer: tag.IssuerURL(), Keys: staticKeys(t, tag), Profile: wag.ProfileClaudeTag,
 		Tenant: &wag.TenantPin{Claim: "tenant", Value: "org_1"},
-	}}, wag.Options{Audiences: []string{asIssuer}, Now: func() time.Time { return now }})
+	}}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +591,7 @@ func TestRemoteKeyRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := wag.New([]wag.Registration{{Name: "acme", Issuer: wip.IssuerURL(), Keys: src}},
-		wag.Options{Audiences: []string{asIssuer}, Now: now})
+		wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,4 +706,115 @@ func TestCheckOrder(t *testing.T) {
 	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonCnfUnsupported)
 	_, err = f.v.Validate(context.Background(), f.mint(map[string]any{"aud": "https://x.example", "exp": f.now.Unix() - 100, "iat": f.now.Unix() - 120}))
 	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonAudMismatch)
+}
+
+// Regression tests for review findings.
+
+func TestReplayRequired(t *testing.T) {
+	wip := newIssuer(t, wipURL)
+	_, err := wag.New([]wag.Registration{{Name: "a", Issuer: wipURL, Keys: staticKeys(t, wip)}}, wag.Options{Audiences: []string{asIssuer}})
+	if err == nil {
+		t.Fatal("validator without replay cache accepted")
+	}
+}
+
+func TestClaudeTagTenantMustBeTenantClaimAndBindSubject(t *testing.T) {
+	tag := newIssuer(t, "https://identity.example.com/agents")
+	ks := staticKeys(t, tag)
+	for _, claim := range []string{"platform", "agent_id", "slack_workspace_id"} {
+		_, err := wag.New([]wag.Registration{{Name: "t", Issuer: tag.IssuerURL(), Keys: ks, Profile: wag.ProfileClaudeTag,
+			Tenant: &wag.TenantPin{Claim: claim, Value: "x"}}}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true})
+		if err == nil {
+			t.Fatalf("claude-tag pin on %q accepted", claim)
+		}
+	}
+	now := time.Unix(1_800_000_000, 0)
+	tag.Now = func() time.Time { return now }
+	v, err := wag.New([]wag.Registration{{Name: "t", Issuer: tag.IssuerURL(), Keys: ks, Profile: wag.ProfileClaudeTag,
+		Tenant: &wag.TenantPin{Claim: "tenant", Value: "org_1"}}}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// tenant says org_1 but sub belongs to org_2.
+	tok, _ := tag.Mint("wimse://identity.example.com/org/org_2/agent/a", asIssuer, map[string]any{"tenant": "org_1"})
+	_, err = v.Validate(context.Background(), tok)
+	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonClaimInvalid)
+	tok, _ = tag.Mint("wimse://identity.example.com/org/org_1/agent/a", asIssuer, map[string]any{"tenant": "org_1"})
+	if _, err := v.Validate(context.Background(), tok); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHeaderHardening(t *testing.T) {
+	f := newFixture(t, nil)
+	for _, p := range []string{"jku", "jwk", "x5u", "x5c", "b64"} {
+		_, err := f.v.Validate(context.Background(), f.sign(map[string]any{p: "x"}, nil))
+		wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonMalformed)
+	}
+	// Non-ASCII typ that lowercases to ASCII.
+	_, err := f.v.Validate(context.Background(), f.sign(map[string]any{"typ": "applİcation/oauth-wag+jwt"}, nil))
+	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonTypInvalid)
+	// Line breaks inside a segment.
+	tok := f.mint(nil)
+	_, err = f.v.Validate(context.Background(), tok[:10]+"\n"+tok[10:])
+	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonMalformed)
+	// Trailing garbage after the claims object.
+	h := f.wip.Header()
+	c := mustJSON(t, f.wip.Claims(agentSub, asIssuer))
+	for _, tail := range []string{"}", "]", " x"} {
+		tok, _ := f.wip.SignRaw(h, []byte(mustJSON(t, h)), []byte(c+tail))
+		_, err := f.v.Validate(context.Background(), tok)
+		wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonMalformed)
+	}
+	// Non-string nickname.
+	_, err = f.v.Validate(context.Background(), f.mint(map[string]any{"nickname": 5}))
+	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonClaimInvalid)
+}
+
+func TestErrorDescriptionsAreSafe(t *testing.T) {
+	f := newFixture(t, nil)
+	hj := mustJSON(t, map[string]any{"typ": "oauth-wag+jwt", "alg": "ES256\"\\ é" + strings.Repeat("x", 1000)})
+	tok, _ := f.wip.SignRaw(map[string]any{"alg": "none"}, []byte(hj), []byte(mustJSON(t, f.wip.Claims(agentSub, asIssuer))))
+	_, err := f.v.Validate(context.Background(), tok)
+	var we *wag.Error
+	if !errors.As(err, &we) {
+		t.Fatal(err)
+	}
+	for _, r := range we.ErrorDescription() {
+		if r == '"' || r == '\\' || r < 0x20 || r > 0x7e {
+			t.Fatalf("description has character %q: %s", r, we.ErrorDescription())
+		}
+	}
+	if len(we.ErrorDescription()) > 200 {
+		t.Fatal("description echoes input")
+	}
+}
+
+func TestRegistrationsAreCopies(t *testing.T) {
+	f := newFixture(t, func(r *wag.Registration, _ *wag.Options) { r.AudTenants = []string{"a"} })
+	r, _ := f.v.Registration("acme")
+	r.AudTenants[0] = "changed"
+	r2, _ := f.v.Registration("acme")
+	if r2.AudTenants[0] != "a" {
+		t.Fatal("registration aliasing")
+	}
+}
+
+func TestKeySourceIssuerMustMatch(t *testing.T) {
+	src, err := keys.NewRemote(keys.RemoteOptions{Issuer: "https://other.example", Discovery: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = wag.New([]wag.Registration{{Name: "a", Issuer: wipURL, Keys: src}}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true})
+	if err == nil {
+		t.Fatal("mismatched key source accepted")
+	}
+}
+
+func TestReplayKeyUnambiguous(t *testing.T) {
+	a := wag.ReplayKey(wag.AgentKey{Issuer: "i", Tenant: "a"}, "b\x00J")
+	b := wag.ReplayKey(wag.AgentKey{Issuer: "i", Tenant: "a\x00b"}, "J")
+	if a == b {
+		t.Fatal("collision")
+	}
 }

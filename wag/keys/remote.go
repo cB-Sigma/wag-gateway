@@ -92,6 +92,27 @@ func NewRemote(opt RemoteOptions) (*Remote, error) {
 	}
 	if opt.HTTPClient == nil {
 		opt.HTTPClient = newHTTPClient(opt.AllowHTTP)
+	} else {
+		// Keep the caller's transport but always enforce our redirect rules.
+		c := *opt.HTTPClient
+		inner := c.CheckRedirect
+		allow := opt.AllowHTTP
+		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many redirects")
+			}
+			if err := checkURL(req.URL.String(), allow); err != nil {
+				return err
+			}
+			if inner != nil {
+				return inner(req, via)
+			}
+			return nil
+		}
+		if c.Timeout == 0 {
+			c.Timeout = DefaultFetchTimeout
+		}
+		opt.HTTPClient = &c
 	}
 	return &Remote{opt: opt}, nil
 }
@@ -133,9 +154,24 @@ func (r *Remote) Keys(ctx context.Context, kid string) ([]jose.JSONWebKey, error
 	stale := keys == nil || now.Sub(fetchedAt) >= r.opt.RefreshInterval
 	unknown := kid != "" && !hasKid(keys, kid)
 	if (stale || unknown) && (triedAt.IsZero() || now.Sub(triedAt) >= r.opt.MinRefetchInterval) {
-		_, err, _ := r.sf.Do("fetch", func() (any, error) {
+		ch := r.sf.DoChan("fetch", func() (any, error) {
+			// Re-check under the flight: another flight may have just
+			// fetched, in which case the rate limit applies again.
+			r.cache.mu.Lock()
+			recent := !r.cache.triedAt.IsZero() && r.opt.Now().Sub(r.cache.triedAt) < r.opt.MinRefetchInterval
+			r.cache.mu.Unlock()
+			if recent {
+				return nil, nil
+			}
 			return nil, r.refresh(ctx)
 		})
+		var err error
+		select {
+		case res := <-ch:
+			err = res.Err
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
 		if err != nil && keys == nil {
 			return nil, err
 		}
@@ -156,6 +192,15 @@ func (r *Remote) Refresh(ctx context.Context) error {
 		return nil, r.refresh(ctx)
 	})
 	return err
+}
+
+// Issuer returns the issuer identifier used for discovery, or "" for a
+// configured jwks_uri. The validator checks it equals the registration's.
+func (r *Remote) Issuer() string {
+	if r.opt.Discovery {
+		return r.opt.Issuer
+	}
+	return ""
 }
 
 func (r *Remote) refresh(ctx context.Context) error {
@@ -205,21 +250,27 @@ func (r *Remote) discover(ctx context.Context) (string, error) {
 			Issuer  string `json:"issuer"`
 			JWKSURI string `json:"jwks_uri"`
 		}
+		// Any problem with one document falls through to the next location;
+		// every document is checked the same way.
 		if err := json.Unmarshal(body, &md); err != nil {
-			return "", fmt.Errorf("keys: parse metadata %s: %w", u, err)
+			lastErr = fmt.Errorf("keys: parse metadata %s: %w", u, err)
+			continue
 		}
 		if md.Issuer != r.opt.Issuer {
-			return "", fmt.Errorf("keys: metadata at %s names issuer %q, registration is %q", u, md.Issuer, r.opt.Issuer)
+			lastErr = fmt.Errorf("keys: metadata at %s names issuer %q, registration is %q", u, md.Issuer, r.opt.Issuer)
+			continue
 		}
 		if md.JWKSURI == "" {
-			return "", fmt.Errorf("keys: metadata at %s has no jwks_uri", u)
+			lastErr = fmt.Errorf("keys: metadata at %s has no jwks_uri", u)
+			continue
 		}
 		if err := checkURL(md.JWKSURI, r.opt.AllowHTTP); err != nil {
-			return "", fmt.Errorf("keys: metadata jwks_uri: %w", err)
+			lastErr = fmt.Errorf("keys: metadata jwks_uri: %w", err)
+			continue
 		}
 		return md.JWKSURI, nil
 	}
-	return "", fmt.Errorf("keys: discovery failed: %w", lastErr)
+	return "", lastErr
 }
 
 // metadataURLs returns the OpenID Connect discovery URL (path appended) and

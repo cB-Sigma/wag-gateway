@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"time"
@@ -36,9 +37,13 @@ type Options struct {
 	Audiences []string
 	// ClockSkew tolerated on exp, iat and nbf. Default 10s, at most 30s.
 	ClockSkew time.Duration
-	// Replay, if set, makes each (registration, jti) single-use until
-	// exp + ClockSkew. Strongly recommended; required by Anthropic.
+	// Replay makes each (issuer, tenant, jti) single-use until
+	// exp + ClockSkew. Required unless DisableReplay is set; Anthropic
+	// requires replay protection.
 	Replay ReplayCache
+	// DisableReplay explicitly runs without replay protection (e.g. a
+	// decoder or a test harness). Never set it in an authorization server.
+	DisableReplay bool
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -73,6 +78,9 @@ func New(regs []Registration, opt Options) (*Validator, error) {
 	}
 	if opt.ClockSkew < 0 || opt.ClockSkew > MaxClockSkew {
 		return nil, fmt.Errorf("wag: clock skew must be between 0 and %s", MaxClockSkew)
+	}
+	if opt.Replay == nil && !opt.DisableReplay {
+		return nil, errors.New("wag: a replay cache is required (set Options.DisableReplay to run without one)")
 	}
 	if opt.Now == nil {
 		opt.Now = time.Now
@@ -121,7 +129,7 @@ func New(regs []Registration, opt Options) (*Validator, error) {
 func (v *Validator) Registration(name string) (Registration, bool) {
 	for _, r := range v.regs {
 		if r.Name == name {
-			return *r, true
+			return r.clone(), true
 		}
 	}
 	return Registration{}, false
@@ -131,7 +139,7 @@ func (v *Validator) Registration(name string) (Registration, bool) {
 func (v *Validator) Registrations() []Registration {
 	out := make([]Registration, 0, len(v.regs))
 	for _, r := range v.regs {
-		out = append(out, *r)
+		out = append(out, r.clone())
 	}
 	return out
 }
@@ -160,11 +168,7 @@ func (v *Validator) Consume(ctx context.Context, g *Grant) error {
 	if v.replay == nil {
 		return nil
 	}
-	ns := g.Agent.Issuer
-	if g.Agent.Tenant != "" {
-		ns += "\x00" + g.Agent.Tenant
-	}
-	fresh, err := v.replay.Claim(ctx, ReplayKey(ns, g.JTI), g.ExpiresAt.Add(v.skew))
+	fresh, err := v.replay.Claim(ctx, ReplayKey(g.Agent, g.JTI), g.ExpiresAt.Add(v.skew))
 	if err != nil {
 		return unavailableErr(ReasonReplayUnavailable, "replay protection is unavailable; retry later", err)
 	}
@@ -190,10 +194,10 @@ func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error)
 	// which case the per-registration check below decides.
 	typOK := typAllowed(ProfileWAG, hdr.typ, hdr.typPresent) || (v.hasTag && typAllowed(ProfileClaudeTag, hdr.typ, hdr.typPresent))
 	if !typOK {
-		return nil, platformErr(ReasonTypInvalid, fmt.Sprintf("assertion typ must be %q", TypWAG), nil)
+		return nil, platformErr(ReasonTypInvalid, "assertion typ must be "+TypWAG, nil)
 	}
 	if !v.algAllowed(hdr.alg) {
-		return nil, platformErr(ReasonAlgNotAllowed, fmt.Sprintf("signature algorithm %q is not allowed", hdr.alg), nil)
+		return nil, platformErr(ReasonAlgNotAllowed, "the signature algorithm is not allowed", nil)
 	}
 	if hdr.crit {
 		return nil, platformErr(ReasonCritUnsupported, "assertion has a crit header, which is not supported", nil)
@@ -218,10 +222,10 @@ func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error)
 		return nil, err
 	}
 	if !typAllowed(reg.Profile, hdr.typ, hdr.typPresent) {
-		return nil, platformErr(ReasonTypInvalid, fmt.Sprintf("assertion typ must be %q", TypWAG), nil)
+		return nil, platformErr(ReasonTypInvalid, "assertion typ must be "+TypWAG, nil)
 	}
 	if !contains(reg.Algorithms, hdr.alg) {
-		return nil, platformErr(ReasonAlgNotAllowed, fmt.Sprintf("signature algorithm %s is not allowed for this issuer", hdr.alg), nil)
+		return nil, platformErr(ReasonAlgNotAllowed, "the signature algorithm is not allowed for this issuer", nil)
 	}
 
 	if err := v.verify(ctx, reg, jws, hdr.alg, hdr.kid); err != nil {
@@ -263,6 +267,12 @@ func decode(compact string) (header, claimSet, error) {
 	if len(compact) > MaxAssertionBytes {
 		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is too large", nil)
 	}
+	for i := 0; i < len(compact); i++ {
+		c := compact[i]
+		if !isB64URLOrDot(c) {
+			return h, claimSet{}, platformErr(ReasonMalformed, "assertion contains characters outside base64url", nil)
+		}
+	}
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
 		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is not a compact JWS (JWE and JSON serialization are not accepted)", nil)
@@ -301,6 +311,13 @@ func decode(compact string) (header, claimSet, error) {
 		h.kid = kid
 	}
 	_, h.crit = hs.raw["crit"]
+	// Never honour key material or locations carried in the assertion, nor
+	// unencoded payloads (RFC 7797): refuse them outright.
+	for _, p := range []string{"jku", "jwk", "x5u", "x5c", "b64"} {
+		if _, ok := hs.raw[p]; ok {
+			return h, claimSet{}, platformErr(ReasonMalformed, "assertion header carries "+p+", which is not accepted", nil)
+		}
+	}
 	return h, claims, nil
 }
 
@@ -461,9 +478,11 @@ func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 		}
 		*f.dst = s
 	}
-	if nick, _, err := c.str("nickname"); err == nil {
-		g.Nickname = truncateRunes(nick, maxNicknameRunes)
+	nick, _, err := c.str("nickname")
+	if err != nil {
+		return nil, platformErr(ReasonClaimInvalid, "nickname must be a string", err)
 	}
+	g.Nickname = truncateRunes(nick, maxNicknameRunes)
 
 	if _, present := c.raw["cnf"]; present {
 		return nil, platformErr(ReasonCnfUnsupported, "assertion has a cnf claim; proof of possession is not supported", nil)
@@ -502,6 +521,10 @@ func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 		return nil, adminErr(ReasonAudTenantInvalid, "aud_tenant does not name an account of this issuer")
 	}
 
+	if reg.Profile == ProfileClaudeTag && !strings.HasPrefix(g.Subject, reg.tagSubjectPrefix()) {
+		return nil, platformErr(ReasonClaimInvalid, "sub does not belong to the pinned organization", nil)
+	}
+
 	g.Agent = AgentKey{Issuer: reg.Issuer, Subject: g.Subject}
 	if reg.Tenant != nil {
 		g.Agent.Tenant = reg.Tenant.Value
@@ -510,7 +533,7 @@ func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 }
 
 // ParseScope splits a space-separated scope string (RFC 6749 section 3.3),
-// rejecting invalid characters, empty tokens and duplicates.
+// rejecting invalid characters and empty tokens and dropping duplicates.
 func ParseScope(s string) ([]string, error) {
 	if len(s) > maxScopeBytes {
 		return nil, errors.New("scope is too long")
@@ -543,6 +566,11 @@ func ParseScope(s string) ([]string, error) {
 // typAllowed compares typ per RFC 7515 section 4.1.9: case-insensitive, with
 // an optional "application/" prefix.
 func typAllowed(p Profile, typ string, present bool) bool {
+	for i := 0; i < len(typ); i++ {
+		if typ[i] >= 0x80 {
+			return false
+		}
+	}
 	norm := strings.ToLower(typ)
 	norm = strings.TrimPrefix(norm, "application/")
 	if present && norm == TypWAG {
@@ -608,7 +636,7 @@ func parseClaims(payload []byte) (claimSet, error) {
 	if _, err := dec.Token(); err != nil { // closing brace
 		return claimSet{}, err
 	}
-	if _, err := dec.Token(); err == nil {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return claimSet{}, errors.New("trailing data after claims")
 	}
 	return claimSet{raw: raw}, nil
@@ -681,4 +709,8 @@ func (c claimSet) audience() (string, error) {
 		return "", errors.New("aud must name exactly one audience")
 	}
 	return arr[0], nil
+}
+
+func isB64URLOrDot(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
 }

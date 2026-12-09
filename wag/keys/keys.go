@@ -84,7 +84,7 @@ func ParseJWKS(b []byte) ([]jose.JSONWebKey, error) {
 		default:
 			continue
 		}
-		if rk, ok := k.Key.(*rsa.PublicKey); ok && rk.N.BitLen() < 2048 {
+		if rk, ok := k.Key.(*rsa.PublicKey); ok && (rk.N.BitLen() < 2048 || rk.E < 3 || rk.E%2 == 0) {
 			continue
 		}
 		out = append(out, k)

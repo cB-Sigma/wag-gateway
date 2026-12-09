@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	jose "github.com/go-jose/go-jose/v4"
 
@@ -29,7 +30,7 @@ const (
 // Defaults.
 const (
 	DefaultMaxAssertionLifetime          = 60 * time.Second
-	DefaultClaudeTagMaxAssertionLifetime = 10 * time.Minute
+	DefaultClaudeTagMaxAssertionLifetime = 11 * time.Minute // Tag tokens live 600 s; one minute of margin
 	DefaultClockSkew                     = 10 * time.Second
 	MaxClockSkew                         = 30 * time.Second
 	maxAssertionLifetimeCap              = time.Hour
@@ -83,6 +84,28 @@ type Registration struct {
 	Profile Profile
 }
 
+// clone returns a deep copy.
+func (r *Registration) clone() Registration {
+	c := *r
+	c.Algorithms = append([]string(nil), r.Algorithms...)
+	c.AudTenants = append([]string(nil), r.AudTenants...)
+	if r.Tenant != nil {
+		t := *r.Tenant
+		c.Tenant = &t
+	}
+	return c
+}
+
+// tagSubjectPrefix is the subject prefix Claude Tag uses for the pinned
+// organization: wimse://<issuer host>/org/<tenant>/agent/.
+func (r *Registration) tagSubjectPrefix() string {
+	host := r.Issuer
+	if u, err := url.Parse(r.Issuer); err == nil {
+		host = u.Host
+	}
+	return "wimse://" + host + "/org/" + r.Tenant.Value + "/agent/"
+}
+
 // reservedClaims may not be used as a tenant pin claim.
 var reservedClaims = map[string]bool{
 	"iss": true, "sub": true, "aud": true, "exp": true, "iat": true, "nbf": true,
@@ -118,6 +141,9 @@ func (r *Registration) normalize() error {
 	if r.Keys == nil {
 		return fmt.Errorf("registration %q: no key source", r.Name)
 	}
+	if ki, ok := r.Keys.(interface{ Issuer() string }); ok && ki.Issuer() != "" && ki.Issuer() != r.Issuer {
+		return fmt.Errorf("registration %q: key source discovers issuer %q, registration is %q", r.Name, ki.Issuer(), r.Issuer)
+	}
 	switch r.Profile {
 	case "":
 		r.Profile = ProfileWAG
@@ -146,12 +172,15 @@ func (r *Registration) normalize() error {
 		if r.Tenant.Claim == "" || r.Tenant.Value == "" {
 			return fmt.Errorf("registration %q: tenant pin needs both claim and value", r.Name)
 		}
+		if strings.ContainsFunc(r.Tenant.Value, unicode.IsControl) || strings.ContainsFunc(r.Tenant.Claim, unicode.IsControl) {
+			return fmt.Errorf("registration %q: tenant claim and value must not contain control characters", r.Name)
+		}
 		if reservedClaims[r.Tenant.Claim] {
 			return fmt.Errorf("registration %q: %q cannot be used as the tenant claim", r.Name, r.Tenant.Claim)
 		}
 	}
-	if r.Profile == ProfileClaudeTag && r.Tenant == nil {
-		return fmt.Errorf("registration %q: the claude-tag profile shares one issuer across organizations; pin a tenant (claim \"tenant\", your organization id)", r.Name)
+	if r.Profile == ProfileClaudeTag && (r.Tenant == nil || r.Tenant.Claim != "tenant") {
+		return fmt.Errorf("registration %q: the claude-tag profile shares one issuer across organizations; pin claim \"tenant\" to your organization id", r.Name)
 	}
 	for _, t := range r.AudTenants {
 		if t == "" {

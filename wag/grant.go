@@ -28,16 +28,20 @@ type Grant struct {
 	// Agent identifies the agent.
 	Agent AgentKey
 
+	// Algorithm and KeyID are the verified header's alg and kid.
 	Algorithm string
 	KeyID     string
 
-	Issuer    string
-	Subject   string
-	Audience  string
+	// Issuer (iss), Subject (sub) and Audience (the single aud value).
+	Issuer   string
+	Subject  string
+	Audience string
+	// IssuedAt (iat), ExpiresAt (exp) and NotBefore (nbf; zero if absent).
 	IssuedAt  time.Time
 	ExpiresAt time.Time
-	NotBefore time.Time // zero if absent
-	JTI       string
+	NotBefore time.Time
+	// JTI is the assertion identifier, single-use per (issuer, tenant).
+	JTI string
 
 	// Scope is the scope claim split on spaces. ScopePresent distinguishes an
 	// absent claim from an empty one.
@@ -56,7 +60,8 @@ type Grant struct {
 	Nickname string
 
 	// Claims holds every claim of the assertion as raw JSON, for policies
-	// that consult platform-specific claims.
+	// that consult platform-specific claims. It includes nickname, which
+	// must never be used for authorization.
 	Claims map[string]json.RawMessage
 }
 

@@ -9,7 +9,13 @@ import (
 )
 
 // Redis is a Cache shared by several gateway instances. It uses
-// SET key 1 NX PXAT <until>, which is atomic on the server.
+// SET key 1 NX PX <ttl>, which is atomic on the server. The TTL is computed
+// from the gateway's clock, so the Redis server's clock does not matter.
+//
+// Configure the client without automatic retries (MaxRetries: -1): a retried
+// SET NX whose first attempt did apply would report a false replay. With
+// asynchronous replication a failover can lose recent keys; use a primary
+// with persistence or accept that window.
 type Redis struct {
 	client redis.UniversalClient
 	prefix string
@@ -26,12 +32,15 @@ func NewRedis(client redis.UniversalClient, prefix string) *Redis {
 
 // Claim implements Cache.
 func (r *Redis) Claim(ctx context.Context, key string, until time.Time) (bool, error) {
-	if !until.After(r.now()) {
+	ttl := until.Sub(r.now())
+	if ttl <= 0 {
 		// Already expired: nothing to record, and the validator rejects
 		// expired assertions before this point anyway.
 		return false, errors.New("replay: deadline is in the past")
 	}
-	err := r.client.SetArgs(ctx, r.prefix+key, "1", redis.SetArgs{Mode: "NX", ExpireAt: until}).Err()
+	// Round up to whole milliseconds so the key never expires early.
+	ttl = (ttl + time.Millisecond - 1).Truncate(time.Millisecond)
+	err := r.client.SetArgs(ctx, r.prefix+key, "1", redis.SetArgs{Mode: "NX", TTL: ttl}).Err()
 	switch {
 	case err == nil:
 		return true, nil

@@ -55,7 +55,7 @@ type Issuer struct {
 // (e.g. https://wip.example.com/tenants/t1); seed, if non-nil, makes key
 // generation deterministic.
 func New(issuer string, seed []byte) (*Issuer, error) {
-	i := &Issuer{issuer: strings.TrimSuffix(issuer, "/"), jwksPath: "/jwks.json", Now: time.Now}
+	i := &Issuer{issuer: issuer, jwksPath: "/jwks.json", Now: time.Now}
 	if seed != nil {
 		i.seedBytes = newSeedReader(seed)
 	}
@@ -69,7 +69,7 @@ func New(issuer string, seed []byte) (*Issuer, error) {
 func (i *Issuer) IssuerURL() string { return i.issuer }
 
 // JWKSURL returns the URL of the published JWK Set.
-func (i *Issuer) JWKSURL() string { return i.issuer + i.jwksPath }
+func (i *Issuer) JWKSURL() string { return strings.TrimSuffix(i.issuer, "/") + i.jwksPath }
 
 func (i *Issuer) random() io.Reader {
 	if i.seedBytes != nil {
@@ -179,7 +179,7 @@ func (i *Issuer) Handler() http.Handler {
 	path := ""
 	if idx := strings.Index(strings.TrimPrefix(strings.TrimPrefix(i.issuer, "https://"), "http://"), "/"); idx >= 0 {
 		rest := strings.TrimPrefix(strings.TrimPrefix(i.issuer, "https://"), "http://")
-		path = rest[idx:]
+		path = strings.TrimSuffix(rest[idx:], "/")
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+path+"/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {

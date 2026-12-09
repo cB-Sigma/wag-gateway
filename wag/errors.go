@@ -22,26 +22,27 @@ type Reason string
 
 // Reasons.
 const (
-	ReasonMalformed          Reason = "malformed"
-	ReasonTypInvalid         Reason = "typ_invalid"
-	ReasonAlgNotAllowed      Reason = "alg_not_allowed"
-	ReasonCritUnsupported    Reason = "crit_unsupported"
-	ReasonIssuerUnknown      Reason = "issuer_unknown"
-	ReasonTenantUnknown      Reason = "tenant_unknown"
-	ReasonIssuerAmbiguous    Reason = "issuer_ambiguous"
-	ReasonKeyNotFound        Reason = "key_not_found"
-	ReasonSignatureInvalid   Reason = "signature_invalid"
-	ReasonClaimMissing       Reason = "claim_missing"
-	ReasonClaimInvalid       Reason = "claim_invalid"
-	ReasonAudMismatch        Reason = "aud_mismatch"
-	ReasonAudTenantInvalid   Reason = "aud_tenant_invalid"
-	ReasonExpired            Reason = "expired"
-	ReasonNotYetValid        Reason = "not_yet_valid"
-	ReasonLifetimeExceeded   Reason = "lifetime_exceeded"
-	ReasonReplay             Reason = "replay"
-	ReasonCnfUnsupported     Reason = "cnf_unsupported"
-	ReasonKeysUnavailable    Reason = "keys_unavailable"
-	ReasonReplayUnavailable  Reason = "replay_unavailable"
+	ReasonMalformed         Reason = "malformed"
+	ReasonTypInvalid        Reason = "typ_invalid"
+	ReasonAlgNotAllowed     Reason = "alg_not_allowed"
+	ReasonCritUnsupported   Reason = "crit_unsupported"
+	ReasonIssuerUnknown     Reason = "issuer_unknown"
+	ReasonTenantUnknown     Reason = "tenant_unknown"
+	ReasonIssuerAmbiguous   Reason = "issuer_ambiguous"
+	ReasonKeyNotFound       Reason = "key_not_found"
+	ReasonSignatureInvalid  Reason = "signature_invalid"
+	ReasonClaimMissing      Reason = "claim_missing"
+	ReasonClaimInvalid      Reason = "claim_invalid"
+	ReasonAudMismatch       Reason = "aud_mismatch"
+	ReasonAudTenantInvalid  Reason = "aud_tenant_invalid"
+	ReasonExpired           Reason = "expired"
+	ReasonNotYetValid       Reason = "not_yet_valid"
+	ReasonLifetimeExceeded  Reason = "lifetime_exceeded"
+	ReasonReplay            Reason = "replay"
+	ReasonCnfUnsupported    Reason = "cnf_unsupported"
+	ReasonKeysUnavailable   Reason = "keys_unavailable"
+	ReasonReplayUnavailable Reason = "replay_unavailable"
+	// The following are returned by policy, not by the Validator.
 	ReasonAgentNotAllowed    Reason = "agent_not_allowed"
 	ReasonScopeNotAllowed    Reason = "scope_not_allowed"
 	ReasonResourceMissing    Reason = "resource_missing"
@@ -87,7 +88,7 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
-// ErrorDescription returns Description prefixed with who must act, suitable
+// ErrorDescription returns Description followed by who must act, suitable
 // for the error_description response parameter.
 func (e *Error) ErrorDescription() string {
 	switch e.Actor {
