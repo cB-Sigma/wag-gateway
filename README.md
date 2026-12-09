@@ -31,11 +31,11 @@ one-element array), treats Claude Tag's token format as an opt-in profile, and i
 It works standalone with safe defaults. Every integration only narrows access, and every failure refuses.
 
 <p align="center">
-  <img src="docs/media/architecture.png" width="900"
-       alt="Two paths into wag-gateway. 1: a grant issuer signs a WAG for one AI agent, or an enterprise identity provider issues an ID-JAG for a signed-in person; 2: the agent, or a client acting for the person, presents it; 3: the gateway fetches the issuers' public keys; 4: it checks the grant and your policy; 5: it asks Vault, OpenBao, Keycloak, Ory Hydra, Entra ID, AWS IAM or Google Cloud for a credential, or signs its own token; 6: it returns the credential; 7: the agent or client calls an MCP server, API, the Kubernetes API or an SSH server">
+  <img src="docs/media/overview.png" width="900"
+       alt="An AI agent, working on its own or acting for a signed-in person, gets a signed ID that lasts minutes from its platform or identity provider (Claude, Okta, Entra or your own) and shows it to wag-gateway, which runs in your network. The gateway checks the ID is genuine and not reused, applies your rules about which agent or person may get what, gets a short-lived credential from your system and logs who got what. The agent gets an SSH certificate (Vault or OpenBao), AWS or Google Cloud credentials, a token for your MCP servers and APIs, or a Keycloak or Entra token, and uses it with your servers and APIs; it expires in minutes. Without it, long-lived API keys are copied into every agent; with it, there is nothing lasting to steal.">
 </p>
 
-[How it works, arrow by arrow](https://cb-sigma.github.io/wag-gateway/how-it-works/).
+[How it works, step by step, with the detailed diagram](https://cb-sigma.github.io/wag-gateway/how-it-works/).
 
 ## What it does
 

@@ -8,11 +8,9 @@ Claude Tag give every agent a short-lived signed JWT, a **Workload Authorization
 The agent presents it at an OAuth token endpoint. wag-gateway is that token endpoint: it checks the grant, applies
 your policy, and returns a token from a backend you choose.
 
-![wag-gateway architecture: an agent presents a WAG, or a client acting for a person presents an ID-JAG; the gateway checks it and your policy, gets a credential from the system you run (or signs its own token) and returns it; the agent or client calls the resource](media/architecture.png)
+![An AI agent, working on its own or acting for a signed-in person, gets a signed ID that lasts minutes from its platform or identity provider (Claude, Okta, Entra or your own) and shows it to wag-gateway, which runs in your network. The gateway checks the ID is genuine and not reused, applies your rules about which agent or person may get what, gets a short-lived credential from your system and logs who got what. The agent gets an SSH certificate (Vault or OpenBao), AWS or Google Cloud credentials, a token for your MCP servers and APIs, or a Keycloak or Entra token, and uses it with your servers and APIs; it expires in minutes. Without it, long-lived API keys are copied into every agent; with it, there is nothing lasting to steal.](media/overview.png)
 
-[How it works, step by step](how-it-works.md).
-
-[How it works, arrow by arrow](how-it-works.md)
+[How it works, step by step, with the detailed diagram](how-it-works.md).
 
 ## Why
 

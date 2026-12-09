@@ -20,18 +20,18 @@ const icon = (name, color) => {
 const badge = (t) => `<span class="badge">${t}</span>`;
 const n = (i) => `<span class="num">${i}</span>`;
 
-const W = 1600, H = 940;
+const W = 1600, H = 892;
 
 // Geometry. Left column: two lanes, agents (WAG) above people (ID-JAG).
 const L = { x: 50, w: 340 };                                   // left column boxes
 const bus = 28;                                                // the callers' shared line to resources
 const iss = { y: 72, rowH: 60, gap: 8 };                       // agent grant issuers
-const agent = { y: 330, h: 78 };
-const idp = { y: 480, h: 76 };                                 // enterprise identity provider
-const client = { y: 630, h: 78 };
-const gw = { x: 570, y: 72, w: 440, h: 642 };
+const agent = { y: 322, h: 78 };
+const idp = { y: 450, h: 76 };                                 // enterprise identity provider
+const client = { y: 584, h: 78 };
+const gw = { x: 570, y: 72, w: 440, h: 602 };
 const right = { x: 1196, w: 374 };
-const res = { y: 800, h: 78 };
+const res = { y: 756, h: 78 };
 
 const issuers = [
   { t: "Claude Managed Agents", ic: icon("claude", "#D97757"), d: "one issuer per organization" },
@@ -112,7 +112,7 @@ ${issuers.map((b, i) => `<div class="box" style="left:${L.x}px; top:${iss.y + i 
 <div class="region" style="left:${L.x - 14}px; top:${idp.y - 40}px; width:${L.w + 28}px; height:${idp.h + 54}px"></div>
 <div class="rlabel" style="left:${L.x}px; top:${idp.y - 30}px">Enterprise identity provider <span style="color:#0f766e">· ID-JAG</span></div>
 <div class="box" style="left:${L.x}px; top:${idp.y}px; width:${L.w}px; height:${idp.h}px; padding:11px 16px">
-  <div class="t">${icon("entra")}Okta, Entra ID or your IdP</div>
+  <div class="t">Okta, Entra ID or your IdP</div>
   <div class="d">the person signs in once (SSO)</div>
 </div>
 <div class="box" style="left:${L.x}px; top:${client.y}px; width:${L.w}px; height:${client.h}px; padding:12px 18px">

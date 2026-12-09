@@ -1,5 +1,9 @@
 # How it works
 
+This is the detailed picture: every system wag-gateway talks to, and each step of a token request, numbered.
+The two lanes on the left are the two kinds of caller. At the top, an AI agent acts as itself. Below it, a client
+acts for a person who signed in. Both use the same gateway. For the short version, see the [overview](index.md).
+
 ![wag-gateway architecture, two paths. Agents: a grant issuer (Claude Managed Agents, Claude Tag, Defakto or your own) signs a Workload Authorization Grant for one AI agent (1), which presents it to wag-gateway (2). People: an enterprise identity provider (Okta, Entra ID or yours) issues an ID-JAG after the person signs in (1), and a client acting for that person presents it with its own credentials (2). The gateway fetches the issuers' public keys (3), checks the grant and your policy using its replay cache (4), asks a system for a credential (Vault, OpenBao, Keycloak, Ory Hydra, Microsoft Entra ID, AWS IAM, Google Cloud) or signs its own token (5), and returns the credential (6). The agent or client then calls an MCP server or API, the Kubernetes API, an SSH server, or an API behind Entra, Keycloak, AWS or Google (7).](media/architecture.png)
 
 The numbers match the diagram's arrows. There are two paths into the same token endpoint, told apart only by the
