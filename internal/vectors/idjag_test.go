@@ -30,11 +30,15 @@ type idjagFile struct {
 		Assertion string `json:"assertion"`
 		Expect    string `json:"expect"`
 	} `json:"dispatch"`
+	Sign     []json.RawMessage `json:"sign"`
 	Metadata []struct {
 		ID    string `json:"id"`
 		Input struct {
-			Profiles []string `json:"profiles"`
-			CIMD     bool     `json:"cimd"`
+			Issuer        string         `json:"issuer"`
+			TokenEndpoint string         `json:"token_endpoint"`
+			Profiles      []string       `json:"profiles"`
+			CIMD          bool           `json:"cimd"`
+			Base          map[string]any `json:"base"`
 		} `json:"input"`
 		Expect map[string]json.RawMessage `json:"expect"`
 	} `json:"metadata"`
@@ -160,9 +164,6 @@ func buildIDJAG(c *idjagCase) (*idjagBuilt, error) {
 		if err := strictDecode(raw, &r); err != nil {
 			return nil, fmt.Errorf("policy_invalid: %w", err)
 		}
-		if r.MultiTenant && r.Tenant == nil {
-			return nil, errors.New("tenant_required")
-		}
 		reg := wag.IDJAGRegistration{Name: r.ID, Issuer: r.Issuer, Algorithms: r.Algorithms, MultiTenant: r.MultiTenant,
 			AudTenants: r.AudTenants, TrustEmail: r.TrustEmail, TrustAudSub: r.TrustAudSub}
 		if r.Tenant != nil {
@@ -246,7 +247,7 @@ func TestIDJAGVectors(t *testing.T) {
 				if err == nil {
 					t.Fatalf("configuration accepted; want %s", c.ConfigError)
 				}
-				if cat, _, _ := strings.Cut(err.Error(), ":"); isCategory(cat) && cat != c.ConfigError {
+				if cat, _, _ := strings.Cut(err.Error(), ":"); cat != c.ConfigError {
 					t.Fatalf("configuration refused as %s; want %s (%v)", cat, c.ConfigError, err)
 				}
 				pass++
@@ -299,14 +300,17 @@ func TestIDJAGVectors(t *testing.T) {
 				if e.Email != nil && (r.Email == nil || *r.Email != *e.Email) {
 					t.Fatalf("step %d: email %v; want %q", si, r.Email, *e.Email)
 				}
-				if e.Email == nil && r.Email != nil && e.User != nil {
-					t.Fatalf("step %d: email returned without trust", si)
+				if e.Email == nil && r.Email != nil {
+					t.Fatalf("step %d: email returned (%q); the vector expects none", si, *r.Email)
 				}
-				if e.EmailVerified != nil && r.EmailVerified != *e.EmailVerified {
-					t.Fatalf("step %d: email_verified %v", si, r.EmailVerified)
+				if want := e.EmailVerified != nil && *e.EmailVerified; r.EmailVerified != want {
+					t.Fatalf("step %d: email_verified %v; want %v", si, r.EmailVerified, want)
 				}
 				if e.AudSub != nil && (r.AudSub == nil || *r.AudSub != *e.AudSub) {
 					t.Fatalf("step %d: aud_sub %v; want %q", si, r.AudSub, *e.AudSub)
+				}
+				if e.AudSub == nil && r.AudSub != nil {
+					t.Fatalf("step %d: aud_sub returned (%q); the vector expects none", si, *r.AudSub)
 				}
 				for k, want := range e.Claims {
 					if got, ok := r.Claims[k]; !ok || !jsonEqual(got, want) {
@@ -323,5 +327,78 @@ func TestIDJAGVectors(t *testing.T) {
 		if got := wag.Dispatch(d.Assertion); got != d.Expect {
 			t.Errorf("dispatch %s: %q; want %q", d.ID, got, d.Expect)
 		}
+	}
+	for _, m := range f.Metadata {
+		got, err := wag.GrantMetadata(m.Input.Base, m.Input.Issuer, m.Input.TokenEndpoint, m.Input.Profiles, m.Input.CIMD)
+		if e, ok := m.Expect["error"]; ok {
+			if err == nil || !strings.HasPrefix(err.Error(), strings.Trim(string(e), `"`)+":") {
+				t.Errorf("metadata %s: got %v; want error %s", m.ID, err, e)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("metadata %s: %v", m.ID, err)
+			continue
+		}
+		gb, _ := json.Marshal(got)
+		var gotRaw map[string]json.RawMessage
+		_ = json.Unmarshal(gb, &gotRaw)
+		if len(gotRaw) != len(m.Expect) {
+			t.Errorf("metadata %s: members %s; want exactly %d", m.ID, gb, len(m.Expect))
+		}
+		for k, want := range m.Expect {
+			if !jsonEqual(gotRaw[k], want) {
+				t.Errorf("metadata %s: %s = %s; want %s", m.ID, k, gotRaw[k], want)
+			}
+		}
+	}
+	// The sign vectors describe a signer for tests and mock identity
+	// providers; this module has none yet, so they are not run.
+	t.Logf("%d sign vectors not run (no ID-JAG signer in this module)", len(f.Sign))
+}
+
+// TestIDJAGCheckThenConsume: a grant that expires between Check and Consume
+// is refused, and Check alone never spends the jti.
+func TestIDJAGCheckThenConsume(t *testing.T) {
+	raw, err := os.ReadFile("testdata/idjag.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f idjagFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	c := &f.Cases[0]
+	if c.ID != "accept-rs256" {
+		t.Fatalf("first case is %s", c.ID)
+	}
+	s := c.Steps[0]
+	req := wag.IDJAGRequest{ClientID: s.Request.ClientID, Scope: s.Request.Scope}
+	at := func(b *idjagBuilt, sec float64) { *b.clock = time.Unix(int64(sec), 0) }
+
+	b, err := buildIDJAG(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at(b, s.Now)
+	for range 2 { // Check does not consume
+		if _, err := b.v.Check(context.Background(), s.Request.Assertion, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := b.v.Check(context.Background(), s.Request.Assertion, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at(b, float64(r.ExpiresAt().Unix())+3600)
+	if err := b.v.Consume(context.Background(), r); wag.AsError(err).Reason != wag.ReasonExpired {
+		t.Fatalf("consume after expiry: %v", err)
+	}
+	at(b, s.Now)
+	if err := b.v.Consume(context.Background(), r); err != nil {
+		t.Fatalf("consume: %v", err)
+	}
+	if err := b.v.Consume(context.Background(), r); wag.AsError(err).Reason != wag.ReasonReplay {
+		t.Fatalf("second consume: %v", err)
 	}
 }

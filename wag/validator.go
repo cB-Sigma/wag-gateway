@@ -426,7 +426,7 @@ func (v *Validator) verify(ctx context.Context, reg *Registration, input, sig []
 	}
 	ks, err := reg.Keys.Keys(ctx, h.kid)
 	if err != nil {
-		return unavailableErr(ReasonKeysUnavailable, "the workload identity provider's keys could not be obtained; retry later", err)
+		return unavailableErr(ReasonKeysUnavailable, "the issuer's keys could not be obtained; retry later", err)
 	}
 	var candidates []jose.JSONWebKey
 	for _, k := range ks {

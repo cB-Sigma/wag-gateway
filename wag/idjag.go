@@ -94,8 +94,11 @@ type IDJAGRegistration struct {
 	Keys   keys.Source
 	// Algorithms default to RS256 and ES256.
 	Algorithms []string
-	// MultiTenant marks an issuer serving many tenants; Tenant (the tenant
-	// claim) is then required.
+	// MultiTenant marks an issuer serving many tenants; Tenant (the value of
+	// the "tenant" claim) is then required. The claim name is fixed by the
+	// draft: an IdP that serves many tenants but names them in another claim
+	// (tid, for example) must not be registered as single-tenant, or every
+	// tenant would be trusted alike.
 	MultiTenant bool
 	Tenant      string
 	AudTenants  []string
@@ -114,8 +117,9 @@ type IDJAGOptions struct {
 	Resources       []string
 	RequireResource bool
 	// MultiUse turns off single use (on by default, as the contract).
-	MultiUse                 bool
-	MaxAssertionLifetime     time.Duration
+	MultiUse             bool
+	MaxAssertionLifetime time.Duration
+	// ClockSkew defaults to 10s when zero; use 1ns for (practically) none.
 	ClockSkew                time.Duration
 	Replay                   ReplayCache
 	InsecureAllowHTTPIssuers bool
@@ -126,7 +130,10 @@ type IDJAGOptions struct {
 type IDJAGRequest struct {
 	// ClientID is the authenticated client, or nil without client authentication.
 	ClientID *string
-	// Resource is the RFC 8707 resource parameter, "" if absent.
+	// Resource is the RFC 8707 resource parameter, "" if absent or empty
+	// (RFC 6749 section 3.1 treats an empty parameter as omitted). The token
+	// endpoint must refuse a request that repeats resource: only one value
+	// can be checked here.
 	Resource string
 	// Scope is the scope parameter, nil if absent.
 	Scope      *string
@@ -178,35 +185,10 @@ type idjagReg struct {
 
 // NewIDJAG builds an IDJAGValidator.
 func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, error) {
-	if err := CheckURL(opt.Issuer, opt.InsecureAllowHTTPIssuers, false); err != nil {
-		return nil, fmt.Errorf("verifier_invalid: issuer: %w", err)
-	}
-	if len(opt.Resources) == 0 {
-		return nil, errors.New("verifier_invalid: resources must list the resources this server governs")
-	}
-	for _, r := range opt.Resources {
-		if r == "" {
-			return nil, errors.New("verifier_invalid: empty resource")
-		}
-	}
-	if opt.ClockSkew == 0 {
-		opt.ClockSkew = DefaultClockSkew
-	}
-	if opt.ClockSkew < 0 || opt.ClockSkew > MaxClockSkew {
-		return nil, fmt.Errorf("verifier_invalid: clock skew must be between 0 and %s", MaxClockSkew)
-	}
-	if opt.MaxAssertionLifetime == 0 {
-		opt.MaxAssertionLifetime = DefaultIDJAGMaxLifetime
-	}
-	if opt.MaxAssertionLifetime < 0 {
-		return nil, errors.New("verifier_invalid: max lifetime must be positive")
-	}
-	if opt.Replay == nil && !opt.MultiUse {
-		return nil, errors.New("verifier_invalid: single use needs a replay cache")
-	}
-	if opt.Now == nil {
-		opt.Now = time.Now
-	}
+	// Verifier-level problems are reported after the registrations', in the
+	// contract's order (tenant_required ... issuer_ambiguous, then
+	// verifier_invalid).
+	verr := checkIDJAGOptions(&opt)
 	v := &IDJAGValidator{
 		byIssuer: map[string][]*idjagReg{}, issuer: opt.Issuer, resources: slices.Clone(opt.Resources),
 		reqRes: opt.RequireResource, single: !opt.MultiUse, skew: opt.ClockSkew, replay: opt.Replay, now: opt.Now,
@@ -219,11 +201,26 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 		r.Policy.Clients = slices.Clone(r.Policy.Clients)
 		r.Policy.Subjects = slices.Clone(r.Policy.Subjects)
 		r.Policy.Scopes = slices.Clone(r.Policy.Scopes)
+		if r.Policy.Claims != nil {
+			claims := make(map[string][]string, len(r.Policy.Claims))
+			for k, vs := range r.Policy.Claims {
+				claims[k] = slices.Clone(vs)
+			}
+			r.Policy.Claims = claims
+		}
+		if p := r.Policy.SubjectPrefix; p != nil {
+			c := *p
+			r.Policy.SubjectPrefix = &c
+		}
+		if d := r.Policy.DefaultScope; d != nil {
+			c := *d
+			r.Policy.DefaultScope = &c
+		}
 		switch {
-		case r.Name == "" || names[r.Name]:
-			return nil, fmt.Errorf("policy_invalid: registration names must be unique and non-empty (%q)", r.Name)
 		case r.MultiTenant && r.Tenant == "":
 			return nil, fmt.Errorf("tenant_required: registration %q is multi-tenant but pins no tenant", r.Name)
+		case r.Name == "" || names[r.Name]:
+			return nil, fmt.Errorf("policy_invalid: registration names must be unique and non-empty (%q)", r.Name)
 		}
 		names[r.Name] = true
 		if err := CheckURL(r.Issuer, opt.InsecureAllowHTTPIssuers, false); err != nil {
@@ -250,12 +247,24 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 			return nil, fmt.Errorf("policy_invalid: registration %q: max lifetime must be positive", r.Name)
 		}
 		for name := range r.Policy.Claims {
-			if (name == "email" || name == "email_verified") && !r.TrustEmail || name == "aud_sub" && !r.TrustAudSub {
+			if name == "email_verified" {
+				// A boolean claim never matches string values; use the
+				// result's EmailVerified instead.
+				return nil, fmt.Errorf("policy_invalid: registration %q: a policy cannot match email_verified (a boolean); check IDJAGResult.EmailVerified", r.Name)
+			}
+			if name == "email" && !r.TrustEmail || name == "aud_sub" && !r.TrustAudSub {
 				return nil, fmt.Errorf("policy_invalid: registration %q: a policy may match %s only when the registration trusts it", r.Name, name)
 			}
 		}
-		if d := r.Policy.DefaultScope; d != nil && r.Policy.Scopes != nil {
-			for _, s := range SplitScope(*d) {
+		if d := r.Policy.DefaultScope; d != nil {
+			ds, err := ParseScope(*d)
+			if err != nil {
+				return nil, fmt.Errorf("policy_invalid: registration %q: default_scope: %w", r.Name, err)
+			}
+			for _, s := range ds {
+				if r.Policy.Scopes == nil {
+					break
+				}
 				if !slices.Contains(r.Policy.Scopes, s) {
 					return nil, fmt.Errorf("policy_invalid: registration %q: default_scope %q is not within scopes", r.Name, s)
 				}
@@ -273,7 +282,44 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 		v.regs = append(v.regs, ir)
 		v.byIssuer[r.Issuer] = append(v.byIssuer[r.Issuer], ir)
 	}
+	if verr != nil {
+		return nil, verr
+	}
 	return v, nil
+}
+
+// checkIDJAGOptions applies defaults and validates the verifier settings.
+func checkIDJAGOptions(opt *IDJAGOptions) error {
+	if opt.ClockSkew == 0 {
+		opt.ClockSkew = DefaultClockSkew
+	}
+	if opt.MaxAssertionLifetime == 0 {
+		opt.MaxAssertionLifetime = DefaultIDJAGMaxLifetime
+	}
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if err := CheckURL(opt.Issuer, opt.InsecureAllowHTTPIssuers, false); err != nil {
+		return fmt.Errorf("verifier_invalid: issuer: %w", err)
+	}
+	if len(opt.Resources) == 0 {
+		return errors.New("verifier_invalid: resources must list the resources this server governs")
+	}
+	for _, r := range opt.Resources {
+		if r == "" {
+			return errors.New("verifier_invalid: empty resource")
+		}
+	}
+	if opt.ClockSkew < 0 || opt.ClockSkew > MaxClockSkew {
+		return fmt.Errorf("verifier_invalid: clock skew must be between 0 and %s", MaxClockSkew)
+	}
+	if opt.MaxAssertionLifetime < 0 {
+		return errors.New("verifier_invalid: max lifetime must be positive")
+	}
+	if opt.Replay == nil && !opt.MultiUse {
+		return errors.New("verifier_invalid: single use needs a replay cache")
+	}
+	return nil
 }
 
 func clientErr(code string, r Reason, desc string) *Error {
@@ -282,6 +328,21 @@ func clientErr(code string, r Reason, desc string) *Error {
 
 // Check runs every step of the contract except the replay write.
 func (v *IDJAGValidator) Check(ctx context.Context, assertion string, req IDJAGRequest) (*IDJAGResult, error) {
+	r, err := v.check(ctx, assertion, req)
+	return r, markIDJAG(err)
+}
+
+// markIDJAG makes error descriptions name the identity provider rather than
+// an agent platform.
+func markIDJAG(err error) error {
+	var e *Error
+	if errors.As(err, &e) {
+		e.idjag = true
+	}
+	return err
+}
+
+func (v *IDJAGValidator) check(ctx context.Context, assertion string, req IDJAGRequest) (*IDJAGResult, error) {
 	// 0. Request checks, before the assertion is parsed.
 	switch {
 	case req.ActorToken:
@@ -381,8 +442,8 @@ func (v *IDJAGValidator) checkClaims(reg *idjagReg, c claimSet, req IDJAGRequest
 	switch {
 	case !present:
 		return miss("sub")
-	case !ok || sub == "":
-		return inv("sub must be a non-empty string")
+	case !ok || sub == "" || len(sub) > maxSubjectBytes:
+		return inv(fmt.Sprintf("sub must be a non-empty string of at most %d bytes", maxSubjectBytes))
 	}
 	rawAud, present := c.raw["aud"]
 	if !present {
@@ -419,8 +480,8 @@ func (v *IDJAGValidator) checkClaims(reg *idjagReg, c claimSet, req IDJAGRequest
 	switch {
 	case !present:
 		return miss("jti")
-	case !ok || jti == "":
-		return inv("jti must be a non-empty string")
+	case !ok || jti == "" || len(jti) > maxJTIBytes:
+		return inv(fmt.Sprintf("jti must be a non-empty string of at most %d bytes", maxJTIBytes))
 	}
 	if exp <= iat {
 		return inv("exp must be after iat")
@@ -437,7 +498,10 @@ func (v *IDJAGValidator) checkClaims(reg *idjagReg, c claimSet, req IDJAGRequest
 		if !ok {
 			return inv("scope must be a string")
 		}
-		grantScope = SplitScope(s)
+		var err error
+		if grantScope, err = ParseScope(s); err != nil {
+			return inv("scope: " + err.Error())
+		}
 	}
 	var grantRes []string
 	if raw, present := c.raw["resource"]; present {
@@ -538,16 +602,20 @@ func (v *IDJAGValidator) checkClaims(reg *idjagReg, c claimSet, req IDJAGRequest
 	var scope []string
 	switch {
 	case req.Scope != nil && len(SplitScope(*req.Scope)) > 0:
+		requested, err := ParseScope(*req.Scope)
+		if err != nil {
+			return nil, clientErr(CodeInvalidScope, ReasonScopeNotAllowed, "scope parameter: "+err.Error())
+		}
 		allowed := grantScope
 		if len(allowed) == 0 && p.DefaultScope != nil {
 			allowed = SplitScope(*p.DefaultScope)
 		}
-		for _, s := range SplitScope(*req.Scope) {
+		for _, s := range requested {
 			if !slices.Contains(allowed, s) || (p.Scopes != nil && !slices.Contains(p.Scopes, s)) {
-				return nil, &Error{Code: CodeInvalidScope, Reason: ReasonScopeNotAllowed, Description: "a requested scope is not allowed", Actor: ActorAdministrator}
+				return nil, clientErr(CodeInvalidScope, ReasonScopeNotAllowed, "a requested scope is not allowed")
 			}
 		}
-		scope = SplitScope(*req.Scope)
+		scope = requested
 	case len(grantScope) > 0:
 		for _, s := range grantScope {
 			if p.Scopes == nil || slices.Contains(p.Scopes, s) {
@@ -587,6 +655,10 @@ func (v *IDJAGValidator) checkClaims(reg *idjagReg, c claimSet, req IDJAGRequest
 
 // Consume performs the single-use step (when enabled).
 func (v *IDJAGValidator) Consume(ctx context.Context, r *IDJAGResult) error {
+	return markIDJAG(v.consume(ctx, r))
+}
+
+func (v *IDJAGValidator) consume(ctx context.Context, r *IDJAGResult) error {
 	if r == nil {
 		return errors.New("wag: Consume called with a nil result")
 	}
