@@ -74,7 +74,7 @@ script plays the agent and checks every step:
 | [MCP server](examples/mcp-server/) | A gateway-signed token that a protected MCP-style server accepts |
 | [Entra ID](examples/entra/) | Configuration only: it needs a real tenant |
 
-CI runs all of them on every pull request. In the examples, the grants come from wag-gateway's mock issuer in Anthropic's
+CI runs all of them on every pull request. Three narrated [demo videos](https://cb-sigma.github.io/wag-gateway/demos/) walk through them. In the examples, the grants come from wag-gateway's mock issuer in Anthropic's
 documented format, not from Anthropic.
 
 ## What is missing, and who does it better

@@ -46,6 +46,11 @@ jobs:
           cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" docs/assets/wag/
       - run: pip install -r docs/requirements.txt
       - run: mkdocs build --strict
+      - name: add the demo videos (demo-media branch)
+        run: |
+          git fetch --depth 1 origin demo-media
+          mkdir -p site/media/video
+          git archive FETCH_HEAD video | tar -x -C site/media
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:

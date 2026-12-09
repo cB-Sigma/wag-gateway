@@ -45,6 +45,7 @@ wag-gateway follows an **individual, exploratory IETF draft**. Expect it to chan
 | `wag` command-line tool | done |
 | [In-browser decoder](decoder.md) | done |
 | [Integration examples](examples.md) for Vault, OpenBao, SSH, Keycloak, Hydra, MCP (run in CI), Entra (config) | done |
+| [Demo videos](demos.md) | done |
 
 ## Who does it better
 

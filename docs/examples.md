@@ -3,7 +3,7 @@
 The repository's [`examples/`](https://github.com/cB-Sigma/wag-gateway/tree/main/examples) folder has one runnable
 integration per service. Each is a Docker Compose stack: the gateway plus the real service, a `gateway.yaml` with
 only what that integration needs, and a `run.sh` that plays the agent and checks every step. CI runs all of them on
-every pull request.
+every pull request. The [demo videos](demos.md) walk through three of them.
 
 | Example | What happens |
 | --- | --- |
