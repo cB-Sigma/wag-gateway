@@ -53,6 +53,8 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	}
 	if len(f.IdentityProviders) == 0 && len(f.EntraPeople) == 0 {
 		switch {
+		case f.EntraClientRateLimit != (RateLimit{}):
+			return fail("entra_client_rate_limit is for entra_people")
 		case len(f.Clients) > 0 || len(f.Users) > 0 || f.CIMD.Enabled:
 			return fail("clients, users and cimd are for ID-JAGs (or entra_people); configure identity_providers or entra_people too")
 		}

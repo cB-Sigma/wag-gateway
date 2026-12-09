@@ -81,6 +81,25 @@ func TestOBOCheckPolicy(t *testing.T) {
 			t.Errorf("%q: %v", scope, err)
 		}
 	}
+	// Custom identifier URIs of the gateway's app.
+	ks, _ := signing.Generate("ES256")
+	c, err := NewWithOptions("obo", Config{TenantID: tTID, ClientID: tApp, Mode: ModeOBO, Credential: Credential{Source: CredSelf},
+		AppIDURIs: []string{"https://gateway.contoso.example"}}, Options{Issuer: "https://wag.example.com", Keys: ks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sc := range []string{"https://gateway.contoso.example/access_as_user", "HTTPS://Gateway.contoso.example/.default", "https://gateway.contoso.example"} {
+		if c.CheckPolicy("p", 0, map[string]string{"entra_scope": sc}) == nil {
+			t.Errorf("%q accepted", sc)
+		}
+	}
+	if c.CheckPolicy("p", 0, map[string]string{"entra_scope": "https://gateway.contoso.example.evil/x"}) != nil {
+		t.Error("a lookalike host refused")
+	}
+	if _, err := NewWithOptions("obo", Config{TenantID: tTID, ClientID: tApp, Mode: ModeOBO, Credential: Credential{Source: CredSelf},
+		AppIDURIs: []string{"api://x/"}}, Options{Issuer: "https://wag.example.com", Keys: ks}); err == nil {
+		t.Error("trailing slash accepted")
+	}
 	if b.CheckPolicy("p", 0, map[string]string{"entra_scope": "User.Read", "other": "x"}) == nil {
 		t.Error("unknown param accepted")
 	}
@@ -115,6 +134,20 @@ func TestOBOErrorsAndCache(t *testing.T) {
 		if _, err := b.Issue(ctx, r); !want(err) {
 			t.Errorf("%s: %v", tok, err)
 		}
+	}
+	// The cache is per presented token and calling app.
+	before := n
+	r := personReq("same")
+	_, _ = b.Issue(ctx, r)
+	_, _ = b.Issue(ctx, r)
+	r2 := personReq("same")
+	r2.SubjectToken = "another token of the same person"
+	_, _ = b.Issue(ctx, r2)
+	r3 := personReq("same")
+	r3.SubjectTokenAzp = "another-app"
+	_, _ = b.Issue(ctx, r3)
+	if n != before+3 {
+		t.Fatalf("calls %d, want %d", n-before, 3)
 	}
 	// The cache is bounded.
 	for _, oid := range []string{"a", "b", "c", "d"} {

@@ -86,6 +86,11 @@ type Config struct {
 	// OBOCacheSize bounds the on-behalf-of token cache (on_behalf_of mode).
 	// Default 10000; -1 disables the cache.
 	OBOCacheSize int `yaml:"obo_cache_size"`
+	// AppIDURIs are the gateway application's other identifier URIs (custom
+	// application ID URIs), so that no policy's entra_scope names the
+	// gateway itself (on_behalf_of mode). api://<client_id> is always
+	// refused.
+	AppIDURIs []string `yaml:"app_id_uris"`
 }
 
 // Credential configures the gateway's client assertion.
@@ -207,8 +212,13 @@ func NewWithOptions(name string, cfg Config, o Options) (*Backend, error) {
 	default:
 		return nil, fmt.Errorf("entra: credential.source must be self, managed_identity or file (got %q)", c.Source)
 	}
-	if cfg.Mode != ModeOBO && cfg.OBOCacheSize != 0 {
-		return nil, errors.New("entra: obo_cache_size is for on_behalf_of mode")
+	if cfg.Mode != ModeOBO && (cfg.OBOCacheSize != 0 || len(cfg.AppIDURIs) > 0) {
+		return nil, errors.New("entra: obo_cache_size and app_id_uris are for on_behalf_of mode")
+	}
+	for _, u := range cfg.AppIDURIs {
+		if u == "" || strings.HasSuffix(u, "/") || strings.ContainsAny(u, " \t") {
+			return nil, fmt.Errorf("entra: app_id_uris: %q is not an identifier URI (no trailing slash)", u)
+		}
 	}
 	b := &Backend{
 		name: name, cfg: cfg, issuer: issuer, keys: keys, now: time.Now, cache: map[string]cached{},

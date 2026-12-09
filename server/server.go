@@ -83,14 +83,20 @@ type Config struct {
 	// Entra accepts RFC 8693 token exchanges of the access tokens of people
 	// signed in with Microsoft Entra ID (needs Clients and People).
 	Entra *entrapeople.Verifier
+	// EntraClientRate and EntraClientBurst limit token exchanges per
+	// authenticated client before the subject token is verified. Default
+	// 50/s, burst 100.
+	EntraClientRate  float64
+	EntraClientBurst int
 }
 
 // Server is an http.Handler.
 type Server struct {
-	cfg      Config
-	mux      *http.ServeMux
-	limiters sync.Map // registration -> *rate.Limiter
-	people   personLimiter
+	cfg          Config
+	mux          *http.ServeMux
+	limiters     sync.Map     // registration -> *rate.Limiter
+	people       keyedLimiter // per Entra person and client
+	entraClients keyedLimiter // token exchanges per client, before verification
 }
 
 // New validates cfg and returns a Server.
@@ -124,6 +130,12 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.BackendTimeout <= 0 {
 		cfg.BackendTimeout = 20 * time.Second
+	}
+	if cfg.EntraClientRate <= 0 {
+		cfg.EntraClientRate, cfg.EntraClientBurst = 50, 100
+	}
+	if cfg.EntraClientBurst <= 0 {
+		cfg.EntraClientBurst = int(cfg.EntraClientRate*2) + 1
 	}
 	if cfg.RateBurst <= 0 {
 		cfg.RateBurst = int(cfg.RateLimit*2) + 1

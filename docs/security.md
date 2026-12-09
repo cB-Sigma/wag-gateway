@@ -91,10 +91,14 @@ failure: each refuses the request. Infrastructure failures return `temporarily_u
 - **Only delegated v2.0 access tokens of a configured tenant for the gateway's own application** are accepted:
   signature by the tenant's keys (RS256, by `kid`), exact `iss`, `tid`, `aud` = the gateway's app id, `ver` 2.0, a
   non-empty `scp`; app-only tokens are refused.
-- **The calling Entra application (`azp`) is bound to one client**; a client can't present another application's
-  tokens. People are linked by `(tid, oid)`, by email only with `trust_email` and a verified-domain email.
+- **The calling Entra application (`azp`) is bound to one client**, with a minimum `azpacr` (default: no tokens
+  obtained by public clients); a client can't present another application's tokens. Members only unless
+  `allow_guests`. People are linked by `(tid, oid)`, by email only for members with `trust_email` and a
+  verified-domain email. Tokens living more than 24 hours are refused.
+- **Rate limits** apply per client before the token is verified, then per person and client, then per tenant.
 - **On-behalf-of tokens are fixed per policy** (`params.entra_scope`, never `offline_access`), cached per person,
-  client and target, and never outlive the presenting person's token in the cache. They are bearer tokens returned
+  client, calling application, target and presented token (so a new sign-in is always evaluated by Entra), and never
+  outlive the presenting token in the cache. They are bearer tokens returned
   to the client, which Microsoft discourages; see the [guide](guides/entra-obo.md).
 - **Tokens are never logged**; the log carries a hash of `uti` and Entra's request ids.
 

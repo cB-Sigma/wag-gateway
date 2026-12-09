@@ -416,6 +416,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		MaxDownstreamTTL: f.MaxDownstreamTokenTTL,
 		IDJAG:            id.verifier, Clients: id.clients, People: id.people, IDJAGDefaultResource: id.defaultResource,
 		ExternalPolicies: pdps, Entra: id.entra,
+		EntraClientRate: f.EntraClientRateLimit.PerSecond, EntraClientBurst: f.EntraClientRateLimit.Burst,
 	})
 	if err != nil {
 		closeAll()

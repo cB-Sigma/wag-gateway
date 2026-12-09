@@ -66,6 +66,9 @@ type Request struct {
 	SubjectToken string
 	// SubjectTokenExpiry is the subject token's exp.
 	SubjectTokenExpiry time.Time
+	// SubjectTokenAzp is the Entra application that obtained the subject
+	// token (its azp).
+	SubjectTokenAzp string
 }
 
 // SubjectTokenUser is implemented by backends that need the person's own

@@ -63,6 +63,9 @@ type File struct {
 	// 8693 token exchange. Each entry is an identity provider for users'
 	// links and policies for people, apart from identity_providers.
 	EntraPeople []EntraPeople `yaml:"entra_people"`
+	// EntraClientRateLimit limits token exchanges per authenticated client,
+	// before the subject token is verified. Default 50/s, burst 100.
+	EntraClientRateLimit RateLimit `yaml:"entra_client_rate_limit"`
 
 	// ExternalPolicies are policy decision points (OpenID AuthZEN or Open
 	// Policy Agent) that can further restrict what policies allow.
@@ -173,9 +176,12 @@ type EntraPeople struct {
 	// Scopes, if set: the access token's scp must contain one of them (the
 	// delegated scope the gateway's app exposes, e.g. access_as_user).
 	Scopes []string `yaml:"scopes"`
-	// TrustEmail links users by email too, only for tokens whose email
-	// domain owner is verified (xms_edov). Off by default.
+	// TrustEmail links users by email too, only for members' tokens whose
+	// email domain owner is verified (xms_edov). Off by default.
 	TrustEmail bool `yaml:"trust_email"`
+	// AllowGuests accepts guest users (acct 1, or no acct). Off by default:
+	// only members (acct 0) are accepted.
+	AllowGuests bool `yaml:"allow_guests"`
 	// RateLimit per person and client. Default 1/s, burst 10.
 	RateLimit RateLimit `yaml:"rate_limit"`
 }
@@ -216,6 +222,11 @@ func (p *EntraPeople) UnmarshalYAML(n *yaml.Node) error {
 type EntraClient struct {
 	Azp      string `yaml:"azp"`
 	ClientID string `yaml:"client_id"`
+	// MinAzpACR is the weakest authentication of the calling app the token
+	// may record (azpacr): 0 public client, 1 secret, 2 certificate.
+	// Default 1: tokens obtained by public clients are refused unless this
+	// is set to 0.
+	MinAzpACR *int `yaml:"min_azpacr"`
 }
 
 // Client is an OAuth client that presents ID-JAGs.

@@ -32,8 +32,12 @@ import (
 //
 // The request is sent once: a refusal is never retried. A refresh token, if
 // Entra returned one anyway, is dropped. Results are cached in memory per
-// (tenant, person, client, policy, resource, scope) until shortly before the
-// earlier of the downstream token's and the person's token's expiry.
+// presented token: the key is (tenant, oid, client, azp, policy, resource,
+// scope, SHA-256 of the person's token), as MSAL does for OBO. A new token of
+// the same person (after step-up, from another device or another calling
+// app) is always exchanged again, so Entra evaluates Conditional Access for
+// it. An entry is served until shortly before the earlier of the downstream
+// token's and the person's token's expiry.
 
 const (
 	jwtBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
@@ -87,13 +91,13 @@ func (b *Backend) CheckPolicy(_ string, _ time.Duration, params map[string]strin
 	if len(sc) == 0 || len(sc) > 20 || strings.Join(sc, " ") != params["entra_scope"] {
 		return errors.New("entra: params.entra_scope is required: the downstream API's delegated scopes, separated by single spaces")
 	}
-	own := []string{b.cfg.ClientID, "api://" + b.cfg.ClientID}
+	own := append([]string{b.cfg.ClientID, "api://" + b.cfg.ClientID}, b.cfg.AppIDURIs...)
 	for _, s := range sc {
 		if slices.Contains(forbiddenScopes, strings.ToLower(s)) {
 			return fmt.Errorf("entra: params.entra_scope may not contain %s: the gateway never asks for refresh tokens or sign-in scopes", s)
 		}
 		for _, o := range own {
-			if strings.HasPrefix(strings.ToLower(s), strings.ToLower(o)+"/") {
+			if ls, lo := strings.ToLower(s), strings.ToLower(o); ls == lo || strings.HasPrefix(ls, lo+"/") {
 				return errors.New("entra: params.entra_scope names the gateway's own application")
 			}
 		}
@@ -117,7 +121,8 @@ func (b *Backend) issueOBO(ctx context.Context, req *backend.Request) (*backend.
 	if !now.Before(req.SubjectTokenExpiry) {
 		return nil, backend.Refused(errors.New("entra: the person's token has expired"))
 	}
-	key := oboKey(p.Tenant, p.Subject, p.ClientID, req.Policy, req.Resource, scope)
+	sum := sha256.Sum256([]byte(req.SubjectToken))
+	key := oboKey(p.Tenant, p.Subject, p.ClientID, req.SubjectTokenAzp, req.Policy, req.Resource, scope, hex.EncodeToString(sum[:]))
 	if t, ok := b.obo.get(key, now, req.SubjectTokenExpiry); ok {
 		return b.oboToken(t, now, true), nil
 	}

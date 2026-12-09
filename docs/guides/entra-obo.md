@@ -44,7 +44,9 @@ The gateway runs these checks in order. Each refusal is final; nothing is retrie
 
 1. **The client authenticates** with `client_secret_basic` or `private_key_jwt` (the [`clients`](id-jag.md#configuration)
    of ID-JAG). The Entra token alone is never enough: without client authentication the answer is `invalid_client`
-   (401) before the token is read. Clients by metadata document (CIMD) can't be used here.
+   (401) before the token is read. Clients by metadata document (CIMD) can't be used here. Each authenticated client
+   is then rate-limited (`entra_client_rate_limit`, default 50/s, burst 100) **before** the token is verified, so a
+   client can't make the gateway verify signatures or fetch keys without bound.
 2. **The request is shaped right.** `subject_token_type` must be the access token type; the ID token type is refused,
    as are `actor_token`, `actor_token_type`, DPoP and any `requested_token_type` other than an access token. The
    target is `resource` or `audience` (if both are sent they must be equal) and must be a resource of a policy for
@@ -52,9 +54,12 @@ The gateway runs these checks in order. Each refusal is final; nothing is retrie
 3. **The Entra token is verified** (see [Validation](#validation)).
 4. **The calling Entra application is bound to the client.** The token's `azp` (the application the person signed in
    to) must be mapped to exactly the client that just authenticated. A client cannot present tokens that another
-   application obtained.
-5. **Rate limits**: the gateway's top-level `rate_limit`, applied per `entra_people` entry, and the entry's own
-   `rate_limit` per person and client.
+   application obtained. The token's `azpacr` (how that application authenticated to Entra: `0` public client, `1`
+   client secret, `2` certificate or assertion) must be at least the binding's `min_azpacr` (default `1`: tokens a
+   public client obtained are refused unless the binding says `min_azpacr: 0`).
+5. **Rate limits**: first the entry's own `rate_limit` per person and client, then the gateway's top-level
+   `rate_limit` applied per `entra_people` entry. The tenant-wide budget is spent only by requests the per-person
+   limit let through, so one throttled person can't use it up for everyone.
 6. **The person must be linked** to a local user in `users`, by `oid` (or by email, only if you opted in).
 7. **A policy for people** must allow that user, with that client, to reach the target; then the
    [external policy](../external-policy.md), if the policy names one.
@@ -70,15 +75,16 @@ application**:
 
 | Check | Rule |
 | --- | --- |
-| Signature | RS256 with a key of the tenant, chosen by `kid`, from the tenant's v2.0 OpenID Connect metadata (`<authority>/<tenant>/v2.0/.well-known/openid-configuration`) or a key source you configure. Nothing in the token header (`jku`, `jwk`, `x5u`, `x5c`) is used; encrypted tokens are refused. |
+| Signature | RS256 with a key of the tenant (with `use` absent or `sig`), chosen by `kid`, from the tenant's v2.0 OpenID Connect metadata (`<authority>/<tenant>/v2.0/.well-known/openid-configuration`) or a key source you configure. Nothing in the token header (`jku`, `jwk`, `x5u`, `x5c`) is used; encrypted tokens are refused. |
 | `iss` | exactly `<authority>/<tenant id>/v2.0` of a configured entry |
 | `tid` | that tenant id, and the tenant id in `iss` |
 | `aud` | the gateway's application (client) id `app_id`. Microsoft documents that v2.0 tokens always carry the API's client id here, so an application ID URI (`api://...`) is refused |
 | `ver` | `2.0`. v1.0 tokens (issuer `https://sts.windows.net/<tenant>/`) are refused: set `requestedAccessTokenVersion` to `2` in the gateway application's manifest |
-| `exp`, `nbf`, `iat` | within the gateway's `clock_skew` |
+| `exp`, `nbf`, `iat` | within the gateway's `clock_skew`; `iat` is required, and `exp - iat` may not exceed 24 hours |
 | A person, not an app | `scp` must be a non-empty scope string (with `scopes` set, it must contain one of them); a token with `roles` and no `scp`, or `idtyp` other than `user`, is an app-only token and is refused; `oid` must be a GUID different from `sub` |
 | Not an ID token | `nonce`, `at_hash` and `c_hash` are refused; `azp` must be a GUID different from `aud` (an ID token's `aud` is the client itself) |
-| `azp` | mapped to the authenticated client in the entry's `clients` |
+| Members only | `acct` must be `0` (a member of the tenant). Guests (`acct` `1`) and tokens without `acct` are refused unless `allow_guests: true`; `acct` is an optional claim the gateway's application must request |
+| `azp`, `azpacr` | `azp` mapped to the authenticated client in the entry's `clients`; `azpacr` at least the binding's `min_azpacr` |
 
 The person is `(tid, oid)`. `oid` is immutable and the same for the person across applications in a tenant; it is
 what you link in `users`. `email`, `preferred_username` and `upn` are never used, unless you set `trust_email` (see
@@ -87,8 +93,8 @@ below).
 **Replay.** Entra access tokens are reusable bearer tokens that live 60 to 90 minutes; a client may legitimately
 present the same one many times. The gateway does not treat `uti` (Entra's token id) as single-use: doing so would
 break ordinary clients and protect nothing a stolen token's holder can't do with Entra directly. Instead requests are
-rate-limited per person and client, and OBO results are cached under a key that includes the person, the client and
-the target (see [Cache](#cache)). The log records a hash of `uti` for correlation.
+rate-limited per client and per person and client, and OBO results are cached per presented token (see
+[Cache](#cache)). The log records a hash of `uti` for correlation.
 
 ## Configuration
 
@@ -107,7 +113,9 @@ entra_people:
     clients:                                         # each calling Entra application -> the one client that may present its tokens
       - azp: bbbbbbbb-0000-0000-0000-000000000002
         client_id: desk-agent
+        # min_azpacr: 1                              # default; 0 also accepts tokens public clients obtained
     trust_email: false                               # default; see below
+    allow_guests: false                              # default: members (acct 0) only
     rate_limit: {per_second: 1, burst: 10}           # per person and client (default)
 
 clients:
@@ -132,6 +140,7 @@ backends:
       credential:
         source: self                                   # or managed_identity / file; no client secret
       # obo_cache_size: 10000                          # -1 disables the cache
+      # app_id_uris: [https://gateway.contoso.example] # the app's custom identifier URIs, refused in entra_scope
 
 policies:
   - name: people-graph
@@ -139,7 +148,7 @@ policies:
     match:
       users: [alice]                                   # or all_users: true
       clients: [desk-agent]                            # optional
-    resources: [https://graph.microsoft.com]           # the target clients name
+    resources: [https://graph.microsoft.com]           # the target clients name (a label: see below)
     backend: graph-obo
     params:
       entra_scope: https://graph.microsoft.com/User.Read   # fixed; the client cannot choose it
@@ -150,6 +159,8 @@ policies:
     resources: [https://docs.example.com/mcp]
     scopes: {allowed: [docs:read], default: [docs:read]}
     backend: default                                   # the gateway's own JWT
+
+entra_client_rate_limit: {per_second: 50, burst: 100}  # per client, before verification (default)
 ```
 
 Configuration rules:
@@ -163,13 +174,27 @@ Configuration rules:
   `client_id`. No policy for agents may use it, and no ID-JAG policy either.
 - **`params.entra_scope` is required** on every policy for people on the OBO backend: one or more delegated scopes of
   one downstream API, separated by single spaces. `offline_access`, `openid`, `profile` and `email` are refused (the
-  gateway never asks for a refresh token), and so is a scope of the gateway's own application. The client's `scope`
+  gateway never asks for a refresh token), and so is a scope of the gateway's own application: `<client_id>/...`,
+  `api://<client_id>/...`, and any custom identifier URI you list in the backend's `app_id_uris` (list them all: the
+  gateway can't read the application's `identifierUris`). Even without that list, a token Entra issued back to the
+  gateway's own application would be refused if presented, because its `azp` would equal its `aud`. The client's `scope`
   parameter can't change what is asked of Entra; leave it out (a policy without `scopes` refuses it with
   `access_denied`).
-- **Email** (`trust_email: true`, off by default): a user may then be linked by `email`, but only for tokens whose
-  `email` claim comes with `xms_edov: true` (Microsoft: the email's domain owner is verified). Microsoft warns that
-  `email` is mutable and must not be used for authorization, so prefer `oid`. You must add the optional claims
-  `email` and `xms_edov` to the gateway application's access tokens for this to work at all.
+- **The target is a label.** `resource` (or `audience`) only selects the policy. The token Entra returns is for
+  `params.entra_scope`, whatever the policy's `resources` say: one `entra_scope` serves every resource the policy
+  lists. Give each downstream API its own policy, with its resource named after it.
+- **Email** (`trust_email: true`, off by default): a user may then be linked by `email`, but only for tokens of
+  members whose `email` claim comes with `xms_edov: true` (Microsoft: the email's domain owner is verified). Guests are
+  never linked by email, even with `allow_guests`. Microsoft warns that `email` is mutable and must not be used for
+  authorization: tenant administrators (and, depending on the tenant, users) can change a user's mail attribute, so an
+  email link is only as good as `xms_edov` and your tenant's control over mail; prefer `oid`. You must add the
+  optional claims `email` and `xms_edov` to the gateway application's access tokens for this to work at all.
+- **Guests** (`allow_guests: true`, off by default): guest users of the tenant (`acct` `1`) are accepted and linked
+  by their `oid` in this tenant. A token without `acct` is then treated as a guest. Request the optional claim `acct`
+  for the gateway's application: without it, every token is refused while `allow_guests` is off.
+- **Lifetime.** A token whose `exp - iat` exceeds 24 hours is refused. Ordinary Entra access tokens live 60 to 90
+  minutes; continuous access evaluation tokens can live up to 28 hours, but the gateway's application never receives
+  them because it does not request `xms_cc` (see [CAE](#conditional-access-claims-challenges)).
 - Lists and keys that are present but empty are errors, as elsewhere.
 
 ## The Entra side
@@ -183,14 +208,17 @@ for and the confidential client that performs OBO.
    `access_as_user`. List it in `scopes` above.
 2. **v2.0 access tokens.** In the manifest, set `api.requestedAccessTokenVersion` to `2`. Without it Entra issues
    v1.0 tokens for the gateway, which the gateway refuses.
-3. **API permissions** (`requiredResourceAccess`): add the delegated permissions the OBO targets need, for example
+3. **Optional claims** (Token configuration, access token): add `acct`, which the gateway needs to tell members from
+   guests (without it every token is refused unless `allow_guests`). Add `email` and `xms_edov` only if you use
+   `trust_email`.
+4. **API permissions** (`requiredResourceAccess`): add the delegated permissions the OBO targets need, for example
    Microsoft Graph `User.Read`. Only delegated permissions matter for OBO; app roles are never passed on.
-4. **Credentials: no client secret.** Add a federated identity credential that trusts the gateway's own issuer
+5. **Credentials: no client secret.** Add a federated identity credential that trusts the gateway's own issuer
    (`credential.source: self`: issuer = the gateway's issuer, subject = `urn:wag-gateway:backend:<backend name>`,
    audience `api://AzureADTokenExchange`; Entra must reach the gateway's `/.well-known/openid-configuration`), or use
    `managed_identity` or `file` as for the [Entra backend](../backends/entra.md). Certificate credentials are not
    implemented.
-5. **No custom signing key.** Microsoft states that applications with custom signing keys (claims mapping, SSO
+6. **No custom signing key.** Microsoft states that applications with custom signing keys (claims mapping, SSO
    enterprise apps) cannot be middle tiers in OBO.
 
 ### Consent
@@ -249,11 +277,14 @@ does not apply to these tokens (a warning is logged, as for the Entra backend's 
 
 ### Cache
 
-OBO results are cached in memory, keyed by tenant, `oid`, client, policy, target and scope, so a token is never
-handed to another person, another client or for another target. An entry is used until two minutes before the
-earlier of the downstream token's expiry and the presenting person's own token's expiry; a request whose Entra token
-expires sooner than a cached entry would gets a fresh exchange instead. The cache is bounded (`obo_cache_size`,
-default 10 000 entries; `-1` disables it) and local to each gateway instance.
+OBO results are cached in memory, keyed by tenant, `oid`, client, calling application (`azp`), policy, target, scope
+**and the SHA-256 of the person's token**, as MSAL does for OBO. Only the very same Entra token presented again is
+served from the cache. A new token of the same person (after an MFA step-up or without one, from another device or
+session, through another application bound to the same client) is always exchanged again, so Entra evaluates
+Conditional Access for that token; a downstream token obtained with one sign-in is never handed out for another. An
+entry is used until two minutes before the earlier of the downstream token's expiry and the presenting token's own
+expiry. The cache is bounded (`obo_cache_size`, default 10 000 entries; `-1` disables it) and local to each gateway
+instance.
 
 ### Conditional Access (claims challenges)
 
@@ -316,6 +347,8 @@ particular, these are assumptions taken from the documentation:
 - that `client-request-id` is echoed and recorded, and that `x-ms-request-id` is sent;
 - the shape of real tokens (v2.0 claims, `idtyp`, `xms_edov` as a JSON boolean, guests' `tid` and `oid`), the
   tenant's metadata and key set, and key rotation;
+- the type of `acct` in real tokens (the gateway accepts the number or the string `0` or `1`) and that Entra emits it
+  for the gateway's application once requested;
 - that a federated identity credential with the gateway's own issuer works for OBO as it does for client credentials
   (Microsoft documents client assertions for OBO with a certificate; the gateway sends its own signed assertion);
 - the consent behaviour of `knownClientApplications` and `preAuthorizedApplications`.

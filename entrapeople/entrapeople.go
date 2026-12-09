@@ -63,6 +63,7 @@ const (
 	ReasonAppOnly    wag.Reason = "entra_app_only_token"
 	ReasonIDToken    wag.Reason = "entra_id_token"
 	ReasonNotForThis wag.Reason = "entra_audience"
+	ReasonGuest      wag.Reason = "entra_guest"
 )
 
 var guidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -89,7 +90,10 @@ type Tenant struct {
 	Keys keys.Source
 	// Clients maps an Entra calling application (azp) to the only gateway
 	// client that may present its tokens.
-	Clients map[string]string
+	Clients map[string]Binding
+	// AllowGuests accepts guest users (acct 1). Off: only members (acct 0)
+	// are accepted, and a token without acct is refused.
+	AllowGuests bool
 	// RequiredScopes, if set: the token's scp must contain at least one.
 	RequiredScopes []string
 	// TrustEmail returns the email of tokens with xms_edov true.
@@ -99,6 +103,19 @@ type Tenant struct {
 	RatePerSecond float64
 	RateBurst     int
 }
+
+// Binding is what a calling Entra application is bound to.
+type Binding struct {
+	// ClientID is the gateway client that may present the app's tokens.
+	ClientID string
+	// MinAzpACR is the weakest client authentication of the calling app the
+	// token may record (azpacr): 0 public client, 1 client secret, 2
+	// certificate or assertion.
+	MinAzpACR int
+}
+
+// MaxTokenLifetime bounds exp - iat of an accepted token.
+const MaxTokenLifetime = 24 * time.Hour
 
 // IssuerFor returns the v2.0 issuer of a tenant at an authority.
 func IssuerFor(authority, tenantID string) string {
@@ -148,7 +165,7 @@ func New(tenants []*Tenant, opt Options) (*Verifier, error) {
 			return nil, fmt.Errorf("entra %q: issuer must end in /<tenant id>/v2.0", t.Name)
 		}
 		for azp, c := range t.Clients {
-			if !IsGUID(azp) || azp == t.AppID || c == "" {
+			if !IsGUID(azp) || azp == t.AppID || c.ClientID == "" || c.MinAzpACR < 0 || c.MinAzpACR > 2 {
 				return nil, fmt.Errorf("entra %q: azp %q must be a client application's GUID other than app_id, mapped to a client", t.Name, azp)
 			}
 		}
@@ -192,6 +209,9 @@ type Result struct {
 	// a token with xms_edov true.
 	Email         string
 	EmailVerified bool
+	// Guest is set for a guest user (or, with AllowGuests, a token without
+	// acct).
+	Guest bool
 }
 
 func bad(r wag.Reason, desc string) *wag.Error {
@@ -269,7 +289,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Result, error) {
 	digest := sha256.Sum256(input)
 	verified, found := false, false
 	for _, k := range ks {
-		if k.KeyID != kid || (k.Algorithm != "" && k.Algorithm != "RS256") {
+		if k.KeyID != kid || (k.Algorithm != "" && k.Algorithm != "RS256") || (k.Use != "" && k.Use != "sig") {
 			continue
 		}
 		pub, ok := k.Key.(*rsa.PublicKey)
@@ -323,11 +343,12 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Result, error) {
 			return nil, bad(wag.ReasonNotYetValid, "the token is not yet valid")
 		}
 	}
-	if raw, present := c["iat"]; present {
-		iat, ok := numTime(raw)
-		if !ok || now.Add(v.opt.ClockSkew).Before(iat) {
-			return nil, bad(wag.ReasonClaimInvalid, "iat is invalid or in the future")
-		}
+	iat, ok := numTime(c["iat"])
+	if !ok || now.Add(v.opt.ClockSkew).Before(iat) {
+		return nil, bad(wag.ReasonClaimInvalid, "iat is missing, invalid or in the future")
+	}
+	if exp.Sub(iat) > MaxTokenLifetime {
+		return nil, bad(wag.ReasonLifetimeExceeded, "the token lives longer than 24 hours")
 	}
 	// A user token, not an app-only one.
 	if raw, present := c["idtyp"]; present {
@@ -364,7 +385,20 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Result, error) {
 		sum := sha256.Sum256([]byte(uti))
 		res.UTIHash = fmt.Sprintf("%x", sum[:8])
 	}
-	if t.TrustEmail {
+	// Members only, unless guests are allowed (acct: 0 member, 1 guest; an
+	// optional claim the gateway's app must request).
+	acct, acctOK := acctValue(c["acct"])
+	switch {
+	case acctOK && acct == 0:
+	case t.AllowGuests && acctOK && acct == 1:
+		res.Guest = true
+	case t.AllowGuests && !acctOK:
+		res.Guest = true // unknown: treated as a guest
+	default:
+		return nil, bad(ReasonGuest, "guest users are not accepted, or the token lacks the acct claim")
+	}
+	// Email only for members, and only with a verified domain owner.
+	if t.TrustEmail && !res.Guest {
 		email, _ := str(c["email"])
 		var edov bool
 		if raw, ok := c["xms_edov"]; ok {
@@ -376,6 +410,17 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// acctValue reads acct as the number 0 or 1 (or the strings "0" and "1").
+func acctValue(raw json.RawMessage) (int, bool) {
+	switch strings.TrimSpace(string(raw)) {
+	case "0", `"0"`:
+		return 0, true
+	case "1", `"1"`:
+		return 1, true
+	}
+	return 0, false
 }
 
 func anyOf(have, want []string) bool {

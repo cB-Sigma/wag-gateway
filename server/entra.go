@@ -57,6 +57,14 @@ func (s *Server) tokenEntra(w http.ResponseWriter, r *http.Request, form url.Val
 	}
 	client := *auth.clientID
 	log = log.With("client", client)
+	// Per client, before the token is read: a client can't make the gateway
+	// verify signatures or fetch keys without bound.
+	if !s.entraClients.allow(client, s.cfg.EntraClientRate, s.cfg.EntraClientBurst) {
+		w.Header().Set("Retry-After", "1")
+		refuse(&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal,
+			Description: "too many token exchanges for this client; retry later"}, false)
+		return
+	}
 
 	switch {
 	case form.Has("actor_token") || form.Has("actor_token_type"):
@@ -106,22 +114,32 @@ func (s *Server) tokenEntra(w http.ResponseWriter, r *http.Request, form url.Val
 
 	// The calling Entra application must be bound to this client: a client
 	// can't present tokens other applications obtained.
-	if bound := t.Clients[res.Azp]; bound == "" || bound != client {
+	bound, ok := t.Clients[res.Azp]
+	if !ok || bound.ClientID != client {
 		refuse(deniedPerson(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonClientMismatch, Actor: wag.ActorAdministrator,
-			Description: fmt.Sprintf("the calling Entra application is bound to client %q, not this one", bound)}), false)
+			Description: fmt.Sprintf("the calling Entra application is bound to client %q, not this one", bound.ClientID)}), false)
+		return
+	}
+	// How the calling Entra application authenticated when it obtained the
+	// token: 0 public client, 1 secret, 2 certificate or assertion.
+	if acr := azpACR(res.AzpACR); acr < bound.MinAzpACR {
+		refuse(deniedPerson(&wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonClientNotAllowed, Actor: wag.ActorAdministrator,
+			Description: fmt.Sprintf("the calling Entra application authenticated with azpacr %q, below the binding's min_azpacr %d", res.AzpACR, bound.MinAzpACR)}), false)
 		return
 	}
 
-	if !s.allow("entra:" + t.Name) {
-		w.Header().Set("Retry-After", "1")
-		refuse(&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal,
-			Description: "too many token requests for this identity provider; retry later"}, false)
-		return
-	}
+	// Per person first: one throttled person must not drain the tenant's
+	// budget for everyone.
 	if !s.people.allow(t.Name+"\x00"+res.TID+"\x00"+res.OID+"\x00"+client, t.RatePerSecond, t.RateBurst) {
 		w.Header().Set("Retry-After", "1")
 		refuse(&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal,
 			Description: "too many token requests for this person and client; retry later"}, false)
+		return
+	}
+	if !s.allow("entra:" + t.Name) {
+		w.Header().Set("Retry-After", "1")
+		refuse(&wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal,
+			Description: "too many token requests for this identity provider; retry later"}, false)
 		return
 	}
 
@@ -168,7 +186,7 @@ func (s *Server) tokenEntra(w http.ResponseWriter, r *http.Request, form url.Val
 	}
 	if backend.UsesSubjectToken(b) {
 		// Only the on-behalf-of backend ever sees the person's token.
-		req.SubjectToken, req.SubjectTokenExpiry = form.Get("subject_token"), res.Expiry
+		req.SubjectToken, req.SubjectTokenExpiry, req.SubjectTokenAzp = form.Get("subject_token"), res.Expiry, res.Azp
 	}
 	bctx, cancel := context.WithTimeout(r.Context(), s.cfg.BackendTimeout)
 	defer cancel()
@@ -229,14 +247,37 @@ func safe(s string) string {
 	return string(out)
 }
 
-// personLimiter limits token exchanges per person and client. The map is
-// bounded: when it is full it starts over (limits restart).
-type personLimiter struct {
-	mu sync.Mutex
-	m  map[string]*rate.Limiter
+// azpACR reads azpacr; absent or unknown reads as -1, below every minimum
+// except none.
+func azpACR(s string) int {
+	switch s {
+	case "0":
+		return 0
+	case "1":
+		return 1
+	case "2":
+		return 2
+	}
+	return -1
 }
 
-func (p *personLimiter) allow(key string, perSecond float64, burst int) bool {
+// keyedLimiter is a token bucket per key. It holds at most maxKeys keys:
+// when full it first forgets keys idle long enough for their bucket to have
+// refilled (forgetting them changes nothing), then the least recently used
+// tenth.
+type keyedLimiter struct {
+	mu      sync.Mutex
+	m       map[string]*limiterEntry
+	maxKeys int              // default 50 000
+	now     func() time.Time // tests
+}
+
+type limiterEntry struct {
+	l        *rate.Limiter
+	lastSeen time.Time
+}
+
+func (p *keyedLimiter) allow(key string, perSecond float64, burst int) bool {
 	if perSecond <= 0 {
 		return true
 	}
@@ -245,13 +286,47 @@ func (p *personLimiter) allow(key string, perSecond float64, burst int) bool {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.m == nil || len(p.m) >= 50_000 {
-		p.m = map[string]*rate.Limiter{}
+	now := time.Now()
+	if p.now != nil {
+		now = p.now()
 	}
-	l := p.m[key]
-	if l == nil {
-		l = rate.NewLimiter(rate.Limit(perSecond), burst)
-		p.m[key] = l
+	if p.m == nil {
+		p.m = map[string]*limiterEntry{}
 	}
-	return l.Allow()
+	if p.maxKeys <= 0 {
+		p.maxKeys = 50_000
+	}
+	e := p.m[key]
+	if e == nil {
+		if len(p.m) >= p.maxKeys {
+			p.evict(now)
+		}
+		e = &limiterEntry{l: rate.NewLimiter(rate.Limit(perSecond), burst)}
+		p.m[key] = e
+	}
+	e.lastSeen = now
+	return e.l.AllowN(now, 1)
+}
+
+func (p *keyedLimiter) evict(now time.Time) {
+	for k, e := range p.m {
+		if e.l.TokensAt(now) >= float64(e.l.Burst()) {
+			delete(p.m, k)
+		}
+	}
+	if len(p.m) < p.maxKeys {
+		return
+	}
+	type kv struct {
+		k string
+		t time.Time
+	}
+	all := make([]kv, 0, len(p.m))
+	for k, e := range p.m {
+		all = append(all, kv{k, e.lastSeen})
+	}
+	slices.SortFunc(all, func(a, b kv) int { return a.t.Compare(b.t) })
+	for _, x := range all[:max(1, len(all)/10)] {
+		delete(p.m, x.k)
+	}
 }

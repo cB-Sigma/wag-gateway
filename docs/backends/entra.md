@@ -75,8 +75,8 @@ This mode follows Microsoft's published flow for autonomous agents; Agent ID is 
 `mode: on_behalf_of` serves people, never agents. A client exchanges a signed-in person's Entra access token for the
 gateway's application at the token endpoint; the gateway checks it and exchanges it with Entra's on-behalf-of flow
 for a token for the one scope the policy fixes (`params.entra_scope`). The gateway authenticates with the same
-credential sources as above (no client secret), never asks for `offline_access`, caches results per person, client
-and target, and relays Conditional Access claims challenges to the client.
+credential sources as above (no client secret), never asks for `offline_access`, caches results per presented
+token, person, client and target, and relays Conditional Access claims challenges to the client.
 
 ```yaml
     config:
@@ -85,6 +85,7 @@ and target, and relays Conditional Access claims challenges to the client.
       client_id: aaaaaaaa-0000-0000-0000-000000000001   # that entry's app_id
       credential: {source: self}
       # obo_cache_size: 10000
+      # app_id_uris: [https://gateway.contoso.example]  # custom identifier URIs of the app, refused in entra_scope
 ```
 
 See [People signed in with Entra (on-behalf-of)](../guides/entra-obo.md) for the validation rules, the Entra-side

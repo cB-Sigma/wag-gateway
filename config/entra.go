@@ -25,7 +25,13 @@ func entraAuthority(ec EntraPeople) string {
 func (id *idjagParts) buildEntra(f *File, wagRegs map[string]bool, dirIDPs map[string]people.IdentityProvider, skew time.Duration) error {
 	id.entraIssuer, id.entraAppID = map[string]string{}, map[string]string{}
 	if len(f.EntraPeople) == 0 {
+		if f.EntraClientRateLimit != (RateLimit{}) {
+			return fmt.Errorf("config: entra_client_rate_limit is for entra_people")
+		}
 		return nil
+	}
+	if f.EntraClientRateLimit.PerSecond < 0 || f.EntraClientRateLimit.Burst < 0 {
+		return fmt.Errorf("config: entra_client_rate_limit must not be negative")
 	}
 	fail := func(format string, a ...any) error { return fmt.Errorf("config: "+format, a...) }
 	var tenants []*entrapeople.Tenant
@@ -65,19 +71,26 @@ func (id *idjagParts) buildEntra(f *File, wagRegs map[string]bool, dirIDPs map[s
 		if len(ec.Clients) == 0 {
 			return fail("entra_people %q: clients must bind each calling Entra application (azp) to a client", ec.Name)
 		}
-		clients := map[string]string{}
+		clients := map[string]entrapeople.Binding{}
 		var clientIDs []string
 		for _, c := range ec.Clients {
 			azp := strings.ToLower(c.Azp)
 			switch {
 			case !entrapeople.IsGUID(azp) || azp == app:
 				return fail("entra_people %q: azp %q must be a calling application's client id (a GUID), not app_id", ec.Name, c.Azp)
-			case clients[azp] != "":
+			case clients[azp].ClientID != "":
 				return fail("entra_people %q: azp %s is listed twice", ec.Name, azp)
 			case !id.clientIDs[c.ClientID]:
 				return fail("entra_people %q: client %q is not in clients (metadata-document clients can't be used)", ec.Name, c.ClientID)
 			}
-			clients[azp] = c.ClientID
+			minACR := 1
+			if c.MinAzpACR != nil {
+				minACR = *c.MinAzpACR
+			}
+			if minACR < 0 || minACR > 2 {
+				return fail("entra_people %q: azp %s: min_azpacr must be 0, 1 or 2", ec.Name, azp)
+			}
+			clients[azp] = entrapeople.Binding{ClientID: c.ClientID, MinAzpACR: minACR}
 			if !slices.Contains(clientIDs, c.ClientID) {
 				clientIDs = append(clientIDs, c.ClientID)
 			}
@@ -98,7 +111,7 @@ func (id *idjagParts) buildEntra(f *File, wagRegs map[string]bool, dirIDPs map[s
 			burst = 10
 		}
 		tenants = append(tenants, &entrapeople.Tenant{Name: ec.Name, TenantID: tid, Issuer: issuer, AppID: app, Keys: src,
-			Clients: clients, RequiredScopes: ec.Scopes, TrustEmail: ec.TrustEmail, RatePerSecond: per, RateBurst: burst})
+			Clients: clients, RequiredScopes: ec.Scopes, TrustEmail: ec.TrustEmail, AllowGuests: ec.AllowGuests, RatePerSecond: per, RateBurst: burst})
 		id.idpNames[ec.Name] = true
 		id.idpIssuer[ec.Name], id.idpTenant[ec.Name], id.idpClients[ec.Name] = issuer, tid, clientIDs
 		id.entraIssuer[ec.Name], id.entraAppID[ec.Name] = issuer, app

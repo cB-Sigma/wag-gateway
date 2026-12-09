@@ -35,6 +35,8 @@ const (
 	entraApp      = "aaaaaaaa-0000-0000-0000-000000000001" // the gateway's app
 	entraAzpDesk  = "bbbbbbbb-0000-0000-0000-000000000002" // desk-agent's Entra app
 	entraAzpOther = "cccccccc-0000-0000-0000-000000000003" // other-agent's Entra app
+	entraAzpDesk2 = "eeeeeeee-0000-0000-0000-000000000006" // a second app of desk-agent
+	entraAzpPub   = "ffffffff-0000-0000-0000-000000000007" // a public client app of desk-agent
 	oidAlice      = "0a0a0a0a-0000-0000-0000-00000000a11c"
 	oidBob        = "0b0b0b0b-0000-0000-0000-000000000b0b"
 	oidCarol      = "0c0c0c0c-0000-0000-0000-0000000ca201" // not linked
@@ -186,7 +188,7 @@ func (f *fakeEntra) mint(oid, azp string, over map[string]any) string {
 	c := map[string]any{
 		"aud": entraApp, "iss": f.issuer(), "iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(time.Hour).Unix(),
 		"aio": "opaque", "azp": azp, "azpacr": "1", "name": "Person", "oid": oid, "preferred_username": "person@contoso.example",
-		"rh": "opaque", "scp": "access_as_user", "sid": "s", "sub": "pairwise-" + oid, "tid": entraTID,
+		"rh": "opaque", "scp": "access_as_user", "sid": "s", "sub": "pairwise-" + oid, "tid": entraTID, "acct": 0,
 		"uti": base64.RawURLEncoding.EncodeToString([]byte(oid + now.String())), "ver": "2.0",
 	}
 	for k, v := range over {
@@ -292,9 +294,17 @@ entra_people:
         client_id: ` + secretID + `
       - azp: ` + entraAzpOther + `
         client_id: ` + otherID + `
+      - azp: ` + entraAzpDesk2 + `
+        client_id: ` + secretID + `
+      - azp: ` + entraAzpPub + `
+        client_id: ` + secretID + `
+        min_azpacr: 0
     rate_limit:
       per_second: 100
       burst: 100
+entra_client_rate_limit:
+  per_second: 1000
+  burst: 1000
 clients:
   - client_id: ` + secretID + `
     auth_method: client_secret_basic
@@ -462,6 +472,12 @@ func TestEntraOBORefusals(t *testing.T) {
 		{"azp not bound to any client", secretID, secret, exchange(e.entra.mint(oidAlice, "dddddddd-0000-0000-0000-000000000004", nil), "resource", graph), 400, "access_denied", "this person may not"},
 		{"unlinked person", secretID, secret, exchange(e.entra.mint(oidCarol, entraAzpDesk, nil), "resource", graph), 400, "access_denied", "this person may not"},
 		{"target the person may not reach", secretID, secret, exchange(e.entra.mint(oidBob, entraAzpDesk, nil), "resource", contosoAPI), 400, "access_denied", "this person may not"},
+		{"public client token on a confidential binding", secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"azpacr": "0"}), "resource", graph), 400, "access_denied", "this person may not"},
+		{"no azpacr", secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"azpacr": nil}), "resource", graph), 400, "access_denied", "this person may not"},
+		{"guest", secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"acct": 1}), "resource", graph), 400, "invalid_grant", "guest"},
+		{"no acct", secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"acct": nil}), "resource", graph), 400, "invalid_grant", "acct"},
+		{"lifetime over 24h", secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"exp": time.Now().Add(25 * time.Hour).Unix()}), "resource", graph), 400, "invalid_grant", "24 hours"},
+		{"no iat", secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"iat": nil}), "resource", graph), 400, "invalid_grant", "iat"},
 		{"target no policy governs", secretID, secret, exchange(good(), "resource", "https://elsewhere.example"), 400, "access_denied", "this person may not"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -511,43 +527,57 @@ func TestEntraOBOClaimsChallenge(t *testing.T) {
 
 func TestEntraOBOCacheScoping(t *testing.T) {
 	e := setupEntra(t, nil)
-	get := func(user, pass, oid, azp, target string) string {
+	post := func(user, pass, subject, target string) string {
 		t.Helper()
-		status, body, _ := e.post(user, pass, exchange(e.entra.mint(oid, azp, nil), "resource", target))
+		status, body, _ := e.post(user, pass, exchange(subject, "resource", target))
 		if status != 200 {
 			t.Fatalf("%d %v", status, body)
 		}
 		return body["access_token"].(string)
 	}
-	a1 := get(secretID, secret, oidAlice, entraAzpDesk, graph)
-	a2 := get(secretID, secret, oidAlice, entraAzpDesk, graph) // a new token of the same person: cached
+	// The same token presented again: cached.
+	alice := e.entra.mint(oidAlice, entraAzpDesk, nil)
+	a1 := post(secretID, secret, alice, graph)
+	a2 := post(secretID, secret, alice, graph)
 	if a1 != a2 || e.entra.callCount() != 1 {
 		t.Fatalf("not cached: %d calls", e.entra.callCount())
 	}
-	b := get(secretID, secret, oidBob, entraAzpDesk, graph)        // another person
-	c := get(otherID, otherSecret, oidAlice, entraAzpOther, graph) // another client
-	d := get(secretID, secret, oidAlice, entraAzpDesk, contosoAPI) // another target
-	if e.entra.callCount() != 4 || b == a1 || c == a1 || d == a1 || b == c || c == d {
-		t.Fatalf("cache crossed people, clients or targets: %d calls", e.entra.callCount())
+	// A new token of the same person, client and target: exchanged again, so
+	// Entra evaluates Conditional Access for it.
+	a3 := post(secretID, secret, e.entra.mint(oidAlice, entraAzpDesk, nil), graph)
+	if a3 == a1 || e.entra.callCount() != 2 {
+		t.Fatalf("a new token was served from the cache: %d calls", e.entra.callCount())
 	}
-	if got := e.entra.last().Get("scope"); got != "api://contoso-api/Orders.Read" {
-		t.Fatalf("scope %q", got)
+	b := post(secretID, secret, e.entra.mint(oidBob, entraAzpDesk, nil), graph)        // another person
+	c := post(otherID, otherSecret, e.entra.mint(oidAlice, entraAzpOther, nil), graph) // another client
+	d := post(secretID, secret, alice, contosoAPI)                                     // another target, same token
+	f := post(secretID, secret, e.entra.mint(oidAlice, entraAzpDesk2, nil), graph)     // another azp bound to the same client
+	if e.entra.callCount() != 6 || b == a1 || c == a1 || d == a1 || f == a1 || b == c || c == d {
+		t.Fatalf("cache crossed people, clients, apps or targets: %d calls", e.entra.callCount())
 	}
-	// A person token that expires before the cached one may be handed out
-	// gets a fresh exchange, not the cached token.
-	status, body, _ := e.post(secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"exp": time.Now().Add(10 * time.Minute).Unix()}), "resource", graph))
-	if status != 200 || body["access_token"] == a1 || e.entra.callCount() != 5 {
-		t.Fatalf("%d %v calls %d", status, body, e.entra.callCount())
-	}
-	// A person whose token is good for less than the cache margin is not cached.
-	short := func() string {
-		return e.entra.mint(oidBob, entraAzpDesk, map[string]any{"exp": time.Now().Add(time.Minute).Unix()})
-	}
-	_, _, _ = e.post(secretID, secret, exchange(short(), "resource", graph))
+	// A token good for less than the cache margin is not cached at all.
+	short := e.entra.mint(oidBob, entraAzpDesk, map[string]any{"exp": time.Now().Add(time.Minute).Unix()})
+	_ = post(secretID, secret, short, graph)
 	n := e.entra.callCount()
-	_, _, _ = e.post(secretID, secret, exchange(short(), "resource", graph))
+	_ = post(secretID, secret, short, graph)
 	if e.entra.callCount() != n+1 {
 		t.Fatal("cached beyond the person's own token")
+	}
+}
+
+// After a step-up (MFA), a later token without it must not reach the
+// downstream token obtained with MFA: Entra must see it.
+func TestEntraOBOCacheRespectsConditionalAccess(t *testing.T) {
+	e := setupEntra(t, nil)
+	mfa := e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"amr": []string{"pwd", "mfa"}, "sid": "session-mfa"})
+	s1, b1, _ := e.post(secretID, secret, exchange(mfa, "resource", graph))
+	pwd := e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"amr": []string{"pwd"}, "sid": "session-other-device"})
+	s2, b2, _ := e.post(secretID, secret, exchange(pwd, "resource", graph))
+	if s1 != 200 || s2 != 200 || b1["access_token"] == b2["access_token"] || e.entra.callCount() != 2 {
+		t.Fatalf("%d %v / %d %v, %d calls", s1, b1, s2, b2, e.entra.callCount())
+	}
+	if e.entra.last().Get("assertion") != pwd {
+		t.Fatal("Entra did not see the second token")
 	}
 }
 
@@ -703,5 +733,64 @@ func TestEntraEmailNeedsTrust(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "does not set trust_email") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A binding with min_azpacr: 0 accepts tokens public clients obtained.
+func TestEntraPublicClientBinding(t *testing.T) {
+	e := setupEntra(t, nil)
+	status, body, _ := e.post(secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpPub, map[string]any{"azpacr": "0"}), "resource", graph))
+	if status != 200 {
+		t.Fatalf("%d %v", status, body)
+	}
+}
+
+// allow_guests admits guests, but never links them by email.
+func TestEntraGuests(t *testing.T) {
+	e := setupEntra(t, func(y string) string {
+		y = strings.Replace(y, "users: [alice]\n      clients:", "users: [alice, erin]\n      clients:", 1)
+		y = strings.Replace(y, "    scopes: [access_as_user]\n", "    scopes: [access_as_user]\n    trust_email: true\n    allow_guests: true\n", 1)
+		return y + "  - name: erin\n    links:\n      - identity_provider: contoso\n        email: erin@contoso.example\n"
+	})
+	// A guest linked by oid is accepted.
+	if s, b, _ := e.post(secretID, secret, exchange(e.entra.mint(oidAlice, entraAzpDesk, map[string]any{"acct": 1}), "resource", docs)); s != 200 {
+		t.Fatalf("%d %v", s, b)
+	}
+	email := map[string]any{"email": "erin@contoso.example", "xms_edov": true}
+	erin := "0e0e0e0e-0000-0000-0000-00000000e1e1"
+	if s, b, _ := e.post(secretID, secret, exchange(e.entra.mint(erin, entraAzpDesk, email), "resource", docs)); s != 200 {
+		t.Fatalf("member by email: %d %v", s, b)
+	}
+	for _, acct := range []any{1, nil} {
+		over := map[string]any{"email": "erin@contoso.example", "xms_edov": true, "acct": acct}
+		if s, b, _ := e.post(secretID, secret, exchange(e.entra.mint(erin, entraAzpDesk, over), "resource", docs)); s != 400 || b["error"] != "access_denied" {
+			t.Fatalf("guest (acct %v) linked by email: %d %v", acct, s, b)
+		}
+	}
+}
+
+func TestEntraRateLimits(t *testing.T) {
+	// Per client, before the token is verified.
+	e := setupEntra(t, func(y string) string {
+		return strings.Replace(y, "  per_second: 1000\n  burst: 1000\n", "  per_second: 0.001\n  burst: 2\n", 1)
+	})
+	for i, want := range []int{400, 400, 503} {
+		if s, b, _ := e.post(secretID, secret, exchange("not-a-token", "resource", graph)); s != want {
+			t.Fatalf("request %d: %d %v", i, s, b)
+		}
+	}
+	// A throttled person does not spend the tenant's budget.
+	e = setupEntra(t, func(y string) string {
+		y = strings.Replace(y, "    rate_limit:\n      per_second: 100\n      burst: 100\n", "    rate_limit:\n      per_second: 0.001\n      burst: 1\n", 1)
+		return y + "rate_limit:\n  per_second: 0.001\n  burst: 2\n"
+	})
+	alice := e.entra.mint(oidAlice, entraAzpDesk, nil)
+	for i, want := range []int{200, 503, 503, 503, 503} {
+		if s, b, _ := e.post(secretID, secret, exchange(alice, "resource", graph)); s != want {
+			t.Fatalf("alice %d: %d %v", i, s, b)
+		}
+	}
+	if s, b, _ := e.post(secretID, secret, exchange(e.entra.mint(oidBob, entraAzpDesk, nil), "resource", graph)); s != 200 {
+		t.Fatalf("bob was throttled by alice: %d %v", s, b)
 	}
 }
