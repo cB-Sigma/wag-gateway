@@ -71,9 +71,11 @@ policies:
 - **SSH certificates:** the PDP is asked twice. When the access token for the SSH resource is issued, the request
   carries `resource.properties.ssh_principals` (every principal `/ssh/sign` may sign for: the policy's
   `ssh_principals`, or the person's `users[].ssh_principals`) and `ssh_ttl` (the certificate lifetime in seconds).
-  Then at each `/ssh/sign`, with `action.name` `sign_ssh_certificate`, the exact principals and lifetime of the
-  certificate about to be signed. A "no" there is `403 access_denied`; a PDP that can't be reached is `503`.
-- **Load:** at most `max_concurrent` requests (default 64) are in flight to one PDP. A request that gets no slot
+  Then at each `/ssh/sign`, with `action.name` `sign_ssh_certificate`, the same subject, `grant_type` and
+  `resource.properties.backend` (the policy's backend; the CA is `params.ssh_backend`), and the exact principals and
+  lifetime of the certificate about to be signed. A "no" there is `403 access_denied`; a PDP that can't be reached
+  is `503`. The lifetime counts down with the access token, so these decisions are rarely cached.
+- **Load:** the gateway waits on at most `max_concurrent` requests (default 64) to one PDP at a time. A request that gets no slot
   within `timeout` is refused like an unreachable PDP. With `cache_ttl`, identical requests in flight share one
   answer. A call is cancelled as soon as no request is waiting for it, so clients that hang up don't keep the PDP
   busy.
@@ -114,12 +116,15 @@ For a person (ID-JAG), the subject is the local user, with the identity provider
                            "idp_issuer": "https://corp.okta.com", "idp_subject": "00u1abc", "linked_by": "subject"}}
 ```
 
-`idp_issuer` and `idp_subject` are the person's identity at the identity provider. When the user was linked by a
-verified email address, `linked_by` is `email` and `email_link` is an opaque id of that link (a hash, never the
-address). For the Entra token exchange, the subject carries `entra_oid` and `entra_azp` instead of `idp_subject`.
+`idp_issuer` and `idp_subject` are the person's identity at the identity provider: its `iss` and `sub`, as the
+provider sends them (a provider that uses email addresses as `sub` puts one here). `linked_by` says how that
+identity was linked to the local user: `subject` (a `users[].links` subject) or `email` (a verified email address;
+the address itself is never sent). For the Entra token exchange, `idp_subject` is the user's object id, repeated as
+`entra_oid`, and `entra_azp` is the application the person signed in to. `entra_azp` is sent only when the token is
+issued, not at `/ssh/sign`.
 
 `context.grant_type` is `id-jag` for people (`entra-obo` for the Entra token exchange). The request never contains
-the grant itself, a person's email address or any credential.
+the grant itself or any credential, and the gateway never adds a person's email address to it.
 
 What is asked is what will be issued:
 

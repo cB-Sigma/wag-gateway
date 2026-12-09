@@ -62,7 +62,7 @@ func buildExternalPolicies(f *File) (map[string]*extpolicy.Client, error) {
 	// to start rather than run without it.
 	for _, ec := range f.ExternalPolicies {
 		if !used[ec.Name] {
-			return nil, fmt.Errorf("config: external policy %q is not used by any policy: set external_policy (top level or per policy), or remove it", ec.Name)
+			return nil, fmt.Errorf("config: external policy %q is not used by any policy (none names it, or all set external_policy: none); use it or remove it", ec.Name)
 		}
 	}
 	return out, nil

@@ -140,41 +140,48 @@ func agentSubject(g *wag.Grant) extpolicy.Entity {
 	return extpolicy.Entity{Type: "agent", ID: g.Registration + ":" + g.Agent.Subject, Properties: props}
 }
 
+// personProps describes a person: the local user's identity provider, the
+// client acting for them, and their identity at the identity provider. The
+// same fields are sent at issuance and at /ssh/sign. How the user was
+// linked is given (linked_by), never the email address or anything derived
+// from it.
+func personProps(idp, client, tenant, issuer, subject string, byEmail bool) map[string]any {
+	props := map[string]any{"identity_provider": idp, "client_id": client,
+		"idp_issuer": issuer, "idp_subject": subject, "linked_by": "subject"}
+	if byEmail {
+		props["linked_by"] = "email"
+	}
+	if tenant != "" {
+		props["tenant"] = tenant
+	}
+	return props
+}
+
 // entraPersonSubject describes a person signed in with Entra (and the client
-// acting for them).
+// acting for them). entra_oid repeats idp_subject; entra_azp, the
+// application the person signed in to, is known only at issuance.
 func entraPersonSubject(res *entrapeople.Result, client, user, emailLink string) extpolicy.Entity {
-	props := map[string]any{
-		"identity_provider": res.Tenant.Name, "client_id": client, "tenant": res.TID,
-		"entra_oid": res.OID, "entra_azp": res.Azp, "linked_by": "subject",
-	}
-	if emailLink != "" {
-		props["linked_by"], props["email_link"] = "email", emailLink
-	}
+	props := personProps(res.Tenant.Name, client, res.TID, res.Issuer, res.OID, emailLink != "")
+	props["entra_oid"], props["entra_azp"] = res.OID, res.Azp
 	return extpolicy.Entity{Type: "user", ID: user, Properties: props}
 }
 
-// personSubject describes a person (and the client acting for them): the
-// local user, and the identity at the identity provider that was linked to
-// it, so a decision for one identity is never reused for another linked to
-// the same user.
+// personSubject describes a person with an ID-JAG (and the client acting
+// for them), so a decision for one identity is never reused for another
+// linked to the same user.
 func personSubject(res *idjag.Result, user string, emailLink string) extpolicy.Entity {
-	props := map[string]any{"identity_provider": res.Registration, "client_id": res.ClientID,
-		"idp_issuer": res.User.Issuer, "idp_subject": res.User.Subject, "linked_by": "subject"}
-	if emailLink != "" {
-		// The link used, not the address: the request never carries an email.
-		props["linked_by"], props["email_link"] = "email", emailLink
-	}
-	if res.User.Tenant != "" {
-		props["tenant"] = res.User.Tenant
-	}
-	return extpolicy.Entity{Type: "user", ID: user, Properties: props}
+	return extpolicy.Entity{Type: "user", ID: user,
+		Properties: personProps(res.Registration, res.ClientID, res.User.Tenant, res.User.Issuer, res.User.Subject, emailLink != "")}
 }
 
 // SSHExternal returns the /ssh/sign check: the rule's external policy, if
 // any, is asked about the exact certificate (its principals and lifetime),
 // so a certificate is never signed for anything the PDP has not allowed,
 // whatever was asked when the access token was issued.
-func SSHExternal(pdps map[string]*extpolicy.Client) func(ctx context.Context, rule *policy.Rule, c *jwtbackend.Claims,
+//
+// isEntra reports whether an identity provider name is an entra_people
+// tenant, so the subject and grant type match those sent at issuance.
+func SSHExternal(pdps map[string]*extpolicy.Client, isEntra func(string) bool) func(ctx context.Context, rule *policy.Rule, c *jwtbackend.Claims,
 	principals []string, ttl time.Duration) (string, bool) {
 	return func(ctx context.Context, rule *policy.Rule, c *jwtbackend.Claims, principals []string, ttl time.Duration) (string, bool) {
 		name := rule.ExternalPolicy
@@ -196,13 +203,10 @@ func SSHExternal(pdps map[string]*extpolicy.Client) func(ctx context.Context, ru
 		case c.Person != nil:
 			p := c.Person
 			grant = "id-jag"
-			props := map[string]any{"identity_provider": p.IdentityProvider, "client_id": p.ClientID,
-				"idp_issuer": p.Issuer, "idp_subject": p.Subject, "linked_by": "subject"}
-			if p.EmailLink != "" {
-				props["linked_by"], props["email_link"] = "email", p.EmailLink
-			}
-			if p.Tenant != "" {
-				props["tenant"] = p.Tenant
+			props := personProps(p.IdentityProvider, p.ClientID, p.Tenant, p.Issuer, p.Subject, p.EmailLink != "")
+			if isEntra != nil && isEntra(p.IdentityProvider) {
+				grant = "entra-obo"
+				props["entra_oid"] = p.Subject
 			}
 			subject = extpolicy.Entity{Type: "user", ID: p.User, Properties: props}
 		default:
@@ -216,7 +220,7 @@ func SSHExternal(pdps map[string]*extpolicy.Client) func(ctx context.Context, ru
 			Subject: subject,
 			Action:  extpolicy.Action{Name: extpolicy.ActionSignSSHCertificate},
 			Resource: extpolicy.Entity{Type: "resource", ID: c.Audience, Properties: map[string]any{
-				"backend": rule.Params["ssh_backend"], "policy": rule.Name, "params": params,
+				"backend": rule.Backend, "policy": rule.Name, "params": params,
 				"ssh_principals": nonNil(slices.Clone(principals)), "ssh_ttl": int64(ttl / time.Second),
 			}},
 			Context: map[string]any{"grant_type": grant, "time": time.Now().UTC().Format(time.RFC3339)},

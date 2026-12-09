@@ -243,7 +243,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "access_denied", werr)
 		return
 	}
-	principals := allowed
+	principals := dedupe(allowed)
 	if len(body.Principals) > 0 {
 		for _, p := range body.Principals {
 			if !contains(allowed, p) {
@@ -266,6 +266,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ttl < time.Second {
 		writeErr(w, http.StatusUnauthorized, "invalid_token", "the access token is about to expire")
+		return
+	}
+	if rule.ExternalPolicy != "" && h.External == nil {
+		// Never sign without the external policy the rule names.
+		h.log("ssh sign refused", append([]any{"reason", "external policy check not configured"}, who...)...)
+		writeErr(w, http.StatusInternalServerError, "server_error", "the external policy cannot be checked")
 		return
 	}
 	if h.External != nil {

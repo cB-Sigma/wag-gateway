@@ -443,7 +443,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		return nil, err
 	}
 	if sshHandler != nil {
-		sshHandler.External = server.SSHExternal(pdps)
+		sshHandler.External = server.SSHExternal(pdps, func(idp string) bool { return id.entraIssuer[idp] != "" })
 	}
 	srv, err := server.New(server.Config{
 		Issuer: f.Issuer, TokenPath: f.TokenPath, Validator: v, Policy: engine, Backends: backends,

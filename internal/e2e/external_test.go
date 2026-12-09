@@ -169,7 +169,7 @@ external_policy: opa
 	}
 	// The identity at the identity provider, not only the local user, so a
 	// decision is never reused for another identity linked to alice.
-	if props["idp_subject"] != "00u-alice" || props["idp_issuer"] == "" || props["linked_by"] != "subject" {
+	if _, ok := props["email_link"]; ok || props["idp_subject"] != "00u-alice" || props["idp_issuer"] == "" || props["linked_by"] != "subject" {
 		t.Fatalf("subject properties %v", props)
 	}
 	// An undefined rule (no result) is a refusal, worded like every other
