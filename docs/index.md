@@ -10,6 +10,12 @@ your policy, and returns a token from a backend you choose.
 
 ![An AI agent, working on its own or acting for a signed-in person, gets a signed ID that lasts minutes from its platform or identity provider (Claude, Okta, Entra or your own) and shows it to wag-gateway, which runs in your network. The gateway checks the ID is genuine and not reused, applies your rules about which agent or person may get what, gets a short-lived credential from your system and logs who got what. The agent gets an SSH certificate (Vault or OpenBao), AWS or Google Cloud credentials, a token for your MCP servers and APIs, or a Keycloak or Entra token, and uses it with your servers and APIs; it expires in minutes. Without it, long-lived API keys are copied into every agent; with it, there is nothing lasting to steal.](media/overview.png)
 
+It is used in two ways:
+
+![An agent working on its own: its platform (Claude Managed Agents, Claude Tag or yours) gives it a signed ID that lasts minutes; it shows the ID to wag-gateway, which checks it is genuine and not reused and that your rules allow this agent, logs it, and hands it a credential such as AWS credentials or an MCP server token, used with your servers and expiring in minutes.](media/flow-agent.png)
+
+![An agent working for a person: Alice signs in once to Okta, Entra or your identity provider, which gives the app a signed note naming her; the app shows the note and proves which app it is; wag-gateway checks the note and the app, that Alice is on your list and that your rules allow Alice with this app, logs 'alice via desk-agent', and hands it a credential such as an SSH certificate for Alice's own login only.](media/flow-person.png)
+
 [How it works, step by step, with the detailed diagram](how-it-works.md).
 
 ## Why
