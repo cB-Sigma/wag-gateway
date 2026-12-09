@@ -63,7 +63,7 @@ jobs:
       - name: run conformance suite
         run: |
           ./bin/wag-conformance \
-            -issuer-url http://127.0.0.1:9000/issuers/conformance -listen 127.0.0.1:9000 -wait 1s \
+            -issuer-url http://127.0.0.1:9000/issuers/conformance -listen 127.0.0.1:9000 -wait 3s \
             -token-endpoint http://127.0.0.1:8080/token -audience http://127.0.0.1:8080 \
             -resource https://mcp.example.com/mcp -scope read -disallowed-scope admin \
             -claim workspace=wrkspc_conformance
