@@ -16,6 +16,39 @@ const (
 	CodeTemporarilyUnavailable = "temporarily_unavailable"
 )
 
+// Reason is a stable, language-neutral refusal code shared with the
+// cB-Sigma/oauth-wag test vectors. Code is the OAuth error it maps to.
+type Reason string
+
+// Reasons.
+const (
+	ReasonMalformed          Reason = "malformed"
+	ReasonTypInvalid         Reason = "typ_invalid"
+	ReasonAlgNotAllowed      Reason = "alg_not_allowed"
+	ReasonCritUnsupported    Reason = "crit_unsupported"
+	ReasonIssuerUnknown      Reason = "issuer_unknown"
+	ReasonTenantUnknown      Reason = "tenant_unknown"
+	ReasonIssuerAmbiguous    Reason = "issuer_ambiguous"
+	ReasonKeyNotFound        Reason = "key_not_found"
+	ReasonSignatureInvalid   Reason = "signature_invalid"
+	ReasonClaimMissing       Reason = "claim_missing"
+	ReasonClaimInvalid       Reason = "claim_invalid"
+	ReasonAudMismatch        Reason = "aud_mismatch"
+	ReasonAudTenantInvalid   Reason = "aud_tenant_invalid"
+	ReasonExpired            Reason = "expired"
+	ReasonNotYetValid        Reason = "not_yet_valid"
+	ReasonLifetimeExceeded   Reason = "lifetime_exceeded"
+	ReasonReplay             Reason = "replay"
+	ReasonCnfUnsupported     Reason = "cnf_unsupported"
+	ReasonKeysUnavailable    Reason = "keys_unavailable"
+	ReasonReplayUnavailable  Reason = "replay_unavailable"
+	ReasonAgentNotAllowed    Reason = "agent_not_allowed"
+	ReasonScopeNotAllowed    Reason = "scope_not_allowed"
+	ReasonResourceMissing    Reason = "resource_missing"
+	ReasonResourceNotAllowed Reason = "resource_not_allowed"
+	ReasonInternal           Reason = "internal"
+)
+
 // Actor says who has to act to resolve a refusal (draft section 7).
 type Actor string
 
@@ -34,6 +67,8 @@ const (
 type Error struct {
 	// Code is the OAuth error code, e.g. invalid_grant.
 	Code string
+	// Reason is the stable refusal code.
+	Reason Reason
 	// Description is safe to return to the caller as error_description.
 	Description string
 	// Actor says who must act.
@@ -71,17 +106,17 @@ func AsError(err error) *Error {
 	if errors.As(err, &e) {
 		return e
 	}
-	return &Error{Code: CodeServerError, Description: "internal error", Err: err}
+	return &Error{Code: CodeServerError, Reason: ReasonInternal, Description: "internal error", Err: err}
 }
 
-func platformErr(desc string, cause error) *Error {
-	return &Error{Code: CodeInvalidGrant, Description: desc, Actor: ActorPlatform, Err: cause}
+func platformErr(r Reason, desc string, cause error) *Error {
+	return &Error{Code: CodeInvalidGrant, Reason: r, Description: desc, Actor: ActorPlatform, Err: cause}
 }
 
-func adminErr(desc string) *Error {
-	return &Error{Code: CodeInvalidGrant, Description: desc, Actor: ActorAdministrator}
+func adminErr(r Reason, desc string) *Error {
+	return &Error{Code: CodeInvalidGrant, Reason: r, Description: desc, Actor: ActorAdministrator}
 }
 
-func unavailableErr(desc string, cause error) *Error {
-	return &Error{Code: CodeTemporarilyUnavailable, Description: desc, Err: cause}
+func unavailableErr(r Reason, desc string, cause error) *Error {
+	return &Error{Code: CodeTemporarilyUnavailable, Reason: r, Description: desc, Err: cause}
 }

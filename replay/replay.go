@@ -8,8 +8,6 @@ package replay
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"sync"
 	"time"
@@ -18,22 +16,12 @@ import (
 // ErrFull is returned by Memory when its capacity is exhausted.
 var ErrFull = errors.New("replay: cache is full")
 
-// Cache is a single-use store.
+// Cache is a single-use store. It is the same interface as
+// wag.ReplayCache, declared here so this package does not import wag.
 type Cache interface {
 	// Claim records key until the given time. It returns fresh=true if the
 	// key was not already recorded (and is now), false if it was.
 	Claim(ctx context.Context, key string, until time.Time) (fresh bool, err error)
-}
-
-// Key derives a fixed-length cache key from a namespace (e.g. the issuer
-// registration) and a jti, so that identifiers from different issuers never
-// collide and untrusted jti values never reach the store verbatim.
-func Key(namespace, jti string) string {
-	h := sha256.New()
-	h.Write([]byte(namespace))
-	h.Write([]byte{0})
-	h.Write([]byte(jti))
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // DefaultMemoryCapacity bounds a Memory cache.

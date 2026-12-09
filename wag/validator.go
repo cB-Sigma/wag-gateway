@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +17,6 @@ import (
 	"unicode/utf8"
 
 	jose "github.com/go-jose/go-jose/v4"
-
-	"github.com/cB-Sigma/wag-gateway/replay"
 )
 
 // Input bounds.
@@ -39,7 +38,7 @@ type Options struct {
 	ClockSkew time.Duration
 	// Replay, if set, makes each (registration, jti) single-use until
 	// exp + ClockSkew. Strongly recommended; required by Anthropic.
-	Replay replay.Cache
+	Replay ReplayCache
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -52,8 +51,9 @@ type Validator struct {
 	algs     []jose.SignatureAlgorithm
 	aud      map[string]bool
 	skew     time.Duration
-	replay   replay.Cache
+	replay   ReplayCache
 	now      func() time.Time
+	hasTag   bool
 }
 
 // New builds a Validator. Registrations are copied and checked: names unique,
@@ -102,6 +102,9 @@ func New(regs []Registration, opt Options) (*Validator, error) {
 		for _, a := range r.Algorithms {
 			algSet[supportedAlgorithms[a]] = true
 		}
+		if r.Profile == ProfileClaudeTag {
+			v.hasTag = true
+		}
 		v.regs = append(v.regs, &r)
 		v.byIssuer[r.Issuer] = append(v.byIssuer[r.Issuer], &r)
 	}
@@ -133,66 +136,95 @@ func (v *Validator) Registrations() []Registration {
 	return out
 }
 
-// Validate checks an assertion and returns the validated grant. Every
-// failure is an *Error.
+// Validate checks an assertion and, if a replay cache is configured, consumes
+// its jti. It is Check followed by Consume. Every failure is an *Error.
+//
+// An authorization server that applies policy after validation should call
+// Check, then its policy, then Consume, so that a refused request does not
+// burn the jti (the check order shared with cB-Sigma/oauth-wag).
 func (v *Validator) Validate(ctx context.Context, assertion string) (*Grant, error) {
-	if len(assertion) == 0 {
-		return nil, platformErr("assertion is empty", nil)
+	g, err := v.Check(ctx, assertion)
+	if err != nil {
+		return nil, err
 	}
-	if len(assertion) > MaxAssertionBytes {
-		return nil, platformErr("assertion is too large", nil)
+	if err := v.Consume(ctx, g); err != nil {
+		return nil, err
 	}
-	if strings.Count(assertion, ".") != 2 {
-		return nil, platformErr("assertion is not a compact JWS (JWE and JSON serialization are not accepted)", nil)
+	return g, nil
+}
+
+// Consume records the grant's jti as used. It returns a replay error if the
+// jti was already recorded, and fails closed if the cache errors. It is a
+// no-op without a replay cache.
+func (v *Validator) Consume(ctx context.Context, g *Grant) error {
+	if v.replay == nil {
+		return nil
 	}
-	if len(v.algs) == 0 {
-		return nil, adminErr("no workload identity provider is registered")
+	ns := g.Agent.Issuer
+	if g.Agent.Tenant != "" {
+		ns += "\x00" + g.Agent.Tenant
+	}
+	fresh, err := v.replay.Claim(ctx, ReplayKey(ns, g.JTI), g.ExpiresAt.Add(v.skew))
+	if err != nil {
+		return unavailableErr(ReasonReplayUnavailable, "replay protection is unavailable; retry later", err)
+	}
+	if !fresh {
+		return platformErr(ReasonReplay, "assertion has already been used (jti replay)", nil)
+	}
+	return nil
+}
+
+// Check validates an assertion without consuming its jti.
+//
+// Checks run in a fixed order and the first failure wins: malformed input,
+// typ, algorithm, crit, iss, registration match, per-issuer algorithm, key
+// selection, signature, claim presence and types, cnf, aud, time,
+// aud_tenant.
+func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error) {
+	hdr, claims, err := decode(assertion)
+	if err != nil {
+		return nil, err
+	}
+
+	// typ: strict unless some registration uses the Claude Tag profile, in
+	// which case the per-registration check below decides.
+	typOK := typAllowed(ProfileWAG, hdr.typ, hdr.typPresent) || (v.hasTag && typAllowed(ProfileClaudeTag, hdr.typ, hdr.typPresent))
+	if !typOK {
+		return nil, platformErr(ReasonTypInvalid, fmt.Sprintf("assertion typ must be %q", TypWAG), nil)
+	}
+	if !v.algAllowed(hdr.alg) {
+		return nil, platformErr(ReasonAlgNotAllowed, fmt.Sprintf("signature algorithm %q is not allowed", hdr.alg), nil)
+	}
+	if hdr.crit {
+		return nil, platformErr(ReasonCritUnsupported, "assertion has a crit header, which is not supported", nil)
 	}
 
 	jws, err := jose.ParseSignedCompact(assertion, v.algs)
-	if err != nil {
-		return nil, platformErr("assertion is malformed or uses a signature algorithm that is not allowed", err)
-	}
-	if len(jws.Signatures) != 1 {
-		return nil, platformErr("assertion must carry exactly one signature", nil)
-	}
-	hdr := jws.Signatures[0].Protected
-	if _, ok := hdr.ExtraHeaders["crit"]; ok {
-		return nil, platformErr("assertion has a crit header, which is not supported", nil)
-	}
-	alg := hdr.Algorithm
-	typ, typPresent, err := headerString(hdr.ExtraHeaders, jose.HeaderType)
-	if err != nil {
-		return nil, platformErr("assertion typ header is not a string", err)
+	if err != nil || len(jws.Signatures) != 1 {
+		return nil, platformErr(ReasonMalformed, "assertion is not a valid compact JWS", err)
 	}
 
-	// Parse claims from the unverified payload only to select a registration.
-	// Nothing below is trusted until the signature verifies under that
-	// registration's keys.
-	claims, err := parseClaims(jws.UnsafePayloadWithoutVerification())
-	if err != nil {
-		return nil, platformErr("assertion claims are not a valid JSON object", err)
-	}
+	// iss from the unverified payload only selects a registration. Nothing
+	// is trusted until the signature verifies under that registration's keys.
 	iss, ok, err := claims.str("iss")
-	if err != nil || !ok || iss == "" {
-		return nil, platformErr("assertion has no iss claim", err)
+	if !ok {
+		return nil, platformErr(ReasonClaimMissing, "assertion has no iss claim", nil)
+	}
+	if err != nil || iss == "" {
+		return nil, platformErr(ReasonClaimInvalid, "iss must be a non-empty string", err)
 	}
 	reg, err := v.match(iss, claims)
 	if err != nil {
 		return nil, err
 	}
-
-	if !typAllowed(reg.Profile, typ, typPresent) {
-		return nil, platformErr(fmt.Sprintf("assertion typ must be %q", TypWAG), nil)
+	if !typAllowed(reg.Profile, hdr.typ, hdr.typPresent) {
+		return nil, platformErr(ReasonTypInvalid, fmt.Sprintf("assertion typ must be %q", TypWAG), nil)
 	}
-	if !contains(reg.Algorithms, alg) {
-		return nil, platformErr(fmt.Sprintf("signature algorithm %s is not allowed for this issuer", alg), nil)
-	}
-	if err := ValidateIssuerIdentifier(iss); err != nil {
-		return nil, platformErr("iss is not a valid issuer identifier", err)
+	if !contains(reg.Algorithms, hdr.alg) {
+		return nil, platformErr(ReasonAlgNotAllowed, fmt.Sprintf("signature algorithm %s is not allowed for this issuer", hdr.alg), nil)
 	}
 
-	if err := v.verify(ctx, reg, jws, alg, hdr.KeyID); err != nil {
+	if err := v.verify(ctx, reg, jws, hdr.alg, hdr.kid); err != nil {
 		return nil, err
 	}
 
@@ -200,29 +232,82 @@ func (v *Validator) Validate(ctx context.Context, assertion string) (*Grant, err
 	if err != nil {
 		return nil, err
 	}
-	g.Algorithm = alg
-	g.KeyID = hdr.KeyID
+	g.Algorithm = hdr.alg
+	g.KeyID = hdr.kid
+	return g, nil
+}
 
-	if v.replay != nil {
-		ns := reg.Issuer
-		if reg.Tenant != nil {
-			ns += "\x00" + reg.Tenant.Value
-		}
-		fresh, err := v.replay.Claim(ctx, replay.Key(ns, g.JTI), g.ExpiresAt.Add(v.skew))
-		if err != nil {
-			return nil, unavailableErr("replay protection is unavailable; retry later", err)
-		}
-		if !fresh {
-			return nil, platformErr("assertion has already been used (jti replay)", nil)
+func (v *Validator) algAllowed(alg string) bool {
+	for _, a := range v.algs {
+		if string(a) == alg {
+			return true
 		}
 	}
-	return g, nil
+	return false
+}
+
+type header struct {
+	alg, kid, typ string
+	typPresent    bool
+	crit          bool
+}
+
+// decode splits a compact JWS and decodes its protected header and claims,
+// rejecting anything that is not three base64url segments with JSON object
+// header and payload and no duplicate member names.
+func decode(compact string) (header, claimSet, error) {
+	var h header
+	if len(compact) == 0 {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is empty", nil)
+	}
+	if len(compact) > MaxAssertionBytes {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is too large", nil)
+	}
+	parts := strings.Split(compact, ".")
+	if len(parts) != 3 {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is not a compact JWS (JWE and JSON serialization are not accepted)", nil)
+	}
+	hb, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion header is not base64url", err)
+	}
+	pb, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion payload is not base64url", err)
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(parts[2]); err != nil {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion signature is not base64url", err)
+	}
+	hs, err := parseClaims(hb)
+	if err != nil {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion header is not a JSON object", err)
+	}
+	claims, err := parseClaims(pb)
+	if err != nil {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion claims are not a valid JSON object", err)
+	}
+	alg, ok, err := hs.str("alg")
+	if err != nil || !ok {
+		return h, claimSet{}, platformErr(ReasonMalformed, "assertion header has no alg", err)
+	}
+	h.alg = alg
+	if h.typ, h.typPresent, err = hs.str("typ"); err != nil {
+		h.typ = "\x00invalid"
+	}
+	if kid, ok, err := hs.str("kid"); ok {
+		if err != nil {
+			return h, claimSet{}, platformErr(ReasonMalformed, "assertion kid is not a string", err)
+		}
+		h.kid = kid
+	}
+	_, h.crit = hs.raw["crit"]
+	return h, claims, nil
 }
 
 func (v *Validator) match(iss string, c claimSet) (*Registration, error) {
 	candidates := v.byIssuer[iss]
 	if len(candidates) == 0 {
-		return nil, adminErr("the assertion's issuer is not a trusted workload identity provider")
+		return nil, adminErr(ReasonIssuerUnknown, "the assertion's issuer is not a trusted workload identity provider")
 	}
 	var matched []*Registration
 	for _, r := range candidates {
@@ -237,18 +322,18 @@ func (v *Validator) match(iss string, c claimSet) (*Registration, error) {
 	}
 	switch len(matched) {
 	case 0:
-		return nil, adminErr("the assertion's tenant is not registered for this issuer")
+		return nil, adminErr(ReasonTenantUnknown, "the assertion's tenant is not registered for this issuer")
 	case 1:
 		return matched[0], nil
 	default:
-		return nil, adminErr("the assertion matches more than one issuer registration")
+		return nil, adminErr(ReasonIssuerAmbiguous, "the assertion matches more than one issuer registration")
 	}
 }
 
 func (v *Validator) verify(ctx context.Context, reg *Registration, jws *jose.JSONWebSignature, alg, kid string) error {
 	ks, err := reg.Keys.Keys(ctx, kid)
 	if err != nil {
-		return unavailableErr("the workload identity provider's keys could not be obtained; retry later", err)
+		return unavailableErr(ReasonKeysUnavailable, "the workload identity provider's keys could not be obtained; retry later", err)
 	}
 	var candidates []jose.JSONWebKey
 	for _, k := range ks {
@@ -265,19 +350,19 @@ func (v *Validator) verify(ctx context.Context, reg *Registration, jws *jose.JSO
 	}
 	if len(candidates) == 0 {
 		if kid == "" {
-			return platformErr("assertion has no kid and no single key of the issuer fits its algorithm", nil)
+			return platformErr(ReasonKeyNotFound, "assertion has no kid and no single key of the issuer fits its algorithm", nil)
 		}
-		return platformErr("assertion kid is not a current signing key of the issuer", nil)
+		return platformErr(ReasonKeyNotFound, "assertion kid is not a current signing key of the issuer", nil)
 	}
 	if kid == "" && len(candidates) > 1 {
-		return platformErr("assertion has no kid and the issuer publishes several keys", nil)
+		return platformErr(ReasonKeyNotFound, "assertion has no kid and the issuer publishes several keys", nil)
 	}
 	for _, k := range candidates {
 		if _, err := jws.Verify(k.Key); err == nil {
 			return nil
 		}
 	}
-	return platformErr("assertion signature is invalid", nil)
+	return platformErr(ReasonSignatureInvalid, "assertion signature is invalid", nil)
 }
 
 func keyFitsAlg(key any, alg string) bool {
@@ -301,69 +386,66 @@ func keyFitsAlg(key any, alg string) bool {
 
 func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 	g := &Grant{Registration: reg.Name, Claims: c.raw}
-	var err error
-	var ok bool
-
 	g.Issuer, _, _ = c.str("iss")
 
-	if g.Subject, ok, err = c.str("sub"); err != nil || !ok || g.Subject == "" {
-		return nil, platformErr("sub must be a non-empty string", err)
+	// Presence and types, in the shared order: sub, aud, exp, iat, jti,
+	// then optional claims.
+	sub, ok, err := c.str("sub")
+	switch {
+	case !ok:
+		return nil, platformErr(ReasonClaimMissing, "sub is required", nil)
+	case err != nil || sub == "" || len(sub) > maxSubjectBytes || !utf8.ValidString(sub):
+		return nil, platformErr(ReasonClaimInvalid, "sub must be a non-empty UTF-8 string of at most 1024 bytes", err)
 	}
-	if len(g.Subject) > maxSubjectBytes || !utf8.ValidString(g.Subject) {
-		return nil, platformErr("sub is too long or not valid UTF-8", nil)
-	}
-	if g.JTI, ok, err = c.str("jti"); err != nil || !ok || g.JTI == "" {
-		return nil, platformErr("jti must be a non-empty string", err)
-	}
-	if len(g.JTI) > maxJTIBytes {
-		return nil, platformErr("jti is too long", nil)
-	}
+	g.Subject = sub
 
+	if _, present := c.raw["aud"]; !present {
+		return nil, platformErr(ReasonClaimMissing, "aud is required", nil)
+	}
 	aud, err := c.audience()
 	if err != nil {
-		return nil, platformErr(err.Error(), nil)
+		return nil, platformErr(ReasonClaimInvalid, err.Error(), nil)
 	}
-	if !v.aud[aud] {
-		return nil, platformErr("aud does not identify this authorization server", nil)
-	}
-	g.Audience = aud
 
 	exp, ok, err := c.numericDate("exp")
-	if err != nil || !ok {
-		return nil, platformErr("exp must be a NumericDate", err)
+	if !ok {
+		return nil, platformErr(ReasonClaimMissing, "exp is required", nil)
+	}
+	if err != nil {
+		return nil, platformErr(ReasonClaimInvalid, "exp must be a NumericDate", err)
 	}
 	iat, ok, err := c.numericDate("iat")
-	if err != nil || !ok {
-		return nil, platformErr("iat must be a NumericDate", err)
+	if !ok {
+		return nil, platformErr(ReasonClaimMissing, "iat is required", nil)
 	}
+	if err != nil {
+		return nil, platformErr(ReasonClaimInvalid, "iat must be a NumericDate", err)
+	}
+
+	jti, ok, err := c.str("jti")
+	switch {
+	case !ok:
+		return nil, platformErr(ReasonClaimMissing, "jti is required", nil)
+	case err != nil || jti == "" || len(jti) > maxJTIBytes:
+		return nil, platformErr(ReasonClaimInvalid, "jti must be a non-empty string of at most 256 bytes", err)
+	}
+	g.JTI = jti
+
 	nbf, nbfPresent, err := c.numericDate("nbf")
 	if err != nil {
-		return nil, platformErr("nbf must be a NumericDate", err)
-	}
-	g.ExpiresAt, g.IssuedAt = exp, iat
-	if nbfPresent {
-		g.NotBefore = nbf
+		return nil, platformErr(ReasonClaimInvalid, "nbf must be a NumericDate", err)
 	}
 
-	now := v.now()
-	if !now.Before(exp.Add(v.skew)) {
-		return nil, platformErr("assertion has expired", nil)
-	}
-	if iat.After(now.Add(v.skew)) {
-		return nil, platformErr("assertion iat is in the future", nil)
-	}
-	if nbfPresent && nbf.After(now.Add(v.skew)) {
-		return nil, platformErr("assertion is not yet valid (nbf)", nil)
-	}
-	if !exp.After(iat) {
-		return nil, platformErr("exp must be after iat", nil)
-	}
-	if exp.Sub(iat) > reg.MaxAssertionLifetime {
-		return nil, platformErr(fmt.Sprintf("assertion lifetime exp-iat exceeds %s", reg.MaxAssertionLifetime), nil)
-	}
-
-	if _, present := c.raw["cnf"]; present {
-		return nil, platformErr("assertion has a cnf claim; proof of possession is not supported", nil)
+	if raw, present := c.raw["scope"]; present {
+		var s string
+		if isNull(raw) || json.Unmarshal(raw, &s) != nil {
+			return nil, platformErr(ReasonClaimInvalid, "scope must be a string", nil)
+		}
+		scopes, err := ParseScope(s)
+		if err != nil {
+			return nil, platformErr(ReasonClaimInvalid, "scope claim: "+err.Error(), nil)
+		}
+		g.Scope, g.ScopePresent = scopes, true
 	}
 
 	for _, f := range []struct {
@@ -374,42 +456,50 @@ func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 		{"platform", &g.Platform}, {"aud_tenant", &g.AudTenant},
 	} {
 		s, _, err := c.str(f.name)
-		if err != nil {
-			return nil, platformErr(f.name+" must be a string", err)
-		}
-		if len(s) > maxClaimBytes {
-			return nil, platformErr(f.name+" is too long", nil)
+		if err != nil || len(s) > maxClaimBytes {
+			return nil, platformErr(ReasonClaimInvalid, f.name+" must be a string of at most 1024 bytes", err)
 		}
 		*f.dst = s
+	}
+	if nick, _, err := c.str("nickname"); err == nil {
+		g.Nickname = truncateRunes(nick, maxNicknameRunes)
+	}
+
+	if _, present := c.raw["cnf"]; present {
+		return nil, platformErr(ReasonCnfUnsupported, "assertion has a cnf claim; proof of possession is not supported", nil)
+	}
+
+	if !v.aud[aud] {
+		return nil, platformErr(ReasonAudMismatch, "aud does not identify this authorization server", nil)
+	}
+	g.Audience = aud
+
+	now := v.now()
+	switch {
+	case !now.Before(exp.Add(v.skew)):
+		return nil, platformErr(ReasonExpired, "assertion has expired", nil)
+	case nbfPresent && nbf.After(now.Add(v.skew)):
+		return nil, platformErr(ReasonNotYetValid, "assertion is not yet valid (nbf)", nil)
+	case iat.After(now.Add(v.skew)):
+		return nil, platformErr(ReasonNotYetValid, "assertion iat is in the future", nil)
+	case exp.Sub(iat) > reg.MaxAssertionLifetime:
+		return nil, platformErr(ReasonLifetimeExceeded, fmt.Sprintf("assertion lifetime exp-iat exceeds %s", reg.MaxAssertionLifetime), nil)
+	case !exp.After(iat):
+		return nil, platformErr(ReasonClaimInvalid, "exp must be after iat", nil)
+	}
+	g.ExpiresAt, g.IssuedAt = exp, iat
+	if nbfPresent {
+		g.NotBefore = nbf
 	}
 
 	_, audTenantPresent := c.raw["aud_tenant"]
 	switch {
 	case len(reg.AudTenants) == 0 && audTenantPresent:
-		return nil, adminErr("assertion names an aud_tenant account but none is configured for this issuer")
+		return nil, adminErr(ReasonAudTenantInvalid, "assertion names an aud_tenant account but none is configured for this issuer")
 	case len(reg.AudTenants) > 0 && !audTenantPresent:
-		return nil, platformErr("assertion must name an aud_tenant account for this issuer", nil)
+		return nil, adminErr(ReasonAudTenantInvalid, "assertion must name an aud_tenant account for this issuer")
 	case len(reg.AudTenants) > 0 && !contains(reg.AudTenants, g.AudTenant):
-		return nil, adminErr("aud_tenant does not name an account of this issuer")
-	}
-
-	if raw, present := c.raw["scope"]; present {
-		var s string
-		if isNull(raw) {
-			return nil, platformErr("scope must be a string", nil)
-		}
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, platformErr("scope must be a string", err)
-		}
-		scopes, err := ParseScope(s)
-		if err != nil {
-			return nil, platformErr("scope claim: "+err.Error(), nil)
-		}
-		g.Scope, g.ScopePresent = scopes, true
-	}
-
-	if nick, _, err := c.str("nickname"); err == nil {
-		g.Nickname = truncateRunes(nick, maxNicknameRunes)
+		return nil, adminErr(ReasonAudTenantInvalid, "aud_tenant does not name an account of this issuer")
 	}
 
 	g.Agent = AgentKey{Issuer: reg.Issuer, Subject: g.Subject}
@@ -462,18 +552,6 @@ func typAllowed(p Profile, typ string, present bool) bool {
 		return !present || norm == "jwt"
 	}
 	return false
-}
-
-func headerString(m map[jose.HeaderKey]any, k jose.HeaderKey) (string, bool, error) {
-	v, ok := m[k]
-	if !ok {
-		return "", false, nil
-	}
-	s, ok := v.(string)
-	if !ok {
-		return "", true, errors.New("not a string")
-	}
-	return s, true, nil
 }
 
 func contains(list []string, s string) bool {
@@ -561,6 +639,11 @@ func (c claimSet) numericDate(name string) (time.Time, bool, error) {
 	raw, present := c.raw[name]
 	if !present {
 		return time.Time{}, false, nil
+	}
+	// Only a JSON number is a NumericDate. json.Number would also accept a
+	// quoted numeric string, so check the token type first.
+	if t := bytes.TrimSpace(raw); len(t) == 0 || (t[0] != '-' && (t[0] < '0' || t[0] > '9')) {
+		return time.Time{}, true, fmt.Errorf("%s is not a number", name)
 	}
 	var n json.Number
 	dec := json.NewDecoder(bytes.NewReader(raw))
