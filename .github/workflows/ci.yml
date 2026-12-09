@@ -50,6 +50,7 @@ jobs:
 
   conformance:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -71,10 +72,13 @@ jobs:
         if: always()
         run: cat gateway.log
       - name: quick start (docs/quickstart.md, step by step)
-        run: scripts/quickstart-test.sh
+        run: |
+          pkill -x wag-gateway || true    # the conformance gateway above holds port 8080
+          scripts/quickstart-test.sh
 
   container:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

@@ -48,13 +48,19 @@ config_from_page() {
 
 wait_ready() {
 	for _ in $(seq 50); do
-		curl -fsS -o /dev/null "http://127.0.0.1:8080/readyz" 2>/dev/null && return 0
+		if [ -n "$gw_pid" ] && ! kill -0 "$gw_pid" 2>/dev/null; then
+			fail "the gateway exited"
+		fi
+		curl -fsS -m 2 -o /dev/null "http://127.0.0.1:8080/readyz" 2>/dev/null && return 0
 		sleep 0.2
 	done
 	fail "the gateway did not become ready"
 }
 
 serve() { # $1: config file
+	if (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null; then
+		fail "something already listens on 127.0.0.1:8080; stop it first"
+	fi
 	if [ -n "${QUICKSTART_IMAGE:-}" ]; then
 		docker rm -f wag-gateway-quickstart >/dev/null 2>&1 || true
 		chmod a+rx "$work" && chmod a+r "$work"/*
@@ -148,7 +154,8 @@ summary=$("${conf[@]}" \
 	-claim workspace=wrkspc_demo 2>&1 | tail -1) || true
 stop
 # shellcheck disable=SC2016 # literal backquotes
-want=$(grep -o 'It ends with `[^`]*`' "$page" | sed 's/.*`\(.*\)`/\1/')
+want=$(grep -o 'It ends with `[^`]*`' "$page" | sed 's/.*`\(.*\)`/\1/') || true
+[ -n "$want" ] || fail "no \"It ends with \`...\`\" line in $page"
 [[ $summary == *"$want"* ]] || fail "conformance: want \"$want\", got \"$summary\""
 ok "conformance: $summary"
 

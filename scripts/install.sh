@@ -4,70 +4,111 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/install.sh | sh
 #
-# VERSION=v0.3.0 installs that release instead of the latest; BINDIR (default
-# ~/.local/bin) is where the commands go. Linux and macOS, amd64 and arm64.
+# Settings go on the sh side of the pipe:
+#   ... | VERSION=v0.3.0 sh                        a given release instead of the latest
+#   ... | sudo env BINDIR=/usr/local/bin sh        somewhere other than ~/.local/bin
+# Linux and macOS, amd64 and arm64.
 set -eu
 
 repo=cB-Sigma/wag-gateway
-bindir=${BINDIR:-$HOME/.local/bin}
-version=${VERSION:-}
+signer=$repo/.github/workflows/release.yml
+commands="wag-gateway wag wag-conformance"
 
-fail() { echo "install: $*" >&2; exit 1; }
-command -v curl >/dev/null || fail "curl is required"
+fail() {
+	echo "install: $*" >&2
+	exit 1
+}
 
-if [ -z "$version" ]; then
-	# /releases/latest redirects to /releases/tag/<version>.
-	version=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
-	version=${version##*/}
-fi
-case $version in
-v[0-9]*.[0-9]*.[0-9]*) ;;
-*) fail "can't tell which version to install (got \"$version\"); set VERSION, e.g. VERSION=v0.3.0" ;;
-esac
+get() { # get <url> <file>
+	curl --proto '=https' --tlsv1.2 -fsSL -o "$2" "$1"
+}
 
-case $(uname -s) in
-Linux) os=linux ;;
-Darwin) os=darwin ;;
-*) fail "no release binaries for $(uname -s); see https://cb-sigma.github.io/wag-gateway/install/" ;;
-esac
-case $(uname -m) in
-x86_64 | amd64) arch=amd64 ;;
-arm64 | aarch64) arch=arm64 ;;
-*) fail "no release binaries for $(uname -m)" ;;
-esac
+sha256() {
+	if command -v sha256sum >/dev/null; then
+		sha256sum <"$1" | cut -d' ' -f1
+	else
+		shasum -a 256 <"$1" | cut -d' ' -f1
+	fi
+}
 
-if command -v sha256sum >/dev/null; then
-	sha256() { sha256sum "$1" | cut -d' ' -f1; }
-elif command -v shasum >/dev/null; then
-	sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
-else
-	fail "sha256sum or shasum is required to check the downloads"
-fi
+# Everything runs from here, so a partly downloaded script does nothing.
+main() {
+	bindir=${BINDIR:-${HOME:?set HOME or BINDIR}/.local/bin}
+	[ "$bindir" = / ] || bindir=${bindir%/}
+	case $bindir in
+	/*) ;;
+	*) fail "BINDIR must be an absolute path (got \"$bindir\")" ;;
+	esac
+	command -v curl >/dev/null || fail "curl is required"
+	command -v sha256sum >/dev/null || command -v shasum >/dev/null ||
+		fail "sha256sum or shasum is required to check the downloads"
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-base=https://github.com/$repo/releases/download/$version
+	version=${VERSION:-}
+	if [ -z "$version" ]; then
+		# /releases/latest redirects to /releases/tag/<version>.
+		version=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' \
+			"https://github.com/$repo/releases/latest") ||
+			fail "can't find the latest release; set VERSION, e.g. VERSION=v0.3.0"
+		version=${version##*/}
+	fi
+	case $version in
+	v*[!0-9A-Za-z.-]*) fail "invalid version \"$version\"" ;;
+	v[0-9]*.[0-9]*.[0-9]*) ;;
+	*) fail "can't tell which version to install (got \"$version\"); set VERSION, e.g. VERSION=v0.3.0" ;;
+	esac
 
-echo "Installing wag-gateway $version ($os/$arch) to $bindir"
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "can't download $base/SHA256SUMS"
-for cmd in wag-gateway wag wag-conformance; do
-	f=${cmd}_${version}_${os}_${arch}
-	curl -fsSL -o "$tmp/$f" "$base/$f" || fail "can't download $base/$f"
-	want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
-	[ -n "$want" ] || fail "$f is not listed in SHA256SUMS"
-	[ "$(sha256 "$tmp/$f")" = "$want" ] || fail "checksum mismatch for $f"
-done
+	case $(uname -s) in
+	Linux) os=linux ;;
+	Darwin) os=darwin ;;
+	*) fail "no release binaries for $(uname -s); see https://cb-sigma.github.io/wag-gateway/install/" ;;
+	esac
+	case $(uname -m) in
+	x86_64 | amd64) arch=amd64 ;;
+	arm64 | aarch64) arch=arm64 ;;
+	*) fail "no release binaries for $(uname -m)" ;;
+	esac
 
-mkdir -p "$bindir"
-for cmd in wag-gateway wag wag-conformance; do
-	f=${cmd}_${version}_${os}_${arch}
-	chmod 0755 "$tmp/$f"
-	mv -f "$tmp/$f" "$bindir/$cmd"
-	echo "  $bindir/$cmd"
-done
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	base=https://github.com/$repo/releases/download/$version
 
-case ":$PATH:" in
-*":$bindir:"*) ;;
-*) echo "Add $bindir to your PATH, e.g. export PATH=\"$bindir:\$PATH\"" ;;
-esac
-echo "To check that GitHub Actions built them from $repo: gh attestation verify $bindir/wag-gateway --repo $repo"
+	echo "Installing wag-gateway $version ($os/$arch) to $bindir"
+	get "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "can't download $base/SHA256SUMS"
+	for cmd in $commands; do
+		f=${cmd}_${version}_${os}_${arch}
+		get "$base/$f" "$tmp/$f" || fail "can't download $base/$f"
+		want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")
+		[ -n "$want" ] || fail "$f is not listed in SHA256SUMS"
+		[ "$(sha256 "$tmp/$f")" = "$want" ] || fail "checksum mismatch for $f"
+	done
+
+	mkdir -p "$bindir" 2>/dev/null && [ -w "$bindir" ] ||
+		fail "can't write to $bindir; set BINDIR, or: curl ... | sudo env BINDIR=$bindir sh"
+	# Copy next to the destination first, then rename: each command is replaced
+	# in one step, and only once all three are in place.
+	for cmd in $commands; do
+		[ ! -d "$bindir/$cmd" ] || fail "$bindir/$cmd is a directory"
+	done
+	for cmd in $commands; do
+		if ! cp "$tmp/${cmd}_${version}_${os}_${arch}" "$bindir/.$cmd.new" || ! chmod 0755 "$bindir/.$cmd.new"; then
+			rm -f "$bindir"/.wag*.new
+			fail "can't copy to $bindir"
+		fi
+	done
+	for cmd in $commands; do
+		mv -f "$bindir/.$cmd.new" "$bindir/$cmd"
+		echo "  $bindir/$cmd"
+	done
+
+	case ":$PATH:" in
+	*":$bindir:"*) ;;
+	*) echo "Add $bindir to your PATH, e.g. export PATH=\"$bindir:\$PATH\"" ;;
+	esac
+	echo "To check that this repository's release workflow built them:"
+	echo "  for c in $commands; do gh attestation verify \"$bindir/\$c\" --repo $repo --signer-workflow $signer; done"
+}
+
+main "$@"

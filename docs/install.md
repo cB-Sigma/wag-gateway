@@ -9,8 +9,8 @@ Each [release](https://github.com/cB-Sigma/wag-gateway/releases/latest) publishe
 and Windows (amd64 and arm64), along with a container image. Every file has build provenance, so you can check that
 GitHub Actions built it from this repository.
 
-The commands below always fetch the latest release. To pin a version, replace `latest` with a tag from the
-[releases page](https://github.com/cB-Sigma/wag-gateway/releases).
+The commands below always fetch the latest release. To pin a version, use a tag from the
+[releases page](https://github.com/cB-Sigma/wag-gateway/releases) as shown in each section.
 
 ## Install script (Linux and macOS)
 
@@ -19,9 +19,16 @@ curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/i
 ```
 
 It downloads the three commands for your system from the latest release and checks each one against the release's
-`SHA256SUMS`. It then puts them in `~/.local/bin`. `VERSION=v0.3.0` installs a given release, and `BINDIR=/usr/local/bin`
-installs somewhere else. The [script](https://github.com/cB-Sigma/wag-gateway/blob/main/scripts/install.sh) is short;
-read it first if you prefer.
+`SHA256SUMS`; if any check fails, it installs nothing. It then puts them in `~/.local/bin`. Settings go after the
+pipe, on the `sh` side:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/install.sh | VERSION=v0.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/cB-Sigma/wag-gateway/main/scripts/install.sh | sudo env BINDIR=/usr/local/bin sh
+```
+
+The [script](https://github.com/cB-Sigma/wag-gateway/blob/main/scripts/install.sh) is short; read it first if you
+prefer.
 
 ## Release binaries by hand
 
@@ -29,28 +36,37 @@ read it first if you prefer.
 
     ```sh
     V=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cB-Sigma/wag-gateway/releases/latest); V=${V##*/}
+    # or pin one: V=v0.3.0
     OS=linux ARCH=amd64          # or OS=darwin, ARCH=arm64
     base=https://github.com/cB-Sigma/wag-gateway/releases/download/$V
     curl -fsSLO "$base/SHA256SUMS"
     for c in wag-gateway wag wag-conformance; do curl -fsSLO "$base/${c}_${V}_${OS}_${ARCH}"; done
-    sha256sum --ignore-missing -c SHA256SUMS     # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-    for c in wag-gateway wag wag-conformance; do install -m 0755 "${c}_${V}_${OS}_${ARCH}" ~/.local/bin/$c; done
+    sha256sum --ignore-missing -c SHA256SUMS &&  # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS &&
+      mkdir -p ~/.local/bin &&
+      for c in wag-gateway wag wag-conformance; do install -m 0755 "${c}_${V}_${OS}_${ARCH}" ~/.local/bin/$c; done
+    ```
+
+    If a checksum doesn't match, nothing is installed. Make sure `~/.local/bin` is on your `PATH`, for example
+    `export PATH="$HOME/.local/bin:$PATH"`.
     ```
 
 === "Windows (PowerShell)"
 
     ```powershell
-    $V = (Invoke-RestMethod https://api.github.com/repos/cB-Sigma/wag-gateway/releases/latest).tag_name
+    $ProgressPreference = 'SilentlyContinue'   # much faster downloads in Windows PowerShell 5.1
+    [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+    $V = (Invoke-RestMethod https://api.github.com/repos/cB-Sigma/wag-gateway/releases/latest).tag_name   # or $V = 'v0.3.0'
     $Arch = 'amd64'              # or arm64
     $base = "https://github.com/cB-Sigma/wag-gateway/releases/download/$V"
     Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS" -OutFile SHA256SUMS
-    foreach ($c in 'wag-gateway','wag','wag-conformance') {
+    $cmds = 'wag-gateway','wag','wag-conformance'
+    foreach ($c in $cmds) {
       $f = "${c}_${V}_windows_${Arch}.exe"
       Invoke-WebRequest -UseBasicParsing "$base/$f" -OutFile $f
       $want = (Select-String -Path SHA256SUMS -Pattern " \*?$([regex]::Escape($f))$").Line.Split(' ')[0]
       if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $want) { throw "checksum mismatch for $f" }
-      Move-Item -Force $f "$c.exe"
     }
+    foreach ($c in $cmds) { Move-Item -Force "${c}_${V}_windows_${Arch}.exe" "$c.exe" }
     ```
 
     This leaves `wag-gateway.exe`, `wag.exe` and `wag-conformance.exe` in the current folder. Move them to a folder on
@@ -60,8 +76,12 @@ The checksums catch a damaged download. To check that a binary is really this pr
 (signed by GitHub, which needs the [GitHub CLI](https://cli.github.com/)):
 
 ```sh
-gh attestation verify wag-gateway_${V}_${OS}_${ARCH} --repo cB-Sigma/wag-gateway
+gh attestation verify wag-gateway_${V}_${OS}_${ARCH} --repo cB-Sigma/wag-gateway \
+  --signer-workflow cB-Sigma/wag-gateway/.github/workflows/release.yml
 ```
+
+`--signer-workflow` requires that the release workflow itself built the file, not just any workflow in the
+repository. The same command works on an installed command, for example `~/.local/bin/wag-gateway`.
 
 ## Container
 
@@ -94,7 +114,8 @@ services:
 ```
 
 In the configuration, give file paths as the container sees them, for example
-`key_file: /etc/wag-gateway/signing.pem`. The files must be readable by uid 65532. Inside a container the gateway must
+`key_file: /etc/wag-gateway/signing.pem`. The files must be readable by uid 65532, and must exist before the
+container starts: otherwise Docker creates a directory in their place and the gateway reports `is a directory`. Inside a container the gateway must
 listen on all interfaces: `listen: ":8080"`, or `WAG_LISTEN=:8080`, which overrides `listen`.
 
 The other two commands are in the image too:
@@ -104,7 +125,7 @@ docker run --rm --entrypoint wag ghcr.io/cb-sigma/wag-gateway:latest version
 ```
 
 Check the image's provenance with
-`gh attestation verify oci://ghcr.io/cb-sigma/wag-gateway:latest --repo cB-Sigma/wag-gateway`.
+`gh attestation verify oci://ghcr.io/cb-sigma/wag-gateway:latest --repo cB-Sigma/wag-gateway --signer-workflow cB-Sigma/wag-gateway/.github/workflows/release.yml`.
 [Running in production](guides/production.md) covers TLS, several instances and key rotation.
 
 ## Go
