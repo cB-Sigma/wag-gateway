@@ -1,138 +1,84 @@
 <!doctype html><html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; }
-  body { margin: 0; width: 1600px; height: 1006px; background: #f7f5f2; position: relative; overflow: hidden;
-         font-family: Inter, "Helvetica Neue", Arial, sans-serif; color: #1f2933; -webkit-font-smoothing: antialiased; }
-  .region { position: absolute; border-radius: 12px; }
-  .self { background: #eef3f6; border: 1.5px solid #8fa3b0; }
-  .managed { background: #fbf1ec; border: 1.5px dashed #c2714f; }
-  .pill { position: absolute; height: 20px; line-height: 20px; padding: 0 10px; border-radius: 10px; color: #fff;
-          font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-  .box { position: absolute; background: #fff; border: 1.5px solid #8fa3b0; border-radius: 6px; padding: 0 14px;
+  body { margin: 0; width: 1520px; height: 940px; background: #ffffff; position: relative; overflow: hidden;
+         font-family: Inter, Arial, sans-serif; color: #111827; -webkit-font-smoothing: antialiased; }
+  .box { position: absolute; background: #fff; border: 1.5px solid #d1d5db; border-radius: 12px; padding: 0 16px;
          display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
-  .box.dash { border-style: dashed; }
-  .box.key { border: 2px solid #b5532e; }
-  .box.key.dash { border-style: dashed; }
-  .box.solid { background: #b5532e; border-color: #b5532e; }
-  .box.solid .t, .box.solid .d { color: #fff; }
-  .t { font-size: 15px; font-weight: 700; line-height: 20px; white-space: nowrap; }
-  .d { font-size: 12px; color: #6b7280; line-height: 16px; margin-top: 2px; white-space: nowrap; }
-  .grp { position: absolute; background: #fbfcfd; border: 1.5px solid #8fa3b0; border-radius: 8px; }
-  .cap { position: absolute; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #6b7280; white-space: nowrap; }
-  .hub { position: absolute; background: #3b5f6b; border-radius: 10px; color: #fff; padding: 22px 24px; }
-  .hub h1 { margin: 0; font-size: 22px; font-weight: 700; line-height: 28px; letter-spacing: -.01em; }
-  .hub .lead { font-size: 13px; line-height: 18px; color: #d7e3e7; margin-top: 2px; }
-  .hub .h { font-size: 10px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #b9ccd2; margin: 18px 0 8px; }
-  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .tile { background: #4d6f7a; border-radius: 5px; height: 34px; line-height: 34px; padding: 0 12px; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; }
-  .hub ul { margin: 0; padding: 0; list-style: none; }
-  .hub li { font-size: 13px; line-height: 20px; color: #eef4f6; white-space: nowrap; }
-  .hub li::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 3px; background: #9fbcc5; margin: 0 9px 2px 1px; }
-  .lbl { position: absolute; font-size: 11.5px; line-height: 15px; color: #475569; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
-  .lbl.ar { text-align: right; flex-direction: row-reverse; }
-  .lbl.r { color: #b5532e; font-weight: 600; }
-  .lbl .tx { display: block; }
-  .num { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 8px;
-         background: #b5532e; color: #fff; font-size: 10px; font-weight: 700; flex: none; }
-  .num.g { background: #64748b; }
+  .t { font-size: 17px; font-weight: 700; line-height: 22px; }
+  .d { font-size: 14px; color: #4b5563; line-height: 19px; margin-top: 3px; }
+  .head { position: absolute; font-size: 13px; font-weight: 600; color: #6b7280; white-space: nowrap; letter-spacing: .01em; }
+  .gw { position: absolute; background: #14161f; border-radius: 16px; color: #fff; padding: 20px 20px; }
+  .gw h1 { margin: 0; font-size: 24px; line-height: 30px; font-weight: 800; letter-spacing: -.01em; }
+  .gw .p { font-size: 15px; line-height: 21px; color: #c7cad6; margin: 6px 0 16px; }
+  .gw .cell { background: #262a38; border: 1px solid #3a3f52; border-radius: 8px; padding: 8px 12px; font-size: 14px;
+              line-height: 19px; font-weight: 600; margin-top: 8px; }
+  .gw .cell span { font-weight: 400; color: #c7cad6; }
+  .lbl { position: absolute; font-size: 14px; line-height: 18px; font-weight: 600; white-space: nowrap; background: #ffffff; padding: 0 3px; }
+  .legend { position: absolute; left: 40px; top: 836px; display: flex; gap: 40px; font-size: 14.5px; line-height: 20px; color: #111827; }
+  .legend div { display: flex; align-items: flex-start; gap: 10px; max-width: 450px; }
+  .legend i { flex: none; width: 30px; height: 4px; border-radius: 2px; margin-top: 8px; }
+  .legend b { font-weight: 700; }
 </style></head><body>
 
-<div class="region managed" style="left:32px;top:24px;width:1536px;height:104px"></div>
-<div class="region self" style="left:32px;top:296px;width:1536px;height:534px"></div>
-<div class="region managed" style="left:32px;top:878px;width:1536px;height:104px"></div>
+<div class="head" style="left:40px;top:40px">Who vouches</div>
+<div class="head" style="left:350px;top:40px">Callers (no stored keys)</div>
+<div class="head" style="left:990px;top:206px">Where credentials come from</div>
+<div class="head" style="left:1310px;top:40px">Where they're used</div>
 
-<div class="box dash" style="left:48px;top:40px;width:672px;height:72px"><div class="t">Agent platforms</div><div class="d">Claude Managed Agents, Claude Tag, Defakto or your own: sign a grant (WAG) naming one agent</div></div>
-<div class="box dash key" style="left:880px;top:40px;width:672px;height:72px"><div class="t">Company sign-in</div><div class="d">Okta, Entra ID or your own. Alice signs in once; it signs a grant (ID-JAG) naming her and the app</div></div>
-<div class="box " style="left:48px;top:168px;width:672px;height:72px"><div class="t">AI agent (triage-bot)</div><div class="d">works on its own; holds no stored keys</div></div>
-<div class="box solid" style="left:880px;top:168px;width:672px;height:72px"><div class="t">App or agent (desk-agent)</div><div class="d">acts for Alice; authenticates as itself; holds none of her passwords or keys</div></div>
+<div class="box " style="left:40px;top:72px;width:230px;height:88px;"><div class="t">Agent platform</div><div class="d">Claude, Defakto or your own</div></div>
+<div class="box " style="left:40px;top:700px;width:230px;height:88px;"><div class="t">Your identity provider</div><div class="d">Okta, Entra ID or your own · Alice signs in once</div></div>
+<div class="box " style="left:350px;top:72px;width:200px;height:88px;"><div class="t">triage-bot</div><div class="d">an agent on its own</div></div>
+<div class="box " style="left:350px;top:700px;width:200px;height:88px;"><div class="t">desk-agent</div><div class="d">an app acting for Alice</div></div>
 
-<div class="box " style="left:48px;top:336px;width:300px;height:76px"><div class="t">Your policy engine:</div><div class="d">OPA, Cedar… via AuthZEN</div></div>
-<div class="box key" style="left:48px;top:434.5px;width:300px;height:76px"><div class="t">HashiCorp Vault</div><div class="d">secrets and SSH CA</div></div>
-<div class="box " style="left:48px;top:533px;width:300px;height:76px"><div class="t">OpenBao</div><div class="d">secrets and SSH CA</div></div>
-<div class="box " style="left:48px;top:631.5px;width:300px;height:76px"><div class="t">Keycloak</div><div class="d">identity provider</div></div>
-<div class="box " style="left:48px;top:730px;width:300px;height:76px"><div class="t">Ory Hydra</div><div class="d">OAuth server</div></div>
-
-<div class="grp" style="left:1252px;top:336px;width:300px;height:470px"></div>
-<div class="cap" id="grpcap" style="left:1268px;top:350px">Your servers and APIs</div>
-<div class="box key" style="left:1268px;top:376px;width:268px;height:91.5px"><div class="t">SSH servers</div><div class="d">trust the Vault/OpenBao SSH CA</div></div>
-<div class="box " style="left:1268px;top:483.5px;width:268px;height:91.5px"><div class="t">MCP servers</div><div class="d">check its tokens</div></div>
-<div class="box " style="left:1268px;top:591px;width:268px;height:91.5px"><div class="t">Kubernetes</div><div class="d">the API server checks its tokens</div></div>
-<div class="box " style="left:1268px;top:698.5px;width:268px;height:91.5px"><div class="t">APIs</div><div class="d">check its tokens, or the cloud's</div></div>
-
-<div class="hub" style="left:504px;top:336px;width:592px;height:470px">
+<div class="gw" id="gw" style="left:600px;top:236px;width:280px;height:340px">
   <h1>wag-gateway</h1>
-  <div class="lead">trades a signed ID for a short-lived credential</div>
-  <div class="h">What it does</div>
-  <div class="tiles"><div class="tile">Agent grants (WAG)</div><div class="tile">Person grants (ID-JAG)</div><div class="tile">Client authentication</div><div class="tile">Your rules</div><div class="tile">Replay protection</div><div class="tile">Audit log</div><div class="tile">Own signed tokens</div><div class="tile">SSH certificates</div><div class="tile">Cloud credentials</div><div class="tile">Conformance suite</div></div>
-  <div class="h">How it behaves</div>
-  <ul><li>Never forwards the grant.</li><li>Every credential is short-lived.</li><li>Your policy engine can only narrow your rules.</li><li>Fails closed on any error.</li><li>Logs which agent, or which person via which app.</li></ul>
+  <div class="p">Trades an agent's signed ID for a short-lived credential from the systems you already run</div>
+  <div class="cell">Checks the ID</div>
+  <div class="cell">Applies your rules <span>(and your policy engine: OPA, Cedar… via AuthZEN)</span></div>
+  <div class="cell">Logs who got what</div>
 </div>
+<div class="box " style="left:610px;top:620px;width:260px;height:64px;padding:0 14px"><div class="t">Your policy engine</div><div class="d">can only narrow your rules</div></div>
 
-<div class="box dash" style="left:48px;top:894px;width:552px;height:72px"><div class="t">Microsoft Entra ID</div><div class="d">through the gateway's federated credential</div></div>
-<div class="box dash" style="left:632px;top:894px;width:336px;height:72px"><div class="t">AWS IAM (STS)</div><div class="d">temporary credentials for an IAM role</div></div>
-<div class="box dash" style="left:1000px;top:894px;width:552px;height:72px"><div class="t">Google Cloud</div><div class="d">Workload Identity Federation</div></div>
+<div class="box " style="left:990px;top:236px;width:270px;height:84px;"><div class="t">AWS or Google Cloud</div><div class="d">temporary cloud credentials</div></div>
+<div class="box " style="left:990px;top:364px;width:270px;height:84px;"><div class="t">Keycloak, Entra ID<br>or Ory Hydra</div><div class="d">tokens your apps already trust</div></div>
+<div class="box " style="left:990px;top:492px;width:270px;height:84px;"><div class="t">HashiCorp Vault<br>or OpenBao</div><div class="d">an SSH certificate for Alice</div></div>
 
-<svg width="1600" height="1006" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <marker id="mg" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#64748b"/></marker><marker id="mr" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#b5532e"/></marker><marker id="md" viewBox="0 0 10 10" refX="10" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#64748b"/></marker>
-  </defs>
-  <line x1="404" y1="112" x2="404" y2="167" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="1196" y1="112" x2="1196" y2="167" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="640" y1="240" x2="640" y2="335" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="540" y1="336" x2="540" y2="241" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="960" y1="240" x2="960" y2="335" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="1120" y1="336" x2="1120" y2="241" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="1434" y1="240" x2="1434" y2="375" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <path d="M760,336 V75.4" stroke="#64748b" stroke-width="1.25" fill="none" stroke-dasharray="5 4"/>
-  <line x1="760.6" y1="76" x2="721" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
-  <path d="M840,336 V75.4" stroke="#64748b" stroke-width="1.25" fill="none" stroke-dasharray="5 4"/>
-  <line x1="839.4" y1="76" x2="879" y2="76" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
-  <line x1="504" y1="362" x2="349" y2="362" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="348" y1="386" x2="503" y2="386" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="504" y1="460.5" x2="349" y2="460.5" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="348" y1="484.5" x2="503" y2="484.5" stroke="#b5532e" stroke-width="2" marker-end="url(#mr)"/>
-  <line x1="504" y1="559" x2="349" y2="559" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="348" y1="583" x2="503" y2="583" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="504" y1="657.5" x2="349" y2="657.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="348" y1="681.5" x2="503" y2="681.5" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="504" y1="756" x2="349" y2="756" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="348" y1="780" x2="503" y2="780" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="1268" y1="529.25" x2="1097" y2="529.25" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
-  <line x1="1268" y1="636.75" x2="1097" y2="636.75" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
-  <line x1="1268" y1="744.25" x2="1097" y2="744.25" stroke="#64748b" stroke-width="1.25" stroke-dasharray="5 4" marker-end="url(#md)"/>
-  <line x1="540" y1="806" x2="540" y2="893" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="576" y1="894" x2="576" y2="807" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="764" y1="806" x2="764" y2="893" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="836" y1="894" x2="836" y2="807" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="1032" y1="806" x2="1032" y2="893" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
-  <line x1="1068" y1="894" x2="1068" y2="807" stroke="#64748b" stroke-width="1.25" marker-end="url(#mg)"/>
+<div class="box " style="left:1310px;top:72px;width:170px;height:88px;padding:0 14px"><div class="t">MCP servers</div><div class="d">APIs, Kubernetes</div></div>
+<div class="box " style="left:1310px;top:700px;width:170px;height:88px;padding:0 14px"><div class="t">SSH servers</div><div class="d">trust the Vault / OpenBao SSH CA</div></div>
+
+<svg width="1520" height="940" style="position:absolute;left:0;top:0" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="m0f9488" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#0f9488"/></marker><marker id="me8710a" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#e8710a"/></marker><marker id="m7c3aed" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#7c3aed"/></marker><marker id="m9ca3af" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0.5 L10,5 L0,9.5 z" fill="#9ca3af"/></marker></defs>
+  <path class="flow" data-pts='[[270,116],[350,116]]' d="M270,116 L350,116" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[500,160],[500,276],[600,276]]' d="M500,160 L500,262 Q500,276 514,276 L600,276" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[880,268],[990,268]]' d="M880,268 L990,268" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[990,292],[880,292]]' d="M990,292 L880,292" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[600,332],[400,332],[400,160]]' d="M600,332 L414,332 Q400,332 400,318 L400,160" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[550,116],[1310,116]]' d="M550,116 L1310,116" stroke="#0f9488" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m0f9488)"/>
+  <path class="flow" data-pts='[[270,744],[350,744]]' d="M270,744 L350,744" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[500,700],[500,536],[600,536]]' d="M500,700 L500,550 Q500,536 514,536 L600,536" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[880,520],[990,520]]' d="M880,520 L990,520" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[990,544],[880,544]]' d="M990,544 L880,544" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[600,480],[400,480],[400,700]]' d="M600,480 L414,480 Q400,480 400,494 L400,700" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[550,744],[1310,744]]' d="M550,744 L1310,744" stroke="#e8710a" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#me8710a)"/>
+  <path class="flow" data-pts='[[880,394],[990,394]]' d="M880,394 L990,394" stroke="#7c3aed" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m7c3aed)"/>
+  <path class="flow" data-pts='[[990,418],[880,418]]' d="M990,418 L880,418" stroke="#7c3aed" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m7c3aed)"/>
+  <path class="flow" data-pts='[[720,576],[720,620]]' d="M720,576 L720,620" stroke="#9ca3af" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m9ca3af)"/>
+  <path class="flow" data-pts='[[760,620],[760,576]]' d="M760,620 L760,576" stroke="#9ca3af" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#m9ca3af)"/>
 </svg>
 
-<div class="pill" id="pilltop" style="right:48px;top:14px;background:#b5532e">Managed</div>
-<div class="pill" id="pillself" style="right:48px;top:286px;background:#4f6d86">Self-hosted</div>
-<div class="pill" id="pillbot" style="right:48px;top:868px;background:#b5532e">Managed</div>
+<div class="lbl" style="left:310px;transform:translateX(-50%);text-align:center;top:88px;color:#0f9488">signed ID</div>
+<div class="lbl" style="left:310px;transform:translateX(-50%);text-align:center;top:716px;color:#e8710a">signed ID</div>
+<div class="lbl" style="left:508px;top:176px;color:#0f9488">signed ID</div>
+<div class="lbl" style="left:508px;top:666px;color:#e8710a">signed ID</div>
+<div class="lbl" style="right:1128px;text-align:right;top:176px;color:#0f9488">short-lived<br>credential</div>
+<div class="lbl" style="right:1128px;text-align:right;top:648px;color:#e8710a">short-lived<br>credential</div>
+<div class="lbl" style="left:768px;top:588px;color:#6b7280">asks</div>
+<div class="lbl" style="left:1120px;transform:translateX(-50%);text-align:center;top:88px;color:#0f9488">uses it</div>
+<div class="lbl" style="left:1120px;transform:translateX(-50%);text-align:center;top:716px;color:#e8710a">uses it</div>
 
-<div class="lbl  al" style="left:412px;top:137px"><span class="num g">1</span><span class="tx">signed ID</span></div>
-<div class="lbl r al" style="left:1204px;top:137px"><span class="num">1</span><span class="tx">signed ID naming Alice</span></div>
-<div class="lbl  ar" style="right:848px;top:131px"><span class="tx">the gateway fetches<br>their public keys</span></div>
-<div class="lbl  al" style="left:848px;top:131px"><span class="tx">the gateway fetches<br>its public keys</span></div>
-
-<div class="lbl  ar" style="right:1068px;top:254px"><span class="tx">credential<br>back</span><span class="num g">4</span></div>
-<div class="lbl  al" style="left:648px;top:254px"><span class="num g">2</span><span class="tx">presents it</span></div>
-<div class="lbl r al" style="left:968px;top:254px"><span class="num">2</span><span class="tx">presents it, then<br>an SSH public key</span></div>
-<div class="lbl r al" style="left:1128px;top:254px"><span class="num">4</span><span class="tx">credential back</span></div>
-<div class="lbl r ar" style="right:174px;top:254px"><span class="tx">uses it</span><span class="num">5</span></div>
-
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:343px"><span class="tx">allowed?</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:390px"><span class="tx">yes / no</span></div>
-<div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:441.5px"><span class="num">3</span><span class="tx">asks for a credential</span></div><div class="lbl r ac" style="left:426px;transform:translateX(-50%);top:488.5px"><span class="tx">token or SSH certificate</span></div>
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:540px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:587px"><span class="tx">token or SSH certificate</span></div>
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:638.5px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:685.5px"><span class="tx">Keycloak token</span></div>
-<div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:737px"><span class="tx">asks for a credential</span></div><div class="lbl  ac" style="left:426px;transform:translateX(-50%);top:784px"><span class="tx">Hydra token</span></div>
-
-<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:495.25px"><span class="tx">fetch the gateway's<br>public keys</span></div>
-<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:602.75px"><span class="tx">fetch the gateway's<br>public keys</span></div>
-<div class="lbl  ac" style="left:1174px;transform:translateX(-50%);top:710.25px"><span class="tx">fetch the gateway's<br>public keys</span></div>
-
-<div class="lbl  ar" style="right:1068px;top:835px"><span class="tx">its federated<br>credential</span></div><div class="lbl  al" style="left:584px;top:835px"><span class="tx">Entra token</span></div>
-<div class="lbl  ar" style="right:844px;top:835px"><span class="tx">web identity<br>token it signs</span></div><div class="lbl  al" style="left:844px;top:835px"><span class="tx">temporary<br>credentials</span></div>
-<div class="lbl  ar" style="right:576px;top:835px"><span class="tx">JWT it signs</span></div><div class="lbl  al" style="left:1076px;top:835px"><span class="tx">short-lived<br>token</span></div>
+<div class="legend">
+  <div><i style="background:#0f9488"></i><span><b>Agent on its own.</b> Its platform vouches for it; it gets cloud credentials, or the gateway's own token for an MCP server or API.</span></div>
+  <div><i style="background:#e8710a"></i><span><b>Agent for a person.</b> Alice signs in once at your identity provider; desk-agent gets an SSH certificate for her.</span></div>
+  <div><i style="background:#7c3aed"></i><span><b>Or plug into the identity you already run.</b> For an agent on its own, the credential can be a Keycloak, Entra ID or Hydra token.</span></div>
+</div>
 </body></html>
