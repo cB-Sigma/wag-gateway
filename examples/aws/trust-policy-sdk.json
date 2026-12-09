@@ -20,6 +20,11 @@
           "wag.example.com:sub": "demo:wimse://agents.example.com/issuers/iss_demo/agent/*"
         }
       }
+    },
+    {
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "sts:SetSourceIdentity"
     }
   ]
 }

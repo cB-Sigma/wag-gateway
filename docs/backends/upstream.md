@@ -165,6 +165,11 @@ request and refuses the token. Either:
 - list them in the backend's `extra_scopes_allowed`. Every token from this backend, for people too, then carries them,
   and the gateway reports them in the token response.
 
+`extra_scopes_allowed` applies to every policy on the backend and is not checked against the grant. It is only for
+scopes the upstream adds on its own: configuration refuses an extra scope that a policy on the backend allows or caps
+with `upstream_scope` (that scope must come from the grant), and refuses `offline_access` (the gateway never returns
+refresh tokens).
+
 ### Ory Hydra
 
 Hydra issues a token whose `sub` is the assertion's `sub` (`person@corp:alice`) when it has a trust relationship for

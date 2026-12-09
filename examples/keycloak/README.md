@@ -44,7 +44,7 @@ Keycloak 26.6 has this built in. Nothing is enabled with feature flags.
 - **People** are linked the same way, with `userId` = `person@<identity provider>:<user>`: `alice` is linked as
   `person@corp:alice`; `bob` exists but has no link, so Keycloak refuses him. The gateway's `keycloak-people` policy
   sets `params.upstream_scope` (required for people) and the client `desk-agent` authenticates with
-  `client_secret_basic` (a random secret that `../common/setup.sh` writes to `../common/desk-agent-secret`; not committed). The identity provider is a mock:
+  `client_secret_basic` (a random secret that `../common/setup.sh` writes to `../common/client-secret`; not committed). The identity provider is a mock:
   `wag mint-idjag` signs its ID-JAGs, with keys from `../common/setup.sh`.
 - The client's default scopes are `basic` and `profile`. The policy allows `profile`, so the gateway doesn't warn
   about scopes it didn't grant. Keycloak adds default client scopes (those with "Include in token scope" on, such as

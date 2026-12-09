@@ -273,14 +273,11 @@ func (b *Backend) scopeToSend(req *backend.Request) ([]string, bool, error) {
 			}
 		}
 		if len(sent) == 0 {
-			// Configuration makes the policy's default scopes overlap
-			// upstream_scope, so this is the client's request, unless
-			// nothing was granted at all (a policy with no default scope).
-			actor := wag.ActorClient
-			if len(req.Scopes) == 0 {
-				actor = wag.ActorAdministrator
-			}
-			return nil, true, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: actor,
+			// Every granted scope passed the policy, yet none may go to the
+			// upstream: the policy allows (or the grant's scope claim
+			// carries) scopes its upstream_scope does not cover. That is
+			// the administrator's configuration to fix, not the client's.
+			return nil, true, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: wag.ActorAdministrator,
 				Description: "none of the granted scopes may be requested from the downstream identity system",
 				Err:         fmt.Errorf("upstream: policy %q: granted %v, upstream_scope %v", req.Policy, req.Scopes, ceiling)}
 		}
@@ -465,3 +462,6 @@ func randomID() string {
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
+
+// ExtraScopes returns extra_scopes_allowed (for configuration checks).
+func (b *Backend) ExtraScopes() []string { return b.cfg.ExtraScopesAllowed }

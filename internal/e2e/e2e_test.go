@@ -37,6 +37,12 @@ type env struct {
 
 func setup(t *testing.T, extra string) *env {
 	t.Helper()
+	return setupLog(t, extra, io.Discard)
+}
+
+// setupLog is setup with the gateway's log written to w.
+func setupLog(t *testing.T, extra string, w io.Writer) *env {
+	t.Helper()
 	wip, err := mockissuer.New(wipIss, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +77,7 @@ policies:
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	rt, err := config.Build(context.Background(), f, slog.New(slog.NewTextHandler(w, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

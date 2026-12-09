@@ -98,7 +98,7 @@ func TestCredentials(t *testing.T) {
 	}
 	f := (*got)[0]
 	if f.Get("Action") != "AssumeRoleWithWebIdentity" || f.Get("RoleArn") != role || f.Get("DurationSeconds") != "900" ||
-		f.Get("RoleSessionName") != SessionName(r) || f.Get("Policy") == "" ||
+		f.Get("RoleSessionName") != mustSessionName(t, r) || f.Get("Policy") == "" ||
 		f.Get("PolicyArns.member.1.arn") != "arn:aws:iam::aws:policy/ReadOnlyAccess" {
 		t.Fatalf("STS request: %v", f)
 	}
@@ -269,6 +269,8 @@ func TestNewValidation(t *testing.T) {
 		{RoleARN: "role"},
 		{Output: "both"},
 		{SessionTags: []string{"email"}},
+		{SessionTags: []string{"subject"}},
+		{SessionTags: []string{"user", "policy", "user"}},   // duplicates would repeat transitive_tag_keys
 		{STSEndpoint: "https://sts.attacker.example"},       // not AWS: tokens sent there would be exchangeable
 		{STSEndpoint: "https://my-bucket.s3.amazonaws.com"}, // AWS, but not STS: customer-controlled
 		{STSEndpoint: "https://abc.execute-api.us-east-1.amazonaws.com"},
@@ -296,7 +298,7 @@ func TestNewValidation(t *testing.T) {
 
 func TestSessionName(t *testing.T) {
 	r := req()
-	n := SessionName(r)
+	n := mustSessionName(t, r)
 	if !strings.HasPrefix(n, "acme@agent_011.") || len(n) != len("acme@agent_011.")+16 {
 		t.Fatal(n)
 	}
@@ -307,7 +309,7 @@ func TestSessionName(t *testing.T) {
 			for _, id := range []string{"", "agent_1", "agent with spaces", strings.Repeat("x", 80)} {
 				r := req()
 				r.Registration, r.Agent.Subject, r.Grant.AgentID = reg, sub, id
-				n := SessionName(r)
+				n := mustSessionName(t, r)
 				key := reg + "|" + sub
 				if len(n) > 64 || len(n) < 2 || sessionChar.MatchString(n) {
 					t.Fatalf("invalid session name %q", n)
@@ -321,7 +323,7 @@ func TestSessionName(t *testing.T) {
 	}
 	a, b := req(), req()
 	b.Agent.Subject = "other"
-	if SessionName(a) == SessionName(b) {
+	if mustSessionName(t, a) == mustSessionName(t, b) {
 		t.Fatal("two agents with the same agent_id share a session name")
 	}
 }
@@ -358,5 +360,271 @@ func TestChinaRegionEndpoint(t *testing.T) {
 	b, err := New("aws", Config{Region: "cn-north-1"}, "https://wag.example.com", ks)
 	if err != nil || b.cfg.STSEndpoint != "https://sts.cn-north-1.amazonaws.com.cn" {
 		t.Fatal(b.cfg.STSEndpoint, err)
+	}
+}
+
+func mustSessionName(t *testing.T, r *backend.Request) string {
+	t.Helper()
+	n, err := SessionName(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+const peopleRole = "arn:aws:iam::123456789012:role/people"
+
+func personReq() *backend.Request {
+	return &backend.Request{
+		Person: &backend.Person{User: "alice", IdentityProvider: "corp", Issuer: "https://idp.example.com", Subject: "00u-alice",
+			ClientID: "desk-agent"},
+		Policy: "people-aws", Resource: "https://aws.example", TTL: 20 * time.Minute,
+		Params: map[string]string{"aws_role_arn": peopleRole},
+	}
+}
+
+func TestPersonCredentials(t *testing.T) {
+	srv, got := fakeSTS(t, 200, okBody(time.Now().Add(20*time.Minute)))
+	b, ks := newBackend(t, Config{RoleARN: role,
+		SessionTags: []string{"user", "client", "identity_provider", "policy", "workspace", "agent_id"}}, srv)
+	if !b.SupportsPeople() || b.PeopleParam() != "aws_role_arn" || !backend.SupportsPeople(b) {
+		t.Fatal("the aws backend serves people and needs params.aws_role_arn for them")
+	}
+	r := personReq()
+	tok, err := b.Issue(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := (*got)[0]
+	if f.Get("RoleArn") != peopleRole || f.Get("DurationSeconds") != "1200" || f.Get("RoleSessionName") != mustSessionName(t, r) ||
+		!strings.HasPrefix(f.Get("RoleSessionName"), "alice+desk-agent.") {
+		t.Fatalf("STS request: %v", f)
+	}
+	c := claims(t, ks, f.Get("WebIdentityToken"))
+	act, _ := c["act"].(map[string]any)
+	if c["sub"] != "person@corp:alice" || c["iss"] != "https://wag.example.com" || c["aud"] != "sts.amazonaws.com" ||
+		c["subject_type"] != "person" || c["client_id"] != "desk-agent" || act["sub"] != "desk-agent" ||
+		c[sourceIdentityClaim] != "alice" || c["idjag_user"] != "alice" || c["idjag_identity_provider"] != "corp" ||
+		c["idjag_iss"] != "https://idp.example.com" || c["idjag_sub"] != "00u-alice" || c["idjag_policy"] != "people-aws" ||
+		c["idjag_resource"] != "https://aws.example" {
+		t.Fatalf("claims: %v", c)
+	}
+	for k := range c {
+		if strings.HasPrefix(k, "wag_") {
+			t.Errorf("a person's token carries agent claim %s", k)
+		}
+	}
+	if fmt.Sprint(c[rolesClaim]) != "["+peopleRole+"]" || c[durationClaim] != float64(1200) || c[sessionNameClaim] != f.Get("RoleSessionName") {
+		t.Fatalf("binding claims: %v", c)
+	}
+	tags := c[tagsClaim].(map[string]any)["principal_tags"].(map[string]any)
+	if len(tags) != 4 || fmt.Sprint(tags["wag_user"]) != "[alice]" || fmt.Sprint(tags["wag_client"]) != "[desk-agent]" ||
+		fmt.Sprint(tags["wag_identity_provider"]) != "[corp]" || fmt.Sprint(tags["wag_policy"]) != "[people-aws]" {
+		t.Fatalf("tags: %v", tags)
+	}
+	if tok.Extra["aws_role_arn"] != peopleRole || tok.ExpiresIn > 20*time.Minute {
+		t.Fatalf("token: %+v", tok)
+	}
+
+	// An agent's token is unchanged: no person claims, no source identity,
+	// and person-only tags are left out.
+	ar := req()
+	ar.TTL = 20 * time.Minute
+	if _, err := b.Issue(context.Background(), ar); err != nil {
+		t.Fatal(err)
+	}
+	ac := claims(t, ks, (*got)[1].Get("WebIdentityToken"))
+	if ac["sub"] != "acme:wimse://wip/agent/agent_011" || ac["subject_type"] != nil || ac[sourceIdentityClaim] != nil || ac["act"] != nil {
+		t.Fatalf("agent claims: %v", ac)
+	}
+	atags := ac[tagsClaim].(map[string]any)["principal_tags"].(map[string]any)
+	if atags["wag_user"] != nil || atags["wag_client"] != nil || fmt.Sprint(atags["wag_workspace"]) != "[wrkspc_1]" {
+		t.Fatalf("agent tags: %v", atags)
+	}
+}
+
+func TestPersonNeverGetsDefaultRole(t *testing.T) {
+	srv, got := fakeSTS(t, 200, okBody(time.Now().Add(20*time.Minute)))
+	b, _ := newBackend(t, Config{RoleARN: role}, srv)
+	r := personReq()
+	r.Params = map[string]string{}
+	if _, err := b.Issue(context.Background(), r); err == nil || !strings.Contains(err.Error(), "aws_role_arn") {
+		t.Fatalf("a person must not fall back to role_arn: %v", err)
+	}
+	if len(*got) != 0 {
+		t.Fatal("STS was called")
+	}
+}
+
+func TestPersonRequestShape(t *testing.T) {
+	srv, got := fakeSTS(t, 200, okBody(time.Now().Add(20*time.Minute)))
+	b, _ := newBackend(t, Config{RoleARN: role}, srv)
+	both := personReq()
+	both.Grant = &wag.Grant{}
+	noClient := personReq()
+	noClient.Person.ClientID = ""
+	noUser := personReq()
+	noUser.Person.User = ""
+	noIDP := personReq()
+	noIDP.Person.IdentityProvider = ""
+	badUser := personReq()
+	badUser.Person.User = "Alice Smith"
+	reqs := map[string]*backend.Request{"agent and person": both, "no client": noClient, "no user": noUser,
+		"no identity provider": noIDP, "user AWS cannot carry": badUser}
+	for _, sep := range []string{"@", ":", "+"} {
+		u := personReq()
+		u.Person.User = "al" + sep + "ice"
+		reqs["user with "+sep] = u
+		i := personReq()
+		i.Person.IdentityProvider = "co" + sep + "rp"
+		reqs["identity provider with "+sep] = i
+	}
+	for name, r := range reqs {
+		if _, err := b.Issue(context.Background(), r); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if len(*got) != 0 {
+		t.Fatal("STS was called")
+	}
+}
+
+func TestPersonSTSRefusal(t *testing.T) {
+	// The role's trust policy refuses this person (sub condition, missing
+	// sts:SetSourceIdentity or sts:TagSession): invalid_grant, administrator.
+	srv, _ := fakeSTS(t, 403, `<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized</Message></Error></ErrorResponse>`)
+	b, _ := newBackend(t, Config{RoleARN: role}, srv)
+	_, err := b.Issue(context.Background(), personReq())
+	var be *backend.Error
+	if !errors.As(err, &be) || !be.Refused {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestPersonWebIdentityTokenOutput(t *testing.T) {
+	b, ks := newBackend(t, Config{RoleARN: role, Output: OutputWebIdentityToken}, nil)
+	r := personReq()
+	tok, err := b.Issue(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := claims(t, ks, tok.AccessToken)
+	if c["sub"] != "person@corp:alice" || c[sourceIdentityClaim] != "alice" || fmt.Sprint(c[rolesClaim]) != "["+peopleRole+"]" ||
+		c[sessionNameClaim] != mustSessionName(t, r) || tok.Extra["aws_role_arn"] != peopleRole || tok.ExpiresIn != 5*time.Minute {
+		t.Fatalf("token %+v claims %v", tok, c)
+	}
+}
+
+func TestPersonSessionName(t *testing.T) {
+	r := personReq()
+	n := mustSessionName(t, r)
+	if n != "alice+desk-agent.7d50cc202c698798" { // as in docs/backends/aws.md
+		t.Fatal(n)
+	}
+	r.Person.ClientID = "https://client.example.com/app/client.json"
+	if n := mustSessionName(t, r); !strings.HasPrefix(n, "alice+client-example-com-ap.") {
+		t.Fatalf("URL client: %q", n)
+	}
+	// The client part never holds '.', the hash separator: a pattern like
+	// alice+desk-agent.* does not match another client that starts with
+	// "desk-agent." (the name is still for display, not for conditions).
+	r.Person.ClientID = "https://desk-agent.evil.com/app.json"
+	if n := mustSessionName(t, r); strings.HasPrefix(n, "alice+desk-agent.") || n != "alice+desk-agent-evil-com-a."+n[len(n)-16:] {
+		t.Fatalf("dotted client: %q", n)
+	}
+	// Two people, or one person through two clients or identity providers,
+	// never share a name, however long or odd the parts; and no name is
+	// an agent's.
+	seen := map[string]string{}
+	for _, user := range []string{"a", "alice", "alice2", strings.Repeat("u", 64), strings.Repeat("u", 63) + "v"} {
+		for _, idp := range []string{"corp", "other"} {
+			for _, client := range []string{"desk-agent", "desk agent", "https://client.example.com/a", "https://client.example.com/b",
+				"https://" + strings.Repeat("c", 100) + "/x", "https://" + strings.Repeat("c", 100) + "/y", "ü", "?"} {
+				r := personReq()
+				r.Person.User, r.Person.IdentityProvider, r.Person.ClientID = user, idp, client
+				n := mustSessionName(t, r)
+				if len(n) > 64 || len(n) < 2 || sessionChar.MatchString(n) || !strings.Contains(n, "+") {
+					t.Fatalf("invalid session name %q", n)
+				}
+				clientPart := n[strings.Index(n, "+")+1 : len(n)-16]
+				if strings.Count(clientPart, ".") > 1 || (clientPart != "" && !strings.HasSuffix(clientPart, ".")) {
+					t.Fatalf("client part of %q holds the hash separator", n)
+				}
+				key := user + "|" + idp + "|" + client
+				if other, ok := seen[n]; ok && other != key {
+					t.Fatalf("%s and %s share %q", other, key, n)
+				}
+				seen[n] = key
+			}
+		}
+	}
+	if strings.Contains(mustSessionName(t, req()), "+") {
+		t.Fatal("an agent's session name looks like a person's")
+	}
+}
+
+func TestSourceIdentity(t *testing.T) {
+	for user, want := range map[string]string{"alice": "alice", "a": "a+", "j.doe_2-x": "j.doe_2-x", strings.Repeat("u", 64): strings.Repeat("u", 64)} {
+		got, err := SourceIdentity(&backend.Person{User: user})
+		if err != nil || got != want {
+			t.Errorf("%q: %q %v", user, got, err)
+		}
+	}
+	for _, user := range []string{"", "alice smith", "alice:x", "ü", strings.Repeat("u", 257)} {
+		if got, err := SourceIdentity(&backend.Person{User: user}); err == nil {
+			t.Errorf("%q accepted as %q", user, got)
+		}
+	}
+}
+
+func TestPersonTagsFailClosed(t *testing.T) {
+	b, _ := newBackend(t, Config{RoleARN: role, SessionTags: []string{"client"}}, nil)
+	r := personReq()
+	r.Person.ClientID = "https://client.example.com/app?x=1"
+	if _, err := b.webIdentityToken(r, peopleRole, time.Minute); err == nil || !strings.Contains(err.Error(), "person's client") {
+		t.Fatalf("a client AWS cannot carry must be refused, not rewritten: %v", err)
+	}
+	r.Person.ClientID = "https://client.example.com/app.json"
+	if _, err := b.webIdentityToken(r, peopleRole, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPersonTransitiveTags(t *testing.T) {
+	b, ks := newBackend(t, Config{RoleARN: role, SessionTags: []string{"user", "client", "workspace"}, TransitiveTags: true}, nil)
+	b.cfg.Output = OutputWebIdentityToken
+	tok, err := b.Issue(context.Background(), personReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := claims(t, ks, tok.AccessToken)[tagsClaim].(map[string]any)
+	if fmt.Sprint(tc["transitive_tag_keys"]) != "[wag_user wag_client]" || len(tc["principal_tags"].(map[string]any)) != 2 {
+		t.Fatalf("tags claim %v", tc)
+	}
+}
+
+func TestPersonAgentOnlyTags(t *testing.T) {
+	// session_tags naming only agents' attributes leave people's tokens
+	// without a tags claim (the role then needs no sts:TagSession for them).
+	b, ks := newBackend(t, Config{RoleARN: role, Output: OutputWebIdentityToken,
+		SessionTags: []string{"workspace", "agent_id", "registration", "tenant"}}, nil)
+	tok, err := b.Issue(context.Background(), personReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := claims(t, ks, tok.AccessToken); c[tagsClaim] != nil {
+		t.Fatalf("tags for a person: %v", c[tagsClaim])
+	}
+}
+
+func TestPersonWebIdentityTokenRefusesSessionPolicy(t *testing.T) {
+	b, _ := newBackend(t, Config{RoleARN: role, Output: OutputWebIdentityToken}, nil)
+	for k, v := range map[string]string{"aws_session_policy": `{"Version":"2012-10-17","Statement":[]}`,
+		"aws_policy_arns": "arn:aws:iam::aws:policy/ReadOnlyAccess"} {
+		r := personReq()
+		r.Params[k] = v
+		if _, err := b.Issue(context.Background(), r); err == nil {
+			t.Errorf("%s accepted for a person with output: web_identity_token", k)
+		}
 	}
 }

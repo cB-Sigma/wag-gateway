@@ -395,14 +395,14 @@ func TestExtraScopesAllowed(t *testing.T) {
 	}
 }
 
-// Nothing granted (a policy without default scopes) is the administrator's
-// to fix; a requested scope outside upstream_scope is the client's.
+// Every granted scope passed the policy, so an empty intersection with
+// upstream_scope is the administrator's configuration to fix.
 func TestEmptyIntersectionActor(t *testing.T) {
 	ks, _ := signing.Generate("ES256")
 	b, _ := New("kc", Config{TokenEndpoint: "https://kc/t", ClientID: "gw", ClientAuth: AuthNone}, "https://wag.example.com", ks, false)
 	r := personReq(map[string]string{"upstream_scope": "profile"})
 	r.Scopes = []string{"read"}
-	if e := backend.ToOAuth(func() error { _, err := b.Issue(context.Background(), r); return err }()); e.Code != wag.CodeInvalidScope || e.Actor != wag.ActorClient {
+	if e := backend.ToOAuth(func() error { _, err := b.Issue(context.Background(), r); return err }()); e.Code != wag.CodeInvalidScope || e.Actor != wag.ActorAdministrator {
 		t.Fatalf("%+v", e)
 	}
 	r.Scopes = nil

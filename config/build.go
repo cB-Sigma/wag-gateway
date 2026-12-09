@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -296,7 +297,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	byRole := map[string][]*policy.Rule{}
 	for _, r := range engine.Rules() {
 		if ab, ok := backends[r.Backend].(awsRoles); ok {
-			k := strings.ToLower(ab.RoleFor(r.Params)) // IAM role names are case-insensitive
+			k := roleKey(ab.RoleFor(r.Params))
 			byRole[k] = append(byRole[k], r)
 		}
 	}
@@ -311,10 +312,34 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 			return nil, fmt.Errorf("config: role %s is reached by %d policies and some narrow it with a session policy; an agent could ask for the other policy instead. Give each policy its own role, or set session_tags: [policy] on every aws backend involved and condition the role's trust policy on aws:RequestTag/wag_policy", role, len(rs))
 		}
 	}
+	// People and agents never share a role: a trust policy that admits one
+	// would otherwise be one condition away from admitting the other, and a
+	// role's permissions are written for one kind. A backend's role_arn is
+	// an agents' role (people never fall back to it).
+	type awsDefault interface{ DefaultRole() string }
+	agentRoles := map[string]string{} // lower-cased role -> where
+	for name, b := range backends {
+		if ab, ok := b.(awsDefault); ok && ab.DefaultRole() != "" {
+			agentRoles[roleKey(ab.DefaultRole())] = "role_arn of backend " + name
+		}
+	}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok && !r.IsPerson() {
+			agentRoles[roleKey(ab.RoleFor(r.Params))] = "agent policy " + r.Name
+		}
+	}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok && r.IsPerson() {
+			if where, shared := agentRoles[roleKey(ab.RoleFor(r.Params))]; shared {
+				return nil, fmt.Errorf("config: policy %q for people uses role %s, which is also the %s; give people their own roles", r.Name, ab.RoleFor(r.Params), where)
+			}
+		}
+	}
 
-	// A federated token acts as the agent's principal everywhere in its
-	// workload identity pool, including generateAccessToken on service
-	// accounts that impersonating backends rely on: never both in one pool.
+	// A federated token acts as the agent's (or person's) principal
+	// everywhere in its workload identity pool, including generateAccessToken
+	// on service accounts that impersonating backends rely on: never both in
+	// one pool, whether the backends serve agents, people or both.
 	type gcpPool interface {
 		Pool() string
 		ReturnsFederatedToken() bool
@@ -373,6 +398,17 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 			err := upstream.ScopeWithin(r.Params, r.Scopes.Allowed, "the policy's scopes.allowed")
 			if err == nil {
 				err = upstream.DefaultsOverlap(r.Params, r.Scopes.Default)
+			}
+			// extra_scopes_allowed is for scopes the upstream adds on its own
+			// (profile, email), never for scopes a policy grants: those
+			// must come only from the grant, through upstream_scope.
+			for _, x := range ub.ExtraScopes() {
+				if err == nil && (slices.Contains(r.Scopes.Allowed, x) || slices.Contains(wag.SplitScope(r.Params["upstream_scope"]), x)) {
+					err = fmt.Errorf("backend %q lists %q in extra_scopes_allowed, but this policy grants it; extra scopes are only for scopes the upstream adds on its own", r.Backend, x)
+				}
+				if err == nil && x == "offline_access" {
+					err = fmt.Errorf("backend %q lists offline_access in extra_scopes_allowed; the gateway never returns refresh tokens, so do not accept it", r.Backend)
+				}
 			}
 			if cs := ub.ConfigScope(); err == nil && cs != nil && !r.IsPerson() {
 				err = upstream.ScopeWithin(r.Params, cs, "the backend's scope")
@@ -506,3 +542,19 @@ const shutdownTimeout = 10 * time.Second
 
 // ShutdownTimeout is exported for the command.
 func ShutdownTimeout() time.Duration { return shutdownTimeout }
+
+// roleKey identifies an IAM role for comparisons: the account and the role
+// name (the last path segment), lower-cased. Role names are unique per
+// account whatever their path, and case-insensitively, so two ARNs that
+// differ only in partition, path or case name the same role here.
+func roleKey(arn string) string {
+	parts := strings.SplitN(arn, ":", 6) // arn:partition:iam::account:role/path/name
+	if len(parts) != 6 {
+		return strings.ToLower(arn)
+	}
+	name := parts[5]
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.ToLower(parts[4] + ":" + name)
+}

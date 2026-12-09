@@ -79,7 +79,8 @@ failure: each refuses the request. Infrastructure failures return `temporarily_u
 - **People are linked explicitly** by subject at a named identity provider. Email links need `trust_email` on the
   identity provider and `email_verified: true` in the grant. An unlinked person is refused without saying whether the
   person exists.
-- **Tokens for people cannot be mistaken for agents' tokens.** `sub` is a local user name, which never contains `:`.
+- **Tokens for people cannot be mistaken for agents' tokens.** `sub` is a local user name, which never contains `:`
+  (AWS: `person@<identity provider>:<user>`; `@` is never in a registration name).
   `act` names the client. `protectedresource` refuses these tokens unless `AcceptPeople` is set. Only backends that
   support people can serve policies for people.
 

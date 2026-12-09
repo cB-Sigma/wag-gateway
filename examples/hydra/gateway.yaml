@@ -61,7 +61,7 @@ identity_providers:
 clients:
   - client_id: desk-agent
     auth_method: client_secret_basic
-    secret_file: /common/desk-agent-secret
+    secret_file: /common/client-secret
 users:
   - name: alice
     links: [{identity_provider: corp, subject: 00u-alice}]

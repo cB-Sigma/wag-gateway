@@ -29,8 +29,8 @@ mint_idjag() {
 # (client_secret_basic; wag redeem reads the secret from the file setup.sh
 # generated, so it never appears in a command line)
 get_person_token() {
-  [ -s "$COMMON/desk-agent-secret" ] || { echo "FAIL: run ../common/setup.sh first (no desk-agent-secret)"; exit 1; }
-  get_token "$1" -client-id "$CLIENT" -client-secret-file "$COMMON/desk-agent-secret"
+  [ -s "$COMMON/client-secret" ] || { echo "FAIL: run ../common/setup.sh first (no client-secret)"; exit 1; }
+  get_token "$1" -client-id "$CLIENT" -client-secret-file "$COMMON/client-secret"
 }
 
 # get_token RESOURCE [extra wag redeem flags]: presents grant.jwt at the gateway,
