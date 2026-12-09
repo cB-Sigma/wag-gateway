@@ -101,14 +101,14 @@ func resourceProps(dec *policy.Decision, person *people.User) map[string]any {
 	if res := dec.Rule.Params["ssh_resource"]; res != "" && res == dec.Resource {
 		// The most /ssh/sign will sign: a request there can only narrow the
 		// principals, and the lifetime is the policy's.
-		var principals []string
+		list := strings.Split(dec.Rule.Params["ssh_principals"], ",")
 		if person != nil {
-			principals = slices.Clone(person.SSHPrincipals)
-		} else {
-			for _, p := range strings.Split(dec.Rule.Params["ssh_principals"], ",") {
-				if p = strings.TrimSpace(p); p != "" && !slices.Contains(principals, p) {
-					principals = append(principals, p)
-				}
+			list = person.SSHPrincipals
+		}
+		var principals []string // in order, without duplicates, as /ssh/sign signs them
+		for _, p := range list {
+			if p = strings.TrimSpace(p); p != "" && !slices.Contains(principals, p) {
+				principals = append(principals, p)
 			}
 		}
 		ttl := sshcert.DefaultTTL

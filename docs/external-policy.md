@@ -74,7 +74,8 @@ policies:
   Then at each `/ssh/sign`, with `action.name` `sign_ssh_certificate`, the same subject, `grant_type` and
   `resource.properties.backend` (the policy's backend; the CA is `params.ssh_backend`), and the exact principals and
   lifetime of the certificate about to be signed. A "no" there is `403 access_denied`; a PDP that can't be reached
-  is `503`. The lifetime counts down with the access token, so these decisions are rarely cached.
+  is `503`. With `cache_ttl`, an identical `/ssh/sign` request (same principals and lifetime) reuses a cached "yes".
+  The lifetime is the policy's `ssh_ttl`, shortened only when the access token has less time left.
 - **Load:** the gateway waits on at most `max_concurrent` requests (default 64) to one PDP at a time. A request that gets no slot
   within `timeout` is refused like an unreachable PDP. With `cache_ttl`, identical requests in flight share one
   answer. A call is cancelled as soon as no request is waiting for it, so clients that hang up don't keep the PDP
@@ -117,7 +118,7 @@ For a person (ID-JAG), the subject is the local user, with the identity provider
 ```
 
 `idp_issuer` and `idp_subject` are the person's identity at the identity provider: its `iss` and `sub`, as the
-provider sends them (a provider that uses email addresses as `sub` puts one here). `linked_by` says how that
+provider sends them, with `tenant` when the provider has tenants (always, for Entra: the tenant id) (a provider that uses email addresses as `sub` puts one here). `linked_by` says how that
 identity was linked to the local user: `subject` (a `users[].links` subject) or `email` (a verified email address;
 the address itself is never sent). For the Entra token exchange, `idp_subject` is the user's object id, repeated as
 `entra_oid`, and `entra_azp` is the application the person signed in to. `entra_azp` is sent only when the token is

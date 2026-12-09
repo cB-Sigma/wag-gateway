@@ -22,7 +22,8 @@ requests after it. Use `###` and below inside a section. Changes not yet release
   configuration change between issuing the token and signing could sign principals the PDP never saw.
 - External policy: a person's identity at the identity provider (`idp_issuer`, `idp_subject`, and `linked_by`:
   `subject` or `email`) is in the request and the cache key, so a decision is never reused for another identity
-  linked to the same user. The same subject is sent at issuance and at `/ssh/sign`. `context.max_token_ttl` gives the longest lifetime the credential may have, which differs
+  linked to the same user. The same subject is sent at issuance and at `/ssh/sign` (except `entra_azp`, known only
+  at issuance). `context.max_token_ttl` gives the longest lifetime the credential may have, which differs
   from `token_ttl` for backends whose downstream system sets it.
 - External policy: an `external_policies` entry that no policy uses stops the gateway from starting (it is most
   likely a forgotten `external_policy`). **This can refuse a configuration that started before.**

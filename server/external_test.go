@@ -27,7 +27,7 @@ import (
 func TestResourcePropsSSH(t *testing.T) {
 	rule := &policy.Rule{Name: "shell", Backend: "default", Params: map[string]string{
 		"ssh_backend": "vault-ssh", "ssh_resource": "https://ssh.example.com", "vault_role": "r"}}
-	alice := &people.User{Name: "alice", SSHPrincipals: []string{"alice", "deploy"}}
+	alice := &people.User{Name: "alice", SSHPrincipals: []string{"alice", "deploy", "alice"}}
 	p := resourceProps(&policy.Decision{Rule: rule, Resource: "https://ssh.example.com"}, alice)
 	if fmt.Sprint(p["ssh_principals"]) != "[alice deploy]" || p["ssh_ttl"] != int64(300) {
 		t.Fatalf("%v", p)
