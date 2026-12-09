@@ -1,0 +1,26 @@
+# wag-gateway + HashiCorp Vault (dev mode). See README.md.
+name: wag-example-vault
+
+services:
+  gateway:
+    image: ${WAG_IMAGE:-ghcr.io/cb-sigma/wag-gateway:latest}
+    command: ["serve", "-config", "/example/gateway.yaml"]
+    volumes: ["./:/example:ro", "../common:/common:ro"]
+    ports: ["8080:8080"]
+
+  vault:
+    image: hashicorp/vault:1.21
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: example-root-token   # dev mode only; never in production
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    cap_add: [IPC_LOCK]
+    ports: ["8200:8200"]
+
+  vault-setup:
+    image: hashicorp/vault:1.21
+    entrypoint: ["sh", "/example/vault-setup.sh"]
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: example-root-token
+    volumes: ["./:/example:ro"]
+    depends_on: [vault, gateway]

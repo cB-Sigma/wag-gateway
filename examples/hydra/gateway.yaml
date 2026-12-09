@@ -1,0 +1,37 @@
+# wag-gateway in front of Ory Hydra: the gateway checks the grant and its
+# policy, then gets a Hydra token for the agent with the jwt-bearer grant.
+issuer: http://localhost:8080
+listen: ":8080"
+insecure_dev: true            # http URLs and a generated signing key; local examples only
+signing:
+  generate: true
+
+issuers:
+  # wag-gateway's mock issuer, in the format Anthropic documents for Claude
+  # Managed Agents (keys from ../common/setup.sh). Not Anthropic's issuer.
+  - name: demo
+    issuer: https://agents.example.com/issuers/iss_demo
+    keys:
+      jwks_file: /common/issuer-jwks.json
+
+backends:
+  - name: default
+    type: jwt
+  - name: hydra
+    type: hydra
+    config:
+      token_endpoint: http://hydra:4444/oauth2/token
+      grant: jwt_bearer
+      client_id: wag-gateway
+      client_secret_file: /example/secrets/client-secret
+      assertion:
+        audience: http://localhost:4444/oauth2/token   # Hydra's token endpoint under its public issuer
+
+policies:
+  - name: tickets-api
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://tickets.example.test]   # an API that trusts Hydra's tokens
+    scopes: {allowed: [tickets:read], default: [tickets:read]}
+    backend: hydra
+    token_ttl: 5m

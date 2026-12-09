@@ -1,0 +1,34 @@
+# wag-gateway issuing its own JWT access tokens (RFC 9068) for an MCP server.
+issuer: http://localhost:8080
+listen: ":8080"
+insecure_dev: true            # http URLs and a generated signing key; local examples only
+signing:
+  generate: true
+
+issuers:
+  # wag-gateway's mock issuer, in the format Anthropic documents for Claude
+  # Managed Agents (keys from ../common/setup.sh). Not Anthropic's issuer.
+  - name: demo
+    issuer: https://agents.example.com/issuers/iss_demo
+    keys:
+      jwks_file: /common/issuer-jwks.json
+
+backends:
+  - name: default
+    type: jwt
+
+policies:
+  - name: tickets-mcp
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [http://localhost:9000/mcp]
+    scopes: {allowed: [tickets:read], default: [tickets:read]}
+    backend: default
+    token_ttl: 5m
+  # Another resource the same agent may use; its tokens must not work at the MCP server.
+  - name: other-api
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://other-api.example.test]
+    backend: default
+    token_ttl: 5m

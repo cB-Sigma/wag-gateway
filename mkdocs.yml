@@ -79,6 +79,7 @@ nav:
       - How it works: how-it-works.md
       - Quick start: quickstart.md
       - Configuration: configuration.md
+      - Integration examples: examples.md
   - Platforms:
       - Claude Managed Agents: guides/claude-managed-agents.md
       - Claude Tag: guides/claude-tag.md

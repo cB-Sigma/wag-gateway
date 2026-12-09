@@ -1,0 +1,43 @@
+# wag-gateway signing SSH certificates for agents with Vault's SSH CA.
+issuer: http://localhost:8080
+listen: ":8080"
+insecure_dev: true            # http URLs and a generated signing key; local examples only
+signing:
+  generate: true
+
+issuers:
+  # wag-gateway's mock issuer, in the format Anthropic documents for Claude
+  # Managed Agents (keys from ../common/setup.sh). Not Anthropic's issuer.
+  - name: demo
+    issuer: https://agents.example.com/issuers/iss_demo
+    keys:
+      jwks_file: /common/issuer-jwks.json
+
+backends:
+  - name: default
+    type: jwt
+  - name: vault-ssh
+    type: vault
+    config:
+      address: http://vault:8200
+      mode: ssh
+      auth: {method: jwt, role: wag-gateway}   # the gateway logs in as itself
+      ssh: {mount: ssh, role: agents, max_ttl: 10m}
+
+policies:
+  - name: shell
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://ssh.example.test/sign]
+    backend: default            # the agent first gets a gateway token for the signing endpoint
+    params:
+      ssh_backend: vault-ssh
+      ssh_resource: https://ssh.example.test/sign
+      ssh_principals: deploy
+      ssh_ttl: 5m
+  # A second resource the same agent may use. Its tokens must not get certificates.
+  - name: tickets
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://tickets.example.test]
+    backend: default
