@@ -173,6 +173,11 @@ func (d *Directory) ResolveSubject(idp, subject, email string, emailVerified boo
 // identity provider, 0, normalised email)). Without the key it can't be
 // linked to an address, even by guessing.
 func (d *Directory) EmailLinkID(idp, email string) string {
+	if len(d.pseudonymKey) == 0 {
+		// New refuses email links without a key; an id with an empty key
+		// could be computed by anyone.
+		panic("people: email link id without a pseudonym key")
+	}
 	mac := hmac.New(sha256.New, d.pseudonymKey)
 	mac.Write([]byte(idp + "\x00" + normEmail(email)))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))

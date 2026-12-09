@@ -74,7 +74,7 @@ identity_providers:
     algorithms: [RS256, ES256]    # default
     # multi_tenant: true          # for an issuer shared by many tenants...
     # tenant: acme                # ...trust only grants whose tenant claim is this
-    trust_email: false            # true: users may be linked by verified email
+    trust_email: true             # users may be linked by verified email (bob below); false: by subject only
     clients: [desk-agent]         # clients that may present this provider's grants (default: any)
     scopes: [docs:read, docs:write]   # scopes its grants may carry (default: any)
     default_scope: docs:read      # granted when a grant has no scope
@@ -89,6 +89,8 @@ clients:
     keys:
       jwks_uri: https://agent.example.com/jwks.json
     algorithms: [ES256]
+
+pseudonym_key_file: /run/secrets/pseudonym-key   # needed for email links: head -c 32 /dev/urandom | base64
 
 users:
   - name: alice                   # a-z 0-9 . _ -, at most 64

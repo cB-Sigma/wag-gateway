@@ -32,8 +32,8 @@ type Person struct {
 	ClientID string
 	// SSHPrincipals are the user's SSH certificate principals.
 	SSHPrincipals []string
-	// EmailLink is the opaque id of the email link the person was resolved
-	// through (people.EmailLinkID), or "" when linked by subject; recorded
+	// EmailLink is the keyed id of the email link the person was resolved
+	// through (people.Directory.EmailLinkID), or "" when linked by subject; recorded
 	// so the link can be re-checked without carrying the address.
 	EmailLink string
 }

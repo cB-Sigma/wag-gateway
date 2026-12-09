@@ -20,11 +20,15 @@ It is now an HMAC-SHA256 keyed by a new secret, `pseudonym_key_file`, that only 
 - Create the key once and give every instance the same file, kept across restarts:
   `head -c 32 /dev/urandom | base64 > pseudonym.key; chmod 600 pseudonym.key`, then set
   `pseudonym_key_file: /path/to/pseudonym.key`. The gateway refuses to start without it when a user is linked by
-  email, and refuses a key shorter than 32 bytes or readable by group or others. It is never derived from the
-  signing key, so signing key rotation doesn't change it.
+  email, and refuses a key shorter than 32 bytes, a trivially weak one, or a file others can read or its group can
+  write. Mode `600` works; for a Kubernetes Secret volume set `defaultMode: 0400` (or `0440` with `fsGroup`), since
+  the default `0644` is refused. It is never derived from the signing key, so signing key rotation doesn't change it.
 - The ids change once. Access tokens issued by an earlier version to a person linked by email no longer get SSH
-  certificates from `/ssh/sign` (the person gets a new token). Downstream systems that stored `idjag_email_link`
-  values (for example in Vault or AWS session tags, or logs) see new values from this version on.
+  certificates from `/ssh/sign` (the person gets a new token). The AWS, Google Cloud and upstream tokens' claims
+  carry new `idjag_email_link` values from this version on.
+- Ids recorded before the upgrade (in downstream logs or audit records, or in old tokens) are still the unkeyed
+  hashes, which a guessed address can confirm. The new key doesn't protect them: purge or redact them if that
+  matters to you.
 - Changing the key later changes the ids again, with the same effects.
 
 ## v0.3.1

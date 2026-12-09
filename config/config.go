@@ -10,10 +10,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -546,27 +548,49 @@ func (f *File) defaults() {
 	}
 }
 
-// readPseudonymKey reads pseudonym_key_file: owner-only, at least
-// people.MinPseudonymKey bytes once a trailing newline is removed.
+// readPseudonymKey reads pseudonym_key_file: a regular file no one but its
+// owner (and, for Kubernetes fsGroup mounts, its group, read-only) can
+// access, holding at least people.MinPseudonymKey bytes once a trailing
+// newline is removed, and not trivially weak.
 func readPseudonymKey(path string) ([]byte, error) {
 	if path == "" {
 		return nil, nil
 	}
-	fi, err := os.Stat(path)
+	// Non-blocking, so a FIFO can't stall startup; it is refused below.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // administrator-supplied path
 	if err != nil {
 		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
 	}
-	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("config: pseudonym_key_file %s is readable by group or others (mode %04o); chmod 600 it", path, fi.Mode().Perm())
-	}
-	s, err := readSecretFile(path)
+	defer f.Close()
+	fi, err := f.Stat() // the file read below, not a path that could change
 	if err != nil {
 		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
 	}
-	if len(s) < people.MinPseudonymKey {
-		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d bytes, e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s is not a regular file", path)
 	}
-	return []byte(s), nil
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o027 != 0 {
+		return nil, fmt.Errorf("config: pseudonym_key_file %s is accessible to others or writable by its group (mode %04o); chmod 600 (or 440 for a group-owned secret mount)", path, fi.Mode().Perm())
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return nil, fmt.Errorf("config: pseudonym_key_file: %w", err)
+	}
+	// One trailing newline (from echo or an editor), not every trailing CR
+	// or LF byte: a raw binary key may end in one.
+	if bytes.HasSuffix(b, []byte("\r\n")) {
+		b = b[:len(b)-2]
+	} else if bytes.HasSuffix(b, []byte("\n")) {
+		b = b[:len(b)-1]
+	}
+	distinct := map[byte]bool{}
+	for _, c := range b {
+		distinct[c] = true
+	}
+	if len(b) < people.MinPseudonymKey || len(bytes.TrimSpace(b)) == 0 || len(distinct) < 8 {
+		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d random bytes, e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
+	}
+	return b, nil
 }
 
 func readSecretFile(path string) (string, error) {
