@@ -10,6 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+
 	"github.com/cB-Sigma/wag-gateway/backend"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/wag"
@@ -32,21 +34,6 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 			Description: "this authorization server does not accept identity assertion grants (ID-JAG)"}, false)
 		return
 	}
-	auth, werr := s.cfg.Clients.Authenticate(r.Context(), r, form)
-	if werr != nil {
-		refuse(werr, auth.basic)
-		return
-	}
-	req := wag.IDJAGRequest{
-		ClientID:   auth.clientID,
-		Resource:   form.Get("resource"),
-		ActorToken: form.Has("actor_token") || form.Has("actor_token_type"),
-		DPoP:       r.Header.Get("DPoP") != "",
-	}
-	if len(wag.SplitScope(form.Get("scope"))) > 0 {
-		sc := form.Get("scope")
-		req.Scope = &sc
-	}
 	// One description for every "this person may not" refusal, so a client
 	// cannot learn whether a person is linked or which policies exist; the
 	// reason stays in the log.
@@ -62,12 +49,67 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		}
 		return e
 	}
+	baseReq := func(clientID *string) idjag.Request {
+		rq := idjag.Request{
+			ClientID:   clientID,
+			Resource:   form.Get("resource"),
+			ActorToken: form.Has("actor_token") || form.Has("actor_token_type"),
+			DPoP:       r.Header.Get("DPoP") != "",
+		}
+		if len(wag.SplitScope(form.Get("scope"))) > 0 {
+			sc := form.Get("scope")
+			rq.Scope = &sc
+		}
+		return rq
+	}
+	// A client named by a metadata document is fetched only after its
+	// ID-JAG verifies for that client_id, so no one can make the gateway
+	// fetch documents (or spend the fetch limit) without a grant an identity
+	// provider issued to that client. Check does not spend the grant.
+	precheck := func(ctx context.Context, clientID string) *wag.Error {
+		_, err := s.cfg.IDJAG.Check(ctx, form.Get("assertion"), baseReq(&clientID))
+		if err == nil {
+			return nil
+		}
+		// The caller is not authenticated yet: say nothing about the grant
+		// (which identity providers are trusted, why it failed, whether an
+		// identity provider's keys are unreachable). The reason is logged
+		// here, with the claimed client.
+		e := wag.AsError(wag.FromIDJAG(err))
+		level := slog.LevelInfo
+		if e.Code == wag.CodeServerError || e.Code == wag.CodeTemporarilyUnavailable {
+			level = slog.LevelError
+		}
+		log.Log(ctx, level, "ID-JAG refused before the client's document was fetched", "claimed_client", clientID,
+			"grant_error", e.Code, "grant_reason", string(e.Reason), "grant_description", e.Description, "cause", errString(e.Err))
+		return &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
+			Description: "client authentication failed", Err: fmt.Errorf("grant refused before the client document was fetched (%s)", e.Reason)}
+	}
+	auth, werr := s.cfg.Clients.AuthenticateWith(r.Context(), r, form, precheck)
+	if werr != nil {
+		refuse(werr, auth.basic)
+		return
+	}
+	req := baseReq(auth.clientID)
 	res, err := s.cfg.IDJAG.Check(r.Context(), form.Get("assertion"), req)
+	err = wag.FromIDJAG(err)
 	if err != nil {
 		refuse(denied(wag.AsError(err)), auth.basic)
 		return
 	}
-	log = log.With("identity_provider", res.Registration, "client", res.ClientID, "jti_sha256", hashJTI(res.JTI()))
+	// Bounds the gateway keeps on top of go/idjag: a subject as long as a
+	// WAG's may be, and scopes in RFC 6749 syntax.
+	if len(res.User.Subject) > wag.MaxSubjectBytes {
+		refuse(wag.IDJAGGrantError(wag.ReasonClaimInvalid, "sub is too long"), auth.basic)
+		return
+	}
+	if res.Scope != "" {
+		if _, err := wag.ParseScope(res.Scope); err != nil {
+			refuse(wag.IDJAGGrantError(wag.ReasonClaimInvalid, "scope is not a valid scope string"), auth.basic)
+			return
+		}
+	}
+	log = log.With("identity_provider", res.Registration, "client", res.ClientID, "jti_sha256", hashJTI(res.JTI))
 
 	if !s.allow("idjag:" + res.Registration) {
 		w.Header().Set("Retry-After", "1")
@@ -122,7 +164,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 		return
 	}
 	if err := s.cfg.IDJAG.Consume(r.Context(), res); err != nil {
-		refuse(wag.AsError(err), false)
+		refuse(wag.AsError(wag.FromIDJAG(err)), false)
 		return
 	}
 	b := s.cfg.Backends[dec.Rule.Backend]
@@ -152,7 +194,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	writeJSON(w, http.StatusOK, resp, "no-store")
 }
 
-func personOf(res *wag.IDJAGResult, u *people.User, emailLink string) *backend.Person {
+func personOf(res *idjag.Result, u *people.User, emailLink string) *backend.Person {
 	return &backend.Person{
 		User: u.Name, IdentityProvider: res.Registration, Issuer: res.User.Issuer, Tenant: res.User.Tenant,
 		Subject: res.User.Subject, ClientID: res.ClientID, SSHPrincipals: slices.Clone(u.SSHPrincipals),

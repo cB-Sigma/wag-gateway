@@ -1,10 +1,19 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
+
+	"github.com/cB-Sigma/oauth-wag/go/cimd"
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+	"golang.org/x/time/rate"
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
@@ -18,7 +27,7 @@ import (
 // idjagParts is the ID-JAG half of the gateway; all nil without
 // identity_providers.
 type idjagParts struct {
-	verifier        *wag.IDJAGValidator
+	verifier        *idjag.Verifier
 	clients         *server.Clients
 	people          *people.Directory
 	defaultResource map[string]string
@@ -28,6 +37,8 @@ type idjagParts struct {
 	idpTenant       map[string]string
 	idpClients      map[string][]string // nil: any client
 	clientIDs       map[string]bool
+	cimd            *cimd.Settings // nil unless metadata-document clients are enabled
+	cimdX           *server.CIMD
 	keySources      []wag.Registration // for warming remote keys at startup
 }
 
@@ -38,8 +49,8 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	}
 	if len(f.IdentityProviders) == 0 {
 		switch {
-		case len(f.Clients) > 0 || len(f.Users) > 0:
-			return fail("clients and users are for ID-JAGs; configure identity_providers too")
+		case len(f.Clients) > 0 || len(f.Users) > 0 || f.CIMD.Enabled:
+			return fail("clients, users and cimd are for ID-JAGs; configure identity_providers too")
 		}
 		for _, p := range f.Policies {
 			if p.IdentityProvider != "" {
@@ -48,8 +59,8 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		return id, nil
 	}
-	if len(f.Clients) == 0 {
-		return fail("identity_providers need clients: an ID-JAG is presented by an authenticated client")
+	if len(f.Clients) == 0 && !f.CIMD.Enabled {
+		return fail("identity_providers need clients (or cimd): an ID-JAG is presented by an authenticated client")
 	}
 
 	// Issuer URLs of both kinds: one issuer is either a workload identity
@@ -179,8 +190,76 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		return fail("identity_providers are configured but no policy for people (identity_provider) lists resources")
 	}
 
+	// Metadata-document clients.
+	if !f.CIMD.Enabled && (len(f.CIMD.AllowedHosts) > 0 || len(f.CIMD.DeniedClients) > 0 || f.CIMD.AllowQuery ||
+		f.CIMD.AllowLoopback || f.CIMD.MaxDocumentBytes != 0 || f.CIMD.FetchTimeout != 0 || f.CIMD.MinCacheTTL != 0 ||
+		f.CIMD.MaxCacheTTL != 0 || f.CIMD.RateLimit != (RateLimit{})) {
+		return fail("cimd settings are present but cimd.enabled is false")
+	}
+	if f.CIMD.Enabled {
+		// Identifiers a client_id may not equal: every resource, every
+		// issuer, this server's issuer and token endpoint.
+		var trusted []string
+		for _, p := range f.Policies {
+			trusted = append(trusted, p.Resources...)
+		}
+		trusted = append(trusted, f.Issuer, strings.TrimSuffix(f.Issuer, "/")+f.TokenPath)
+		for iss := range issuerURLs {
+			trusted = append(trusted, iss)
+		}
+		cs, err := cimdSettings(f, trusted)
+		if err != nil {
+			return fail("cimd: %v", err)
+		}
+		// Assertion jtis go to their own store (keys are prefixed apart
+		// from grants' and registered clients' anyway).
+		// Every document client shares this store; the rate limits below
+		// bound how fast one client can fill it.
+		cimdCache := cache
+		if f.Replay.Type == "memory" {
+			cimdCache = replay.NewMemory(f.Replay.MemoryCapacity)
+		}
+		// The rate limit is charged only when a document or key set is
+		// actually fetched, so requests for cached clients (and forged
+		// requests naming them) never spend it.
+		limit := newHostLimiter(f.CIMD.RateLimit)
+		docClient := limitedClient(cimd.NewSafeHTTPClient(cimd.FetchOptions{MaxBytes: cs.MaxDocumentBytes,
+			Timeout: cs.FetchTimeout, AllowLoopback: cs.AllowLoopback}), limit)
+		keyClient := limitedClient(cimd.NewSafeHTTPClient(cimd.FetchOptions{MaxBytes: cs.MaxJWKSBytes,
+			Timeout: cs.FetchTimeout, AllowLoopback: cs.AllowLoopback}), limit)
+		resolver, err := cimd.NewResolver(cs, cimd.ResolverOptions{HTTPClient: docClient})
+		if err != nil {
+			return fail("cimd: %v", err)
+		}
+		auth, err := cimd.NewAuthenticator(cs, cimdCache, cimd.AuthOptions{HTTPClient: keyClient})
+		if err != nil {
+			return fail("cimd: %v", err)
+		}
+		trustedNorm := map[string]bool{}
+		for _, t := range trusted {
+			trustedNorm[server.NormURL(t)] = true
+		}
+		denied := map[string]bool{}
+		for _, d := range f.CIMD.DeniedClients {
+			if cimd.CheckClientID(d, cs) != nil {
+				return fail("cimd.denied_clients: %q is not a client_id that cimd would accept", d)
+			}
+			denied[server.NormURL(d)] = true
+		}
+		id.clients.SetCIMD(&server.CIMD{Settings: cs, Resolver: resolver, Auth: auth, Trusted: trustedNorm, Denied: denied})
+		id.cimdX = &server.CIMD{Settings: cs, Trusted: trustedNorm, Denied: denied}
+		id.cimd = cs
+		for c := range id.clientIDs {
+			if cimd.CheckClientID(c, cs) == nil {
+				// Otherwise removing the registration would silently turn
+				// it into a document client.
+				return fail("client %q: a registered client id may not be a client_id URL that cimd accepts (its host is in cimd.allowed_hosts)", c)
+			}
+		}
+	}
+
 	// Identity providers.
-	var regs []wag.IDJAGRegistration
+	var regs []idjag.Registration
 	dirIDPs := map[string]people.IdentityProvider{}
 	for _, ic := range f.IdentityProviders {
 		if !validName(ic.Name) || wagRegs[ic.Name] || id.idpNames[ic.Name] {
@@ -193,16 +272,13 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		}
 		id.keySources = append(id.keySources, wag.Registration{Name: ic.Name, Keys: src})
 		for _, c := range ic.Clients {
-			if !id.clientIDs[c] {
+			if !id.knownClient(c) {
 				return fail("identity provider %q: client %q is not in clients", ic.Name, c)
 			}
 		}
-		pol := wag.IDJAGPolicy{Subjects: ic.Subjects, Claims: ic.Claims}
+		pol := &idjag.Policy{Subjects: ic.Subjects, Claims: ic.Claims, SubjectPrefix: ic.SubPrefix, DefaultScope: ic.DefaultScope}
 		if ic.Clients != nil {
 			pol.Clients = ic.Clients
-		}
-		if ic.SubPrefix != "" {
-			pol.SubjectPrefix = &ic.SubPrefix
 		}
 		id.idpScopes[ic.Name] = ic.Scopes
 		id.idpIssuer[ic.Name] = ic.Issuer
@@ -216,27 +292,39 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			}
 			pol.Scopes = ic.Scopes
 		}
-		if ic.DefaultScope != "" {
-			pol.DefaultScope = &ic.DefaultScope
-		}
 		if ic.DefaultResource != "" {
 			if !slices.Contains(resources, ic.DefaultResource) {
 				return fail("identity provider %q: default_resource must be a resource of a policy for people", ic.Name)
 			}
 			id.defaultResource[ic.Name] = ic.DefaultResource
 		}
-		regs = append(regs, wag.IDJAGRegistration{
-			Name: ic.Name, Issuer: ic.Issuer, Keys: src, Algorithms: ic.Algorithms, MultiTenant: ic.MultiTenant,
-			Tenant: ic.Tenant, AudTenants: ic.AudTenants, MaxAssertionLifetime: ic.MaxAssertionLifetime,
+		regs = append(regs, idjag.Registration{
+			ID: ic.Name, Issuer: ic.Issuer, Keys: src, Algorithms: ic.Algorithms, MultiTenant: ic.MultiTenant,
+			Tenant: ic.Tenant, AudTenants: ic.AudTenants, MaxLifetime: ic.MaxAssertionLifetime,
 			TrustEmail: ic.TrustEmail, Policy: pol,
 		})
 		dirIDPs[ic.Name] = people.IdentityProvider{TrustEmail: ic.TrustEmail}
 	}
-	id.verifier, err = wag.NewIDJAG(regs, wag.IDJAGOptions{
+	// go/idjag applies no defaults or upper bounds: use the gateway's.
+	if f.IDJAG.MaxAssertionLifetime < 0 || f.IDJAG.MaxAssertionLifetime > wag.MaxAssertionLifetimeCap {
+		return fail("id_jag.max_assertion_lifetime must be between 0 (the default, 5m) and %s", wag.MaxAssertionLifetimeCap)
+	}
+	for _, ic := range f.IdentityProviders {
+		if ic.MaxAssertionLifetime < 0 || ic.MaxAssertionLifetime > wag.MaxAssertionLifetimeCap {
+			return fail("identity provider %q: max_assertion_lifetime must be between 0 and %s", ic.Name, wag.MaxAssertionLifetimeCap)
+		}
+	}
+	skew, maxLife := f.ClockSkew, f.IDJAG.MaxAssertionLifetime
+	if skew == 0 {
+		skew = wag.DefaultClockSkew
+	}
+	if maxLife == 0 {
+		maxLife = wag.DefaultIDJAGMaxLifetime
+	}
+	id.verifier, err = idjag.New(idjag.Options{
 		Issuer: f.Issuer, Resources: resources, RequireResource: f.IDJAG.RequireResource,
-		MaxAssertionLifetime: f.IDJAG.MaxAssertionLifetime, ClockSkew: f.ClockSkew, Replay: cache,
-		InsecureAllowHTTPIssuers: f.InsecureDev,
-	})
+		MaxLifetime: maxLife, ClockSkew: skew, Replay: cache,
+	}, regs)
 	if err != nil {
 		return fail("identity_providers: %v", err)
 	}
@@ -268,7 +356,7 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 			continue
 		}
 		for _, c := range r.Match.Clients {
-			if !id.clientIDs[c] {
+			if !id.knownClient(c) {
 				return fmt.Errorf("config: policy %q: client %q is not in clients", r.Name, c)
 			}
 		}
@@ -320,9 +408,133 @@ func normIssuer(s string) string {
 // issuer and accepts client (for re-checks of issued tokens).
 func (id *idjagParts) allows(idp, issuer, tenant, client string) bool {
 	iss, ok := id.idpIssuer[idp]
-	if !ok || iss != issuer || id.idpTenant[idp] != tenant || !id.clientIDs[client] {
+	if !ok || iss != issuer || id.idpTenant[idp] != tenant || !id.knownClient(client) {
 		return false
 	}
 	cs := id.idpClients[idp]
 	return cs == nil || slices.Contains(cs, client)
+}
+
+// knownClient reports whether c is a registered client or, with cimd, a
+// client_id URL that metadata-document clients may use.
+func (id *idjagParts) knownClient(c string) bool {
+	return id.clientIDs[c] || id.cimdX.IsClient(c)
+}
+
+// cimdSettings turns the cimd section into go/cimd settings: private_key_jwt
+// only (an ID-JAG needs an authenticated client), the jwt-bearer grant, and
+// this server's issuer as the only assertion audience.
+func cimdSettings(f *File, trusted []string) (*cimd.Settings, error) {
+	if f.CIMD.RateLimit.PerSecond < 0 || f.CIMD.RateLimit.Burst < 0 {
+		return nil, errors.New("rate_limit must not be negative")
+	}
+	c := f.CIMD
+	if len(c.AllowedHosts) == 0 {
+		return nil, errors.New("allowed_hosts is required: list the hosts whose client_id URLs you accept")
+	}
+	issuerHost := ""
+	if u, err := url.Parse(f.Issuer); err == nil {
+		issuerHost = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	}
+	for _, h := range c.AllowedHosts {
+		if rest, ok := strings.CutPrefix(h, "*."); ok && !strings.Contains(rest, ".") {
+			return nil, fmt.Errorf("allowed_hosts %q: a wildcard needs a domain of at least two labels (*.example.com)", h)
+		}
+		hn := strings.Trim(strings.TrimSuffix(strings.ToLower(h), "."), "[]")
+		if issuerHost != "" && (hn == issuerHost ||
+			strings.HasPrefix(h, "*.") && strings.HasSuffix(issuerHost, strings.ToLower(h[1:]))) {
+			return nil, fmt.Errorf("allowed_hosts %q covers this server's own host", h)
+		}
+	}
+	if c.AllowLoopback && !f.InsecureDev {
+		return nil, errors.New("allow_loopback needs insecure_dev")
+	}
+	s := cimd.DefaultSettings(f.Issuer)
+	s.TrustedIdentifiers = trusted
+	s.AllowedHosts = c.AllowedHosts
+	s.AllowQuery = c.AllowQuery
+	s.AllowLoopback = c.AllowLoopback
+	s.AuthMethods = []string{cimd.AuthPrivateKeyJWT}
+	s.GrantTypes = []string{cimd.JWTBearer}
+	if c.MaxDocumentBytes != 0 {
+		s.MaxDocumentBytes = c.MaxDocumentBytes
+	}
+	if c.FetchTimeout != 0 {
+		s.FetchTimeout = c.FetchTimeout
+	}
+	if c.MinCacheTTL != 0 {
+		s.MinCacheTTL = c.MinCacheTTL
+	}
+	if c.MaxCacheTTL != 0 {
+		s.MaxCacheTTL = c.MaxCacheTTL
+	}
+	s.ClockSkew = f.ClockSkew
+	if s.ClockSkew == 0 {
+		s.ClockSkew = wag.DefaultClockSkew
+	}
+	if f.IDJAG.MaxClientAssertionLifetime != 0 {
+		s.MaxAssertionLifetime = f.IDJAG.MaxClientAssertionLifetime
+	}
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// newHostLimiter limits fetches of client documents and key sets per host
+// (default 5/s, burst 20) and in total (10x that).
+func newHostLimiter(rl RateLimit) func(string) bool {
+	per, burst := rate.Limit(rl.PerSecond), rl.Burst
+	if per == 0 {
+		per = 5
+	}
+	if burst == 0 {
+		burst = 20
+	}
+	global := rate.NewLimiter(per*10, burst*10)
+	var mu sync.Mutex
+	hosts := map[string]*rate.Limiter{}
+	return func(host string) bool {
+		mu.Lock()
+		l := hosts[host]
+		if l == nil {
+			if len(hosts) >= 10_000 {
+				hosts = map[string]*rate.Limiter{} // bound the map; limits restart
+			}
+			l = rate.NewLimiter(per, burst)
+			hosts[host] = l
+		}
+		mu.Unlock()
+		return global.Allow() && l.Allow()
+	}
+}
+
+// fetchLimited is returned for a fetch over the rate limit. It is a timeout
+// net.Error, so go/cimd treats it as transient (client_metadata_unavailable,
+// 503, retry later) rather than as a bad document.
+type fetchLimited struct{}
+
+func (fetchLimited) Error() string   { return "cimd: too many fetches for this host; retry later" }
+func (fetchLimited) Timeout() bool   { return true }
+func (fetchLimited) Temporary() bool { return true }
+
+var errFetchLimited net.Error = fetchLimited{}
+
+type limitedTransport struct {
+	next  http.RoundTripper
+	limit func(host string) bool
+}
+
+func (t limitedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !t.limit(strings.ToLower(r.URL.Hostname())) {
+		return nil, errFetchLimited
+	}
+	return t.next.RoundTrip(r)
+}
+
+// limitedClient wraps an SSRF-safe client's transport with the fetch limit.
+func limitedClient(c *http.Client, limit func(string) bool) *http.Client {
+	cc := *c
+	cc.Transport = limitedTransport{next: c.Transport, limit: limit}
+	return &cc
 }

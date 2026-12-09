@@ -35,7 +35,7 @@ const (
 	DefaultClaudeTagMaxAssertionLifetime = 10 * time.Minute // Tag tokens live exactly 600 s
 	DefaultClockSkew                     = 10 * time.Second
 	MaxClockSkew                         = 60 * time.Second
-	maxAssertionLifetimeCap              = time.Hour
+	maxAssertionLifetimeCap              = MaxAssertionLifetimeCap
 )
 
 // TypWAG is the required JOSE typ of a Workload Authorization Grant.

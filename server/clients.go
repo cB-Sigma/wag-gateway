@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/cB-Sigma/oauth-wag/go/cimd"
+
 	"github.com/cB-Sigma/wag-gateway/wag"
 )
 
@@ -57,6 +59,67 @@ func NewKeyClient(id string, k wag.ClientKeys) (*Client, error) {
 type Clients struct {
 	byID map[string]*Client
 	opt  wag.ClientAssertionOptions
+	cimd *CIMD
+}
+
+// CIMD accepts clients whose client_id is the URL of a Client ID Metadata
+// Document (oauth-wag go/cimd). Only private_key_jwt is accepted: a public
+// client cannot present an ID-JAG.
+type CIMD struct {
+	Settings *cimd.Settings
+	Resolver *cimd.Resolver
+	Auth     *cimd.Authenticator
+	// Trusted are identifiers a client_id may not equal, even loosely
+	// (case of scheme and host, a trailing slash): this server's issuer and
+	// token endpoint, resources and issuers. Compare with NormURL.
+	Trusted map[string]bool
+	// Denied client_ids are refused (revocation of one document client),
+	// keyed by NormURL.
+	Denied map[string]bool
+}
+
+// NormURL compares URL-like identifiers loosely: scheme and host in lower
+// case, without a trailing slash.
+func NormURL(s string) string {
+	s = strings.TrimSuffix(s, "/")
+	if i := strings.Index(s, "://"); i > 0 {
+		host, path, _ := strings.Cut(s[i+3:], "/")
+		s = strings.ToLower(s[:i]) + "://" + strings.ToLower(host)
+		if path != "" {
+			s += "/" + path
+		}
+	}
+	return s
+}
+
+// IsClient reports whether id is to be treated as a document client.
+func (x *CIMD) IsClient(id string) bool {
+	if x == nil || len(id) > 255 || x.Denied[NormURL(id)] || x.Trusted[NormURL(id)] {
+		return false
+	}
+	// One spelling per client: no default, empty or zero-padded port, empty
+	// query, percent-encoding or empty path segment, so that the trusted and denied checks above cannot
+	// be sidestepped with an equivalent URL.
+	u, err := url.Parse(id)
+	if err != nil || strings.HasSuffix(u.Host, ":") || strings.HasPrefix(u.Port(), "0") ||
+		(u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") ||
+		u.ForceQuery || strings.Contains(id, "%") || strings.Contains(u.Path, "//") {
+		return false
+	}
+	return cimd.CheckClientID(id, x.Settings) == nil
+}
+
+// SetCIMD enables metadata-document clients. Registered clients keep
+// precedence: a registered id is never resolved as a document.
+func (c *Clients) SetCIMD(x *CIMD) { c.cimd = x }
+
+// CIMD reports whether metadata-document clients are accepted.
+func (c *Clients) CIMD() bool { return c != nil && c.cimd != nil }
+
+// Known reports whether id is a registered client, or a client_id URL that
+// metadata-document clients may use.
+func (c *Clients) Known(id string) bool {
+	return c.Has(id) || (c.CIMD() && c.cimd.IsClient(id))
 }
 
 // NewClients builds a client store. opt configures private_key_jwt.
@@ -78,7 +141,8 @@ func NewClients(list []*Client, opt wag.ClientAssertionOptions) (*Clients, error
 
 // Methods returns the authentication methods in use, for metadata.
 func (c *Clients) Methods() []string {
-	var basic, pk bool
+	var basic bool
+	pk := c.cimd != nil
 	for _, cl := range c.byID {
 		basic = basic || cl.Method == AuthClientSecretBasic
 		pk = pk || cl.Method == AuthPrivateKeyJWT
@@ -97,8 +161,15 @@ func (c *Clients) Methods() []string {
 func (c *Clients) Algorithms() []string {
 	seen := map[string]bool{}
 	var out []string
+	lists := [][]string{}
 	for _, cl := range c.byID {
-		for _, a := range cl.Keys.Algorithms {
+		lists = append(lists, cl.Keys.Algorithms)
+	}
+	if c.cimd != nil {
+		lists = append(lists, CIMDAlgorithms)
+	}
+	for _, l := range lists {
+		for _, a := range l {
 			if !seen[a] {
 				seen[a] = true
 				out = append(out, a)
@@ -129,6 +200,15 @@ var dummyHash = sha256.Sum256([]byte("wag-gateway: no such client"))
 // parameter, if also sent, must name the same client. A request with no
 // client authentication returns a nil clientID and no error.
 func (c *Clients) Authenticate(ctx context.Context, r *http.Request, form url.Values) (AuthResult, *wag.Error) {
+	return c.AuthenticateWith(ctx, r, form, nil)
+}
+
+// AuthenticateWith is Authenticate with a precheck for metadata-document
+// clients: it runs with the claimed client_id before the document is
+// fetched, and its refusal is returned as is. Without one, document clients
+// are refused.
+func (c *Clients) AuthenticateWith(ctx context.Context, r *http.Request, form url.Values,
+	precheck func(ctx context.Context, clientID string) *wag.Error) (AuthResult, *wag.Error) {
 	var res AuthResult
 	fail := func(desc string, err error) (AuthResult, *wag.Error) {
 		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
@@ -194,6 +274,9 @@ func (c *Clients) Authenticate(ctx context.Context, r *http.Request, form url.Va
 			uid = unverifiedIssuer(form.Get("client_assertion"))
 		}
 		cl := c.byID[uid]
+		if cl == nil && c.cimd.IsClient(uid) {
+			return c.authenticateCIMD(ctx, form, uid, precheck)
+		}
 		if cl == nil || cl.Method != AuthPrivateKeyJWT {
 			return fail("client authentication failed", nil)
 		}
@@ -222,7 +305,11 @@ func (c *Clients) Authenticate(ctx context.Context, r *http.Request, form url.Va
 // unverifiedIssuer reads iss from a JWT without verifying it, only to look
 // up the client whose keys then verify the whole assertion (which must
 // carry the same iss).
-func unverifiedIssuer(jwt string) string {
+func unverifiedIssuer(jwt string) string { return unverifiedClaim(jwt, "iss") }
+
+// unverifiedClaim reads a string claim without verifying the JWT (for
+// lookups and size checks only).
+func unverifiedClaim(jwt, name string) string {
 	parts := strings.Split(jwt, ".")
 	if len(parts) != 3 || len(jwt) > wag.MaxAssertionBytes {
 		return ""
@@ -231,11 +318,52 @@ func unverifiedIssuer(jwt string) string {
 	if err != nil {
 		return ""
 	}
-	var c struct {
-		Iss string `json:"iss"`
-	}
+	var c map[string]any
 	if json.Unmarshal(b, &c) != nil {
 		return ""
 	}
-	return c.Iss
+	v, _ := c[name].(string)
+	return v
+}
+
+// CIMDAlgorithms are the client assertion algorithms go/cimd accepts.
+var CIMDAlgorithms = []string{"ES256", "ES384", "EdDSA", "RS256", "PS256"}
+
+// authenticateCIMD resolves the client's metadata document and verifies its
+// private_key_jwt assertion with the document's keys.
+func (c *Clients) authenticateCIMD(ctx context.Context, form url.Values, uid string,
+	precheck func(ctx context.Context, clientID string) *wag.Error) (AuthResult, *wag.Error) {
+	var res AuthResult
+	// A cheap sanity check (not authentication: the claims are unverified):
+	// the assertion must claim to be this client, with a bounded jti.
+	ca := form.Get("client_assertion")
+	if unverifiedClaim(ca, "iss") != uid || unverifiedClaim(ca, "sub") != uid ||
+		len(unverifiedClaim(ca, "jti")) > wag.MaxClientAssertionJTI {
+		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
+			Description: "client authentication failed"}
+	}
+	if precheck == nil {
+		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
+			Description: "client authentication failed"}
+	}
+	if e := precheck(ctx, uid); e != nil {
+		return res, e
+	}
+	md, err := c.cimd.Resolver.Resolve(ctx, uid)
+	if err != nil {
+		return res, wag.AsError(wag.FromIDJAG(err))
+	}
+	// The Authorization header was refused above when a client_assertion is
+	// present, so it is absent here.
+	cl, err := c.cimd.Auth.Authenticate(ctx, form, false, md)
+	if err != nil {
+		return res, wag.AsError(wag.FromIDJAG(err))
+	}
+	if !cl.Authenticated || cl.ClientID != uid {
+		return res, &wag.Error{Code: wag.CodeInvalidClient, Reason: wag.ReasonClientAuthFailed, Actor: wag.ActorClient,
+			Description: "client authentication failed"}
+	}
+	id := cl.ClientID
+	res.clientID = &id
+	return res, nil
 }

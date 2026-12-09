@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cB-Sigma/wag-gateway/wag"
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
 )
 
 func TestResolve(t *testing.T) {
@@ -16,20 +16,19 @@ func TestResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	email := func(s string) *string { return &s }
 	for _, tc := range []struct {
-		r    wag.IDJAGResult
+		r    idjag.Result
 		want string
 	}{
-		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "00u1"}}, "alice"},
-		{wag.IDJAGResult{Registration: "other", User: wag.IDJAGUser{Subject: "00u1"}}, ""},
-		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com"), EmailVerified: true}, "bob"},
-		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com")}, ""},
-		{wag.IDJAGResult{Registration: "other", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com"), EmailVerified: true}, ""},
+		{idjag.Result{Registration: "corp", User: idjag.User{Subject: "00u1"}}, "alice"},
+		{idjag.Result{Registration: "other", User: idjag.User{Subject: "00u1"}}, ""},
+		{idjag.Result{Registration: "corp", User: idjag.User{Subject: "x"}, Email: "bob@example.com", EmailVerified: true}, "bob"},
+		{idjag.Result{Registration: "corp", User: idjag.User{Subject: "x"}, Email: "bob@example.com"}, ""},
+		{idjag.Result{Registration: "other", User: idjag.User{Subject: "x"}, Email: "bob@example.com", EmailVerified: true}, ""},
 		// KELVIN SIGN folds to "k" under Unicode rules; it must not match.
-		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("\u212aate@example.com"), EmailVerified: true}, ""},
-		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("kate@example.com"), EmailVerified: true}, "kate"},
-		{wag.IDJAGResult{Registration: "corp", User: wag.IDJAGUser{Subject: "x"}, Email: email("bob@example.com@x"), EmailVerified: true}, ""},
+		{idjag.Result{Registration: "corp", User: idjag.User{Subject: "x"}, Email: "\u212aate@example.com", EmailVerified: true}, ""},
+		{idjag.Result{Registration: "corp", User: idjag.User{Subject: "x"}, Email: "kate@example.com", EmailVerified: true}, "kate"},
+		{idjag.Result{Registration: "corp", User: idjag.User{Subject: "x"}, Email: "bob@example.com@x", EmailVerified: true}, ""},
 	} {
 		u, err := d.Resolve(&tc.r)
 		got := ""

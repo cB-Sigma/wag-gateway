@@ -375,6 +375,13 @@ func TestIDJAGConfigErrors(t *testing.T) {
 		"client assertion lifetime cap":              {idjagYAML("") + "id_jag:\n  max_client_assertion_lifetime: 24h\n", "at most"},
 		"vault policy for people without vault_role": {strings.Replace(idjagYAML(""), "    resources: ["+docs+"]\n", "    resources: ["+docs+"]\n    backend: vault\n", 1) + "backends:\n  - name: default\n    type: jwt\n  - name: vault\n    type: vault\n    config:\n      address: https://vault.example.com:8200\n      mode: token\n      auth:\n        method: jwt\n        mount: jwt\n        role: wag-agents\n        audience: vault\n", "must set params.vault_role"},
 		"person policy without users":                {strings.Replace(idjagYAML(""), "users: [alice, bob]", "all_users: false", 1), "list users"},
+		"ID-JAG lifetime cap":                        {idjagYAML("") + "id_jag:\n  max_assertion_lifetime: 8760h\n", "max_assertion_lifetime must be between"},
+		"provider lifetime cap":                      {strings.Replace(idjagYAML(""), "trust_email: true", "trust_email: true\n    max_assertion_lifetime: 720h", 1), "max_assertion_lifetime must be between"},
+		"cimd without allowed_hosts":                 {idjagYAML("") + "cimd:\n  enabled: true\n", "allowed_hosts is required"},
+		"cimd bad denied client":                     {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [agents.example.com]\n  denied_clients: [\"agents.example.com/x\"]\n", "denied_clients"},
+		"cimd wildcard TLD":                          {idjagYAML("") + "cimd:\n  enabled: true\n  allowed_hosts: [\"*.com\"]\n", "two labels"},
+		"cimd settings while disabled":               {idjagYAML("") + "cimd:\n  allowed_hosts: [agents.example.com]\n", "cimd.enabled is false"},
+		"registered client inside cimd hosts":        {strings.ReplaceAll(idjagYAML(""), keyClient, keyClient+"/app.json") + "cimd:\n  enabled: true\n  allowed_hosts: [client.example.com]\n", "may not be a client_id URL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, err := config.Parse([]byte(base + tc.yml))
@@ -385,5 +392,22 @@ func TestIDJAGConfigErrors(t *testing.T) {
 				t.Fatalf("got %v; want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestIDJAGGatewayBounds: limits the gateway keeps on top of go/idjag.
+func TestIDJAGGatewayBounds(t *testing.T) {
+	e := setupIDJAG(t, "")
+	for name, ov := range map[string]map[string]any{
+		"long sub":     {"sub": strings.Repeat("a", 1025)},
+		"scope syntax": {"scope": `docs:read do"cs`},
+	} {
+		status, body, _ := e.postAs(secretID, secret, form(e.idjag("00u-alice", secretID, ov)))
+		// An invalid scope never reaches a token: refused, or (here, since
+		// the provider's scopes list applies first) filtered out.
+		filtered := name == "scope syntax" && status == 200 && body["scope"] == "docs:read"
+		if !filtered && (status != 400 || body["error"] != "invalid_grant") {
+			t.Errorf("%s: %d %v", name, status, body)
+		}
 	}
 }

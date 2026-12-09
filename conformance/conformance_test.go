@@ -30,12 +30,14 @@ func TestGatewayConforms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idp, err = mockissuer.New(issSrv.URL+"/issuers/conf-idp", nil)
+	// go/idjag accepts only https identity provider issuers, so the mock
+	// IdP gets an https name and its keys are configured inline.
+	idp, err = mockissuer.New("https://idp.conformance.test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	const gw = "http://gateway.test"
+	const gw = "http://localhost" // http is accepted for loopback only
 	const secret = "conformance-secret-0123456789-abcdef"
 	secretFile := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secretFile, []byte(secret), 0o600); err != nil {
@@ -66,8 +68,7 @@ identity_providers:
     issuer: ` + idp.IssuerURL() + `
     algorithms: [ES256, EdDSA, RS256]
     keys:
-      discovery: true
-      min_refetch_interval: 1s
+      jwks: ` + string(idp.JWKS()) + `
 clients:
   - client_id: conformance-client
     auth_method: client_secret_basic
