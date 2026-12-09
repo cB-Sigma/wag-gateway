@@ -1,12 +1,14 @@
 # How it works
 
-The diagram shows what wag-gateway is for and the two flows through it. In teal, an agent working on its own
-(triage-bot) gets cloud credentials or a token; in orange, an app acting for a person (Alice's desk-agent) gets an SSH
-certificate; in violet, an agent working on its own gets a token from the identity provider you already run instead.
+The diagram shows what wag-gateway is for and the two grants it accepts, one lane each, with the same five numbered
+steps. In teal, a **Workload Authorization Grant (WAG)**: the agent acts as itself (triage-bot gets cloud credentials or
+a token). In orange, an **Identity Assertion JWT Authorization Grant (ID-JAG)**: the agent acts for a signed-in person
+(Alice's desk-agent gets an SSH certificate). In violet, **federation into your identity provider**: for WAG callers,
+the credential can be a Keycloak, Entra ID or Ory Hydra token.
 
-![wag-gateway trades an agent's signed ID for a short-lived credential from the systems you already run. On the left, who vouches: an agent platform (Claude, Defakto or your own) gives the agent triage-bot a signed ID; your identity provider (Okta, Entra ID or your own), where Alice signs in once, gives desk-agent, an app acting for Alice, a signed ID for her. Each caller holds no stored keys and presents its signed ID to wag-gateway, which checks the ID, applies your rules (and your policy engine: OPA, Cedar… via AuthZEN, which can only narrow them) and logs who got what. The gateway gets a credential from a system you already run and hands it back, short-lived: for triage-bot, temporary credentials from AWS or Google Cloud, a token from Keycloak, Entra ID or Ory Hydra that your apps already trust, or the gateway's own token; for Alice, an SSH certificate from HashiCorp Vault or OpenBao. The caller uses it at MCP servers, APIs and Kubernetes, or at SSH servers that trust the Vault/OpenBao SSH CA.](media/architecture.png)
+![wag-gateway trades an agent's signed ID for a short-lived credential from the systems you already run, with no stored keys. The diagram has two lanes, read left to right in five numbered steps. Top lane, in teal, Workload Authorization Grant (WAG): the agent acts as itself. 1, an agent platform (Claude, Defakto or your own) gives triage-bot a signed ID; 2, triage-bot shows it to wag-gateway; 3, the gateway asks your system, AWS or Google Cloud, for temporary cloud credentials, or, in violet (federation into your identity provider), asks Keycloak, Entra ID or Ory Hydra for a token your apps already trust; 4, the gateway hands triage-bot a short-lived credential; 5, triage-bot uses it at MCP servers, APIs, Kubernetes or your apps. Bottom lane, in orange, Identity Assertion JWT Authorization Grant (ID-JAG): the agent acts for a signed-in person. 1, your identity provider (Okta, Entra ID or your own), where Alice signs in once, gives desk-agent, an app acting for Alice, a signed ID naming Alice; 2, desk-agent shows it to the gateway; 3, the gateway asks HashiCorp Vault or OpenBao for an SSH certificate for Alice; 4, it hands desk-agent the short-lived credential; 5, desk-agent uses it at SSH servers that trust the Vault/OpenBao SSH CA. Inside the gateway: checks the ID, applies your rules (and your policy engine: OPA, Cedar… via AuthZEN), logs who got what. Below it, the gateway asks your policy engine "allowed?" and gets "yes / no"; the policy engine can only narrow your rules.](media/architecture.png)
 
-The gateway tells the two lanes apart only by the grant's `typ` header:
+The gateway tells the two grants apart only by the grant's `typ` header:
 
 - An **agent working on its own** presents a Workload Authorization Grant (WAG, `typ: oauth-wag+jwt`).
 - An **agent working for a person** (a client acting for someone who signed in) presents an Identity Assertion JWT
@@ -26,7 +28,7 @@ The gateway tells the two lanes apart only by the grant's `typ` header:
 
     **The gateway checks the ID, then your rules.**
 
-    - *Keys:* the dashed arrows at the top. The gateway fetches the issuer's public keys (JWKS) from its discovery document, or
+    - *Keys:* the gateway fetches the issuer's public keys (JWKS) from its discovery document, or
       uses keys you configured. An issuer is either an agent platform or an identity provider, never both.
     - *Checks:* the signature, `typ`, audience, expiry and lifetime must be valid, and the `jti` must not have been
       used before (replay cache, memory or Redis). For a person, the grant must also name the client that
