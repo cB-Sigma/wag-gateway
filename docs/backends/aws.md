@@ -30,8 +30,18 @@ policies:
     params:
       aws_role_arn: arn:aws:iam::123456789012:role/s3-readers        # overrides role_arn
       aws_session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::reports/*"}]}'
-      aws_policy_arns: arn:aws:iam::aws:policy/ReadOnlyAccess        # up to 10, comma-separated
+      # aws_policy_arns: arn:aws:iam::aws:policy/ReadOnlyAccess      # up to 10, comma-separated
 ```
+
+`role_arn`, like every backend setting a policy can override, is a default, not a ceiling: a policy's
+`aws_role_arn` replaces it.
+
+Session policies narrow the role; they never widen it. `aws_session_policy` and `aws_policy_arns` are a *union*: the
+session may do what any of them allows (within the role), so add policy ARNs only to widen what the inline policy
+allows. A narrowing holds only if no other gateway policy reaches the same role without it, since the agent could ask
+for that policy instead. The gateway therefore refuses a role reached by several policies when some of them narrow it,
+unless every backend involved sets `session_tags: [policy]` (and the role's trust policy conditions on
+`aws:RequestTag/wag_policy`).
 
 ## The response
 

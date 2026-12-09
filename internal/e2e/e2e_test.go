@@ -546,6 +546,26 @@ backends:` + gcp + `
       workload_identity_provider: projects/1/locations/global/workloadIdentityPools/agents/providers/other
       return_federated_token: true
 `,
+		"narrow it with a session policy": `
+backends:
+  - name: aws
+    type: aws
+    config: {role_arn: "arn:aws:iam::123456789012:role/agents"}
+policies:
+  - name: narrow
+    issuer: acme
+    match: {workspace: [w]}
+    resources: [https://aws.example.test/narrow]
+    backend: aws
+    token_ttl: 30m
+    params: {aws_session_policy: '{"Version":"2012-10-17","Statement":[]}'}
+  - name: wide
+    issuer: acme
+    match: {workspace: [w]}
+    resources: [https://aws.example.test/wide]
+    backend: aws
+    token_ttl: 30m
+`,
 		`unknown param "role_arn"`: `
 backends:
   - name: aws

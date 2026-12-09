@@ -114,7 +114,8 @@ var (
 	sessionChar = regexp.MustCompile(`[^\w+=,.@-]`)
 	// stsHost admits AWS STS endpoints only (global, regional, FIPS,
 	// dual-stack, China), not other *.amazonaws.com hosts customers control.
-	stsHost    = regexp.MustCompile(`^sts(-fips)?(\.[a-z0-9-]+)?\.(amazonaws\.com(\.cn)?|api\.aws)$`)
+	stsHost = regexp.MustCompile(`^(sts(-fips)?(\.[a-z]{2}(-[a-z]+)+-[0-9])?\.(amazonaws\.com(\.cn)?|api\.aws)` +
+		`|vpce-[a-z0-9-]+\.sts\.[a-z]{2}(-[a-z]+)+-[0-9]\.vpce\.amazonaws\.com(\.cn)?)$`)
 	tagValue   = regexp.MustCompile(`[^\p{L}\p{Z}\p{N}_.:/=+\-@]`)
 	tagSources = map[string]string{"workspace": "wag_workspace", "agent_id": "wag_agent_id", "registration": "wag_registration",
 		"tenant": "wag_tenant", "policy": "wag_policy"}
@@ -184,7 +185,11 @@ func (b *Backend) ReservedAudiences() []string { return []string{b.cfg.Audience}
 
 // CheckPolicy implements backend.PolicyChecker.
 func (b *Backend) CheckPolicy(_ string, ttl time.Duration, params map[string]string) error {
-	for k := range params {
+	for k, v := range params {
+		if v == "" {
+			// An unset template variable must not silently mean "no restriction".
+			return fmt.Errorf("aws: param %q is empty", k)
+		}
 		switch k {
 		case "aws_role_arn":
 		case "aws_session_policy", "aws_policy_arns":
@@ -443,4 +448,29 @@ func randomID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// RoleFor is the role a policy with these params assumes.
+func (b *Backend) RoleFor(params map[string]string) string {
+	if r := params["aws_role_arn"]; r != "" {
+		return r
+	}
+	return b.cfg.RoleARN
+}
+
+// Restricts reports whether a policy with these params narrows its session
+// (inline session policy or managed policy ARNs).
+func (b *Backend) Restricts(params map[string]string) bool {
+	return params["aws_session_policy"] != "" || params["aws_policy_arns"] != ""
+}
+
+// TagsPolicy reports whether sessions carry the wag_policy tag, so a role's
+// trust policy can tell the gateway's policies apart.
+func (b *Backend) TagsPolicy() bool {
+	for _, t := range b.cfg.SessionTags {
+		if t == "policy" {
+			return true
+		}
+	}
+	return false
 }

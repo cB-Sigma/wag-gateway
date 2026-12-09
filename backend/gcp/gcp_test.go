@@ -297,6 +297,7 @@ func TestConfigAndPolicyValidation(t *testing.T) {
 		{WorkloadIdentityProvider: provider, STSEndpoint: "https://sts.attacker.example/v1/token"},
 		{WorkloadIdentityProvider: provider, STSEndpoint: "https://my-bucket.storage.googleapis.com/v1/token"},
 		{WorkloadIdentityProvider: provider, GoogleSubjectClaim: "email"},
+		{WorkloadIdentityProvider: provider, ReturnFederatedToken: true, Scopes: []string{"https://www.googleapis.com/auth/devstorage.read_only"}},
 	} {
 		if _, err := New("gcp", c, "https://wag.example.com", ks); err == nil {
 			t.Errorf("accepted %+v", c)

@@ -28,7 +28,9 @@ backends:
     type: aws
     config:
       sts_endpoint: http://moto:5000
-      role_arn: arn:aws:iam::123456789012:role/wag-agents
+      # Its own role: s3-readers narrows wag-agents with a session policy, and
+      # the gateway refuses a second, unnarrowed way into the same role.
+      role_arn: arn:aws:iam::123456789012:role/wag-agents-sdk
       output: web_identity_token              # the agent calls STS itself (AWS SDK web identity flow)
 
 policies:

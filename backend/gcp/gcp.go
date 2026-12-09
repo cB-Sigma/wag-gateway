@@ -72,7 +72,8 @@ type Config struct {
 	// default allowed audience.
 	Audience string `yaml:"audience"`
 	// ServiceAccount to impersonate by default; a policy may set
-	// params.gcp_service_account. Without one, the federated token is returned.
+	// params.gcp_service_account. Without one (and without
+	// return_federated_token) the policy is refused.
 	ServiceAccount string `yaml:"service_account"`
 	// ReturnFederatedToken returns Google's federated access token instead
 	// of impersonating a service account. Its lifetime follows the gateway's
@@ -139,6 +140,9 @@ func New(name string, cfg Config, issuer string, keys *signing.Keyset) (*Backend
 	case "sub", "wag_subject_hash":
 	default:
 		return nil, errors.New("gcp: google_subject_claim must be sub or wag_subject_hash")
+	}
+	if cfg.ReturnFederatedToken && len(cfg.Scopes) > 0 && (len(cfg.Scopes) != 1 || cfg.Scopes[0] != cloudPlatform) {
+		return nil, errors.New("gcp: a federated token is cloud-platform; scopes cannot narrow it (impersonate a service account instead)")
 	}
 	if cfg.ReturnFederatedToken && cfg.ServiceAccount != "" {
 		return nil, errors.New("gcp: return_federated_token and service_account exclude each other; use two backends")

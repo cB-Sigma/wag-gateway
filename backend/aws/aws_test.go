@@ -240,6 +240,7 @@ func TestCheckPolicy(t *testing.T) {
 		{time.Hour, map[string]string{"aws_roel_arn": role}},
 		{time.Hour, map[string]string{"role_arn": role}}, // typo of a param: must not fall back to the default role
 		{time.Hour, map[string]string{"aws_session_policy": "[]"}},
+		{time.Hour, map[string]string{"aws_policy_arns": ""}}, // an unset template variable must not mean "no restriction"
 	}
 	for i, c := range bad {
 		if err := b.CheckPolicy("p", c.ttl, c.params); err == nil {
@@ -271,6 +272,7 @@ func TestNewValidation(t *testing.T) {
 		{STSEndpoint: "https://sts.attacker.example"},       // not AWS: tokens sent there would be exchangeable
 		{STSEndpoint: "https://my-bucket.s3.amazonaws.com"}, // AWS, but not STS: customer-controlled
 		{STSEndpoint: "https://abc.execute-api.us-east-1.amazonaws.com"},
+		{STSEndpoint: "https://sts.s3.amazonaws.com"}, // an S3 bucket named sts
 	} {
 		if _, err := New("aws", c, "https://wag.example.com", ks); err == nil {
 			t.Errorf("accepted %+v", c)
@@ -284,7 +286,8 @@ func TestNewValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ok := range []string{"https://sts.amazonaws.com", "https://sts.us-gov-west-1.amazonaws.com", "https://sts-fips.us-east-1.amazonaws.com",
-		"https://sts.eu-west-1.api.aws", "https://sts.cn-north-1.amazonaws.com.cn"} {
+		"https://sts.eu-west-1.api.aws", "https://sts.cn-north-1.amazonaws.com.cn",
+		"https://vpce-0123456789abcdef0-abcd1234.sts.eu-west-1.vpce.amazonaws.com"} {
 		if _, err := New("aws", Config{STSEndpoint: ok}, "https://wag.example.com", ks); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}

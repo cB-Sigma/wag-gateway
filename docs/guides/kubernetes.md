@@ -55,7 +55,9 @@ jwt:
         message: agents cannot take system identities
 ```
 
-The gateway's access token carries `sub` (`<registration>:<agent sub>`) and a `wag` object with `registration`,
+The gateway's access token carries `sub` (`<registration>:<agent sub>` with the jwt backend's default
+`subject: prefixed`; with `subject: original`, agents of different registrations can share a username, so keep the
+prefix) and a `wag` object with `registration`,
 `policy`, `workspace`, `agent_id`, `iss`, `sub` and the tenant. CEL expressions reach them as `claims.wag.workspace`
 and so on. Prefix every mapped name (`wag:` here) so that agents can't collide with your other users and groups.
 

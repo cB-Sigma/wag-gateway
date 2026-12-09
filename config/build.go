@@ -266,6 +266,33 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	// A session policy narrows a role only if no other gateway policy reaches
+	// the same role without it: the agent could simply ask for the other
+	// policy. That is safe only when every backend involved tags sessions
+	// with the policy, so the role's trust policy can tell them apart.
+	type awsRoles interface {
+		RoleFor(map[string]string) string
+		Restricts(map[string]string) bool
+		TagsPolicy() bool
+	}
+	byRole := map[string][]*policy.Rule{}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok {
+			byRole[ab.RoleFor(r.Params)] = append(byRole[ab.RoleFor(r.Params)], r)
+		}
+	}
+	for role, rs := range byRole {
+		restricted, allTagged := false, true
+		for _, r := range rs {
+			ab := backends[r.Backend].(awsRoles)
+			restricted = restricted || ab.Restricts(r.Params)
+			allTagged = allTagged && ab.TagsPolicy()
+		}
+		if len(rs) > 1 && restricted && !allTagged {
+			return nil, fmt.Errorf("config: role %s is reached by %d policies and some narrow it with a session policy; an agent could ask for the other policy instead. Give each policy its own role, or set session_tags: [policy] on every aws backend involved and condition the role's trust policy on aws:RequestTag/wag_policy", role, len(rs))
+		}
+	}
+
 	// A federated token acts as the agent's principal everywhere in its
 	// workload identity pool, including generateAccessToken on service
 	// accounts that impersonating backends rely on: never both in one pool.

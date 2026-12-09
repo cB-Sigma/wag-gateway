@@ -80,6 +80,8 @@ gcloud iam workload-identity-pools providers create-oidc wag-gateway \
   --attribute-condition="assertion.wag_registration == 'acme'"
 ```
 
+- **One gateway per pool:** `attribute.policy` bindings trust any provider of the pool whose mapping yields that
+  value. Don't add other providers (another gateway, another IdP) to a pool these bindings use.
 - **Separate pools:** the federated-token backend (`gcp-direct` above) uses its own pool, `agents-direct`. The gateway
   refuses one pool shared by both kinds of backend.
 - **Attribute condition:** accept only the registrations you mean. Every per-agent JWT shares the gateway's issuer;

@@ -9,4 +9,6 @@ IAM=(curl -sf --aws-sigv4 "aws:amz:us-east-1:iam" --user "testing:testing" http:
   --data-urlencode Url=https://wag.example.com --data-urlencode ClientIDList.member.1=sts.amazonaws.com >/dev/null || true
 "${IAM[@]}" --data-urlencode Action=CreateRole --data-urlencode Version=2010-05-08 \
   --data-urlencode RoleName=wag-agents --data-urlencode AssumeRolePolicyDocument@trust-policy.json >/dev/null || true
+"${IAM[@]}" --data-urlencode Action=CreateRole --data-urlencode Version=2010-05-08 \
+  --data-urlencode RoleName=wag-agents-sdk --data-urlencode AssumeRolePolicyDocument@trust-policy-sdk.json >/dev/null || true
 echo "aws configured"
