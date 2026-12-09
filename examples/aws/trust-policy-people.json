@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/wag.example.com"},
+    "Action": ["sts:AssumeRoleWithWebIdentity", "sts:SetSourceIdentity", "sts:TagSession"],
+    "Condition": {
+      "StringEquals": {
+        "wag.example.com:aud": "sts.amazonaws.com",
+        "wag.example.com:sub": ["person@corp:alice"],
+        "sts:SourceIdentity": ["alice"],
+        "aws:RequestTag/wag_policy": "people-aws",
+        "aws:RequestTag/wag_client": "desk-agent"
+      },
+      "Bool": {"sts:RoleAuthorizedByIdp": "true"}
+    }
+  }]
+}
