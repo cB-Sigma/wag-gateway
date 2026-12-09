@@ -5,7 +5,7 @@ need depends on **who the token is for**.
 
 ![wag-gateway trades a signed ID for a short-lived credential from the systems you already run. Top lane, teal: a Workload Authorization Grant (WAG), an agent acting as itself, signed by an agent platform. Bottom lane, orange: an Identity Assertion JWT Authorization Grant (ID-JAG), an agent or app acting for a signed-in person, signed by the person's identity provider, with the client also proving which app it is. Both lanes go through the same checks, rules and optional policy engine, and end with a credential used at MCP servers, APIs, Kubernetes, SSH servers and clouds.](media/architecture.png)
 
-The diagram's credential tags show what each lane supported when it was drawn; the table below is the current list.
+The diagram's credential tags show which grant each source supports; the table below gives the details.
 
 ## In short
 

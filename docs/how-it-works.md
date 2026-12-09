@@ -5,7 +5,7 @@ steps, ending on the right where the credential is used. In teal, a **Workload A
 agent acts as itself. In orange, an **Identity Assertion JWT Authorization Grant (ID-JAG)**: the agent acts for a
 signed-in person.
 In grey, step 3 is shared: the gateway asks your system for the credential. Each credential source is tagged with the
-grants it supported when the diagram was drawn. Today a WAG works with every backend, and an ID-JAG with every
+grants it supports: a WAG works with every backend, and an ID-JAG with every
 backend except Microsoft Entra ID: the gateway's own token, Vault / OpenBao (a token or an SSH certificate), AWS,
 Google Cloud, and Keycloak / Ory Hydra ([People (ID-JAG)](guides/id-jag.md#backends),
 [Which grant do I need?](choosing-a-grant.md)).
