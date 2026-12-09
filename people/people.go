@@ -56,6 +56,9 @@ func New(users []User, idps map[string]IdentityProvider) (*Directory, error) {
 	d := &Directory{bySubject: map[key]*User{}, byEmail: map[key]*User{}, byName: map[string]*User{}}
 	for i := range users {
 		u := users[i]
+		if u.Name == "gateway" {
+			return nil, errors.New(`user "gateway" is reserved: it is the subject of the gateway's own logins (Vault)`)
+		}
 		if !UserNamePattern.MatchString(u.Name) {
 			return nil, fmt.Errorf("user %q: names are 1-64 of a-z 0-9 . _ - and start with a letter or digit", u.Name)
 		}
@@ -138,6 +141,25 @@ func normEmail(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// Linked reports whether user is still linked to subject at the identity
+// provider. A user linked there by email (the subject is not recorded)
+// counts as linked if any email link at that provider remains.
+func (d *Directory) Linked(idp, subject, user string) bool {
+	if u := d.bySubject[key{idp, subject}]; u != nil {
+		return u.Name == user
+	}
+	u := d.byName[user]
+	if u == nil {
+		return false
+	}
+	for _, l := range u.Links {
+		if l.IdentityProvider == idp && l.Email != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // User returns a user by name.

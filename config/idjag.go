@@ -281,6 +281,9 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 			}
 		}
 		b := backends[r.Backend]
+		if pp, ok := b.(interface{ PeopleParam() string }); ok && strings.TrimSpace(r.Params[pp.PeopleParam()]) == "" {
+			return fmt.Errorf("config: policy %q: a policy for people on backend %q must set params.%s, so people never get the agents' default", r.Name, r.Backend, pp.PeopleParam())
+		}
 		if !backend.SupportsPeople(b) {
 			hint := ""
 			if _, ok := b.(*jwtbackend.Backend); ok {

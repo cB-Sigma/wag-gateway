@@ -54,7 +54,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		skipRotation = fs.Bool("skip-rotation", false, "skip the key rotation case (server uses an inline JWK Set)")
 		wait         = fs.Duration("wait", 0, "wait this long after starting the mock issuer before running")
 		asJSON       = fs.Bool("json", false, "print results as JSON")
-		idjagIssuer  = fs.String("idjag-issuer-url", "", "ID-JAG: issuer of the mock enterprise identity provider, served next to the mock WIP (default: -issuer-url + \"-idp\")")
+		idjagIssuer  = fs.String("idjag-issuer-url", "", "ID-JAG: issuer of the mock enterprise identity provider, served next to the mock WIP (default: -issuer-url + \"/idp\")")
 		idjagSub     = fs.String("idjag-subject", "", "ID-JAG: a person's sub the server links to a local user (enables the ID-JAG cases)")
 		idjagClient  = fs.String("idjag-client-id", "", "ID-JAG: a client_secret_basic client allowed to act for that person")
 		idjagSecret  = fs.String("idjag-client-secret-file", "", "ID-JAG: file holding that client's secret")
@@ -78,7 +78,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *idjagIssuer == "" {
-		*idjagIssuer = strings.TrimSuffix(*issuerURL, "/") + "-idp"
+		*idjagIssuer = strings.TrimSuffix(*issuerURL, "/") + "/idp"
 	}
 	var idpSeed []byte
 	if seedBytes != nil {
@@ -116,6 +116,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	time.Sleep(*wait)
 
 	var idjag *conformance.IDJAGTarget
+	if n := countSet(*idjagSub, *idjagClient, *idjagSecret, *idjagRes); n != 0 && n != 4 {
+		fmt.Fprintln(stderr, "the ID-JAG cases need all of -idjag-subject, -idjag-client-id, -idjag-client-secret-file and -idjag-resource")
+		return 2
+	}
 	if *idjagSub != "" {
 		b, err := os.ReadFile(*idjagSecret) //nolint:gosec // operator-supplied path
 		if err != nil || *idjagClient == "" || *idjagRes == "" {
@@ -161,4 +165,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func countSet(vals ...string) int {
+	n := 0
+	for _, v := range vals {
+		if v != "" {
+			n++
+		}
+	}
+	return n
 }

@@ -32,8 +32,9 @@
 // policy for people, except that the principals are the person's own
 // (users[].ssh_principals, default the user name) rather than
 // params.ssh_principals, and the key id records the client acting for them:
-// "idjag:<identity provider>:<user>:client:<client_id>". The person's link
-// and the policy are re-checked at every request.
+// "idjag:<identity provider>:<user>:client:<client_id>". At every request
+// the policy, the user's link to the token's subject and the client's
+// registration are re-checked.
 package sshcert
 
 import (
@@ -150,8 +151,11 @@ type Handler struct {
 	// People looks up local users for tokens issued to people; nil when no
 	// identity providers are configured (such tokens are then refused).
 	People func() *people.Directory
-	Log    func(msg string, args ...any)
-	Now    func() time.Time
+	// ClientKnown reports whether a client is still configured (tokens
+	// issued to a removed client get no certificates).
+	ClientKnown func(string) bool
+	Log         func(msg string, args ...any)
+	Now         func() time.Time
 }
 
 // DefaultTTL is used when a policy sets no ssh_ttl.
@@ -349,7 +353,8 @@ func (h *Handler) authorizePerson(c *jwtbackend.Claims) (*policy.Rule, Signer, [
 		return nil, nil, nil, 0, "the access token was not issued for this policy's SSH resource"
 	}
 	user, ok := h.People().User(p.User)
-	if !ok || !rule.MatchesPerson(p.IdentityProvider, p.User, p.ClientID) {
+	if !ok || !h.People().Linked(p.IdentityProvider, p.Subject, p.User) || h.ClientKnown == nil || !h.ClientKnown(p.ClientID) ||
+		!rule.MatchesPerson(p.IdentityProvider, p.User, p.ClientID) {
 		return nil, nil, nil, 0, "the person no longer matches the policy"
 	}
 	name := rule.Params["ssh_backend"]

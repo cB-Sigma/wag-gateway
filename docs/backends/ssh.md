@@ -76,7 +76,8 @@ A policy for people (`identity_provider`, see [People (ID-JAG)](../guides/id-jag
 with the same `ssh_backend`, `ssh_resource` and `ssh_ttl` parameters. Two things differ:
 
 - **The principals are the person's own**: `users[].ssh_principals`, by default the user name. A policy for people
-  can't set `params.ssh_principals`, so it can never hand a person someone else's login.
+  can't set `params.ssh_principals`. A person gets someone else's login only if you list it in their
+  `ssh_principals`.
 - **The key id records the client acting for the person**: `idjag:<identity provider>:<user>:client:<client_id>`.
   The SSH server's logs show who it was and through which client.
 
@@ -97,5 +98,7 @@ policies:
 At every request the gateway checks again that:
 
 - the policy still exists and is a policy for people;
-- the user is still in `users`;
+- the user is still in `users`, still linked to the subject the token was issued for (for a user linked by email:
+  still linked by email at that identity provider);
+- the client is still in `clients`;
 - the policy still allows that user and client.

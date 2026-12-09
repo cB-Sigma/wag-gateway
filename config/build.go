@@ -217,6 +217,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	extra := map[string]http.Handler{}
 	var engine *policy.Engine
 	var directory *people.Directory
+	var clientSet *server.Clients
 	deps := &Deps{
 		Issuer: f.Issuer, Keys: ks, Logger: logger, InsecureDev: f.InsecureDev,
 		AddHandler: func(p string, h http.Handler) { extra[p] = h },
@@ -246,8 +247,9 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if len(deps.SSHSigners) > 0 {
 		extra["POST "+issuerPathOf(f.Issuer)+"/ssh/sign"] = &sshcert.Handler{
 			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
-			People: func() *people.Directory { return directory },
-			Log:    func(msg string, args ...any) { logger.Info(msg, args...) },
+			People:      func() *people.Directory { return directory },
+			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Has(id) },
+			Log:         func(msg string, args ...any) { logger.Info(msg, args...) },
 		}
 	}
 
@@ -269,7 +271,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, err
 	}
-	directory = id.people
+	directory, clientSet = id.people, id.clients
 	engine, err = policy.NewEngine(rules, policy.Known{Registrations: regNames, IdentityProviders: id.idpNames, Backends: backendNames}, f.MaxTokenTTL)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)

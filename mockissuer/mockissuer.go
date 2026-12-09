@@ -392,7 +392,18 @@ func Serve(issuers ...*Issuer) http.Handler {
 	for _, i := range issuers {
 		muxes = append(muxes, i.Handler().(*http.ServeMux))
 	}
+	// Each request must be answered by exactly one issuer.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		matched := 0
+		for _, m := range muxes {
+			if _, pattern := m.Handler(r); pattern != "" {
+				matched++
+			}
+		}
+		if matched > 1 {
+			http.Error(w, "mockissuer: several issuers serve this path", http.StatusInternalServerError)
+			return
+		}
 		for _, m := range muxes {
 			if _, pattern := m.Handler(r); pattern != "" {
 				m.ServeHTTP(w, r)

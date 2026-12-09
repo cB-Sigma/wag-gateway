@@ -209,6 +209,16 @@ func (b *Backend) Name() string { return b.name }
 // (login JWT claims or token metadata, subject_type "person").
 func (b *Backend) SupportsPeople() bool { return b.cfg.Mode == ModeToken }
 
+// PeopleParam names the policy parameter a policy for people must set on
+// this backend, so it never falls back to the agents' default role or
+// policies: vault_role (JWT login) or vault_policies (child tokens).
+func (b *Backend) PeopleParam() string {
+	if b.cfg.Auth.Method == AuthJWT {
+		return "vault_role"
+	}
+	return "vault_policies"
+}
+
 // Mode returns the configured mode.
 func (b *Backend) Mode() string { return b.cfg.Mode }
 
@@ -257,7 +267,9 @@ func (b *Backend) issueJWTLogin(ctx context.Context, req *backend.Request) (*bac
 	if p := req.Person; p != nil {
 		// sub is the local user name (never contains ':', so it cannot be
 		// an agent's "<registration>:<sub>"); the client is recorded.
-		jwt, err = b.loginJWT(p.User, map[string]any{
+		// No wag_gateway claim: agent roles bind wag_gateway=false, and a
+		// person's login must not match them.
+		jwt, err = b.loginJWTAud(p.User, b.cfg.Auth.Audience, map[string]any{
 			"subject_type": "person", "act": map[string]string{"sub": p.ClientID}, "client_id": p.ClientID,
 			"idjag_identity_provider": p.IdentityProvider, "idjag_iss": p.Issuer, "idjag_sub": p.Subject,
 			"idjag_tenant": p.Tenant, "idjag_user": p.User, "idjag_policy": req.Policy, "idjag_resource": req.Resource,

@@ -41,6 +41,7 @@ status is non-zero if any case fails.
 | `idjag-valid` | ID-JAG: token issued |
 | `idjag-no-client-auth`, `idjag-wrong-secret` | `invalid_client` |
 | `idjag-client-mismatch`, `idjag-typ-jwt`, `idjag-typ-wag`, `idjag-aud-mismatch`, `idjag-expired`, `idjag-cnf` | `invalid_grant` |
+| `idjag-bad-signature`, `idjag-other-issuers-key`, `idjag-alg-none` | `invalid_grant` |
 | `idjag-unknown-person` | `access_denied` (or `invalid_grant`) |
 | `idjag-actor-token` | `invalid_request` |
 | `idjag-replay` | first accepted, second `invalid_grant` |
@@ -63,12 +64,12 @@ results, err := conformance.Run(ctx, conformance.Target{
 ## ID-JAG cases
 
 The `idjag-*` cases check acceptance of Identity Assertion JWT Authorization Grants (a client acting for a person;
-see [People (ID-JAG)](guides/id-jag.md)). They run only when you pass the four `-idjag-*` flags.
+see [People (ID-JAG)](guides/id-jag.md)). They run only when you pass all four of `-idjag-subject`, `-idjag-client-id`, `-idjag-client-secret-file` and `-idjag-resource`; passing only some is an error.
 
 To set them up, configure the server under test as follows:
 
 1. Trust the second mock issuer as an **enterprise identity provider**, with discovery or its JWKS URL. It is
-   served next to the first, at `-idjag-issuer-url`, which defaults to `-issuer-url` followed by `-idp`.
+   served next to the first, at `-idjag-issuer-url`, which defaults to `-issuer-url` followed by `/idp`.
    `-print-config` prints both. One issuer is never both kinds.
 2. Link one subject to a local user.
 3. Register a `client_secret_basic` client that may act for that user.
@@ -86,7 +87,7 @@ For wag-gateway, that is:
 ```yaml
 identity_providers:
   - name: conf-idp
-    issuer: https://wip.test.example.com/issuers/conf-idp   # the -idjag-issuer-url
+    issuer: https://wip.test.example.com/issuers/conf/idp   # the -idjag-issuer-url
     algorithms: [ES256, EdDSA, RS256]
     keys: {discovery: true}
 clients:

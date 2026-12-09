@@ -210,6 +210,8 @@ func TestSignForPeople(t *testing.T) {
 	rules := []policy.Rule{
 		{Name: "people-shell", IdentityProvider: "corp", Backend: "default", Resources: []string{res}, Params: params,
 			Match: policy.Match{Users: []string{"alice", "bob"}, Clients: []string{"desk-agent"}}},
+		{Name: "people-all", IdentityProvider: "corp", Backend: "default", Resources: []string{res}, Params: params,
+			Match: policy.Match{AllUsers: true}},
 		{Name: "agent-shell", Registration: "acme", Backend: "default", Resources: []string{res},
 			Match: policy.Match{Workspace: []string{"w1"}}, Params: map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "deploy"}},
 	}
@@ -234,20 +236,25 @@ func TestSignForPeople(t *testing.T) {
 	static, _ := keys.NewStatic(ks.JWKS())
 	fs := &fakeSigner{}
 	h := &Handler{
-		Verifier: &protectedresource.Verifier{Issuer: "https://wag.example.com", AnyAudience: true, Keys: static, AcceptPeople: true},
-		Policy:   func() *policy.Engine { return eng },
-		Signers:  map[string]Signer{"vault-ssh": fs},
-		People:   func() *people.Directory { return dir },
+		Verifier:    &protectedresource.Verifier{Issuer: "https://wag.example.com", AnyAudience: true, Keys: static, AcceptPeople: true},
+		Policy:      func() *policy.Engine { return eng },
+		Signers:     map[string]Signer{"vault-ssh": fs},
+		People:      func() *people.Directory { return dir },
+		ClientKnown: func(id string) bool { return id == "desk-agent" || id == "other-client" },
 	}
-	mint := func(user, client, policyName, resource string) string {
+	subjects := map[string]string{"alice": "00u1", "bob": "00u2", "carol": "00u3", "dave": "00u4"}
+	mintAs := func(user, subject, client, policyName, resource string) string {
 		tok, err := jb.Issue(context.Background(), &backend.Request{
-			Person: &backend.Person{User: user, IdentityProvider: "corp", Issuer: "https://idp.example.com", Subject: "x", ClientID: client},
+			Person: &backend.Person{User: user, IdentityProvider: "corp", Issuer: "https://idp.example.com", Subject: subject, ClientID: client},
 			Policy: policyName, Resource: resource, TTL: 10 * time.Minute,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return tok.AccessToken
+	}
+	mint := func(user, client, policyName, resource string) string {
+		return mintAs(user, subjects[user], client, policyName, resource)
 	}
 	key := pubKey(t)
 	good := `{"public_key":"` + key + `"}`
@@ -267,6 +274,9 @@ func TestSignForPeople(t *testing.T) {
 		"user no longer linked":      {mint("carol", "desk-agent", "people-shell", res), good},
 		"agent policy":               {mint("alice", "desk-agent", "agent-shell", res), good},
 		"wrong resource":             {mint("alice", "desk-agent", "people-shell", "https://other.example"), good},
+		"subject no longer linked":   {mintAs("alice", "00u-old", "desk-agent", "people-shell", res), good},
+		"client removed":             {mint("alice", "gone-client", "people-all", res), good},
+		"user in policy, not linked": {mint("dave", "desk-agent", "people-all", res), good},
 	} {
 		if code, body := call(h, tc.tok, tc.body); code != 403 {
 			t.Errorf("%s: %d %v", name, code, body)

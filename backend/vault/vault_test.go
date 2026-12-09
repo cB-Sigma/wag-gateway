@@ -343,8 +343,11 @@ func TestPeople(t *testing.T) {
 		c["idjag_identity_provider"] != "corp" || c["idjag_sub"] != "00u1" || c["idjag_policy"] != "people" {
 		t.Fatalf("login claims %v", c)
 	}
+	if _, ok := c["wag_gateway"]; ok {
+		t.Fatal("a person's login carries wag_gateway, which agent roles bind")
+	}
 	for k := range c {
-		if strings.HasPrefix(k, "wag_") && k != "wag_gateway" {
+		if strings.HasPrefix(k, "wag_") {
 			t.Fatalf("agent claim %s in a person's login", k)
 		}
 	}

@@ -59,6 +59,7 @@ func TestNewRefuses(t *testing.T) {
 		"unknown idp":       {[]User{{Name: "a", Links: []Link{{IdentityProvider: "nope", Subject: "s"}}}}, "unknown identity provider"},
 		"both":              {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s", Email: "x@y"}}}}, "not both"},
 		"non-ASCII email":   {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Email: "\u212aate@y"}}}}, "plain ASCII"},
+		"reserved gateway":  {[]User{{Name: "gateway", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}}}, "reserved"},
 		"no links":          {[]User{{Name: "a"}}, "no links"},
 		"comma principal":   {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}, SSHPrincipals: []string{"a,root"}}}, "comma"},
 		"twice":             {[]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}}, {Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "t"}}}}, "twice"},

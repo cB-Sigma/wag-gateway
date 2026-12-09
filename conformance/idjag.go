@@ -128,6 +128,38 @@ func idjagCases() []Case {
 			}},
 		{ID: "idjag-actor-token", Description: "ID-JAG: actor_token is refused",
 			run: idjagCase(nil, nil, nil, []string{"invalid_request"}, "actor_token", "x", "actor_token_type", "urn:ietf:params:oauth:token-type:jwt")},
+		{ID: "idjag-bad-signature", Description: "ID-JAG: a grant whose payload was changed after signing is refused",
+			run: func(ctx context.Context, e *env) (bool, string) {
+				a, _ := e.idjag(nil, nil)
+				b, _ := e.idjag(nil, map[string]any{"sub": "someone-else"})
+				pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+				it := e.t.IDJAG
+				r, err := e.postClient(ctx, it.ClientID, it.ClientSecret, pa[0]+"."+pb[1]+"."+pa[2])
+				if err != nil {
+					return false, err.Error()
+				}
+				return expectError(r, invalidGrant...)
+			}},
+		{ID: "idjag-other-issuers-key", Description: "ID-JAG: a grant naming the identity provider but signed with the agent issuer's key is refused",
+			run: func(ctx context.Context, e *env) (bool, string) {
+				it := e.t.IDJAG
+				now := time.Now()
+				h := e.wip.Header()
+				h["typ"] = "oauth-id-jag+jwt"
+				a, err := e.wip.Sign(h, map[string]any{"iss": it.IDP.IssuerURL(), "sub": it.Subject, "aud": e.t.Audience,
+					"client_id": it.ClientID, "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+					"jti": fmt.Sprintf("idjag-x-%d", now.UnixNano()), "resource": it.Resource})
+				if err != nil {
+					return false, err.Error()
+				}
+				r, err := e.postClient(ctx, it.ClientID, it.ClientSecret, a)
+				if err != nil {
+					return false, err.Error()
+				}
+				return expectError(r, invalidGrant...)
+			}},
+		{ID: "idjag-alg-none", Description: "ID-JAG: alg none is refused",
+			run: idjagCase(map[string]any{"alg": "none"}, nil, nil, invalidGrant)},
 		{ID: "idjag-replay", Description: "ID-JAG: presenting the same grant twice is refused the second time",
 			run: func(ctx context.Context, e *env) (bool, string) {
 				a, err := e.idjag(nil, nil)
