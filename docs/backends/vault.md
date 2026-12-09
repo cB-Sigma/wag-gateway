@@ -75,3 +75,20 @@ Created tokens are non-renewable with `ttl` = `explicit_max_ttl` = the policy's 
 | --- | --- |
 | `vault_role` | JWT auth role for this rule (jwt method) |
 | `vault_policies` | comma-separated Vault policies for child tokens (approle/kubernetes) |
+
+## For people (ID-JAG)
+
+Token mode also serves policies for people ([People (ID-JAG)](../guides/id-jag.md)). A policy for people must name
+its own `params.vault_role` (JWT login) or `params.vault_policies` (child tokens). It never falls back to the agents'
+default role or policies, and the configuration check refuses one that would.
+
+- **Per-person JWT login.** The login JWT's `sub` is the local user name, which never contains `:`, so it can never be
+  an agent's `<registration>:<sub>`. It carries `subject_type: person`, `client_id` and `act.sub` (the client acting
+  for the person), `idjag_identity_provider`, `idjag_iss`, `idjag_sub`, `idjag_user`, `idjag_policy` and
+  `idjag_resource`, but no `wag_gateway` claim, so a role bound on `wag_gateway: false` for agents never accepts a
+person. Agents' login JWTs carry `subject_type: agent`. The user name `gateway` is reserved; it is the subject of the
+gateway's own login. Bind a role to one kind with
+  `bound_claims: {subject_type: person}`, and set `user_claim: sub` so each person gets their own entity alias.
+- **Child tokens** get `display_name: idjag-<user>` and the same facts in their metadata (`idjag_user`,
+  `idjag_client`, ...).
+

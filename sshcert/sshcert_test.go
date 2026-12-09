@@ -16,6 +16,7 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
+	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/protectedresource"
 	"github.com/cB-Sigma/wag-gateway/signing"
@@ -200,5 +201,103 @@ func TestCheckPolicy(t *testing.T) {
 		if err := CheckPolicy(&policy.Rule{Name: "r", Resources: []string{res}, Params: p}, signers); err == nil {
 			t.Errorf("accepted %v", p)
 		}
+	}
+}
+
+func TestSignForPeople(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	params := map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_ttl": "2m"}
+	rules := []policy.Rule{
+		{Name: "people-shell", IdentityProvider: "corp", Backend: "default", Resources: []string{res}, Params: params,
+			Match: policy.Match{Users: []string{"alice", "bob"}, Clients: []string{"desk-agent"}}},
+		{Name: "people-all", IdentityProvider: "corp", Backend: "default", Resources: []string{res}, Params: params,
+			Match: policy.Match{AllUsers: true}},
+		{Name: "agent-shell", Registration: "acme", Backend: "default", Resources: []string{res},
+			Match: policy.Match{Workspace: []string{"w1"}}, Params: map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "deploy"}},
+	}
+	eng, err := policy.NewEngine(rules, policy.Known{Registrations: map[string]bool{"acme": true},
+		IdentityProviders: map[string]bool{"corp": true}, Backends: map[string]bool{"default": true}}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range eng.Rules() {
+		if err := CheckPolicy(r, map[string]Signer{"vault-ssh": nil}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := people.New([]people.User{
+		{Name: "alice", Links: []people.Link{{IdentityProvider: "corp", Subject: "00u1"}}, SSHPrincipals: []string{"alice", "alice-admin"}},
+		{Name: "bob", Links: []people.Link{{IdentityProvider: "corp", Subject: "00u2"}}},
+	}, map[string]people.IdentityProvider{"corp": {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jb, _ := jwtbackend.New(jwtbackend.Options{Name: "default", Issuer: "https://wag.example.com", Keys: ks})
+	static, _ := keys.NewStatic(ks.JWKS())
+	fs := &fakeSigner{}
+	h := &Handler{
+		Verifier:    &protectedresource.Verifier{Issuer: "https://wag.example.com", AnyAudience: true, Keys: static, AcceptPeople: true},
+		Policy:      func() *policy.Engine { return eng },
+		Signers:     map[string]Signer{"vault-ssh": fs},
+		People:      func() *people.Directory { return dir },
+		ClientKnown: func(id string) bool { return id == "desk-agent" || id == "other-client" || id == "idp-revoked" },
+		IdentityProviderAllows: func(idp, iss, tenant, client string) bool {
+			if tenant != "" {
+				return false
+			}
+			return idp == "corp" && iss == "https://idp.example.com" && client != "idp-revoked"
+		},
+	}
+	subjects := map[string]string{"alice": "00u1", "bob": "00u2", "carol": "00u3", "dave": "00u4"}
+	mintAs := func(user, subject, client, policyName, resource string) string {
+		tok, err := jb.Issue(context.Background(), &backend.Request{
+			Person: &backend.Person{User: user, IdentityProvider: "corp", Issuer: "https://idp.example.com", Subject: subject, ClientID: client},
+			Policy: policyName, Resource: resource, TTL: 10 * time.Minute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok.AccessToken
+	}
+	mint := func(user, client, policyName, resource string) string {
+		return mintAs(user, subjects[user], client, policyName, resource)
+	}
+	key := pubKey(t)
+	good := `{"public_key":"` + key + `"}`
+	code, body := call(h, mint("alice", "desk-agent", "people-shell", res), good)
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	if strings.Join(fs.got.Principals, ",") != "alice,alice-admin" || fs.got.KeyID != "idjag:corp:alice:client:desk-agent" || fs.got.TTL != 2*time.Minute {
+		t.Fatalf("%+v", fs.got)
+	}
+	if code, _ := call(h, mint("bob", "desk-agent", "people-shell", res), good); code != 200 || strings.Join(fs.got.Principals, ",") != "bob" {
+		t.Fatalf("bob: %d %v", code, fs.got.Principals)
+	}
+	for name, tc := range map[string]struct{ tok, body string }{
+		"another person's principal": {mint("bob", "desk-agent", "people-shell", res), `{"public_key":"` + key + `","principals":["alice"]}`},
+		"client not in policy":       {mint("alice", "other-client", "people-shell", res), good},
+		"user no longer linked":      {mint("carol", "desk-agent", "people-shell", res), good},
+		"agent policy":               {mint("alice", "desk-agent", "agent-shell", res), good},
+		"wrong resource":             {mint("alice", "desk-agent", "people-shell", "https://other.example"), good},
+		"subject no longer linked":   {mintAs("alice", "00u-old", "desk-agent", "people-shell", res), good},
+		"client removed":             {mint("alice", "gone-client", "people-all", res), good},
+		"user in policy, not linked": {mint("dave", "desk-agent", "people-all", res), good},
+		"client revoked at the IdP":  {mint("alice", "idp-revoked", "people-all", res), good},
+	} {
+		if code, body := call(h, tc.tok, tc.body); code != 403 {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+	}
+	// Without a people directory, person tokens are refused.
+	h.People = nil
+	if code, _ := call(h, mint("alice", "desk-agent", "people-shell", res), good); code != 403 {
+		t.Fatalf("no directory: %d", code)
+	}
+	// A policy for people may not set ssh_principals.
+	bad := policy.Rule{Name: "x", IdentityProvider: "corp", Resources: []string{res},
+		Params: map[string]string{"ssh_backend": "vault-ssh", "ssh_resource": res, "ssh_principals": "root"}}
+	if err := CheckPolicy(&bad, map[string]Signer{"vault-ssh": fs}); err == nil {
+		t.Fatal("ssh_principals accepted on a policy for people")
 	}
 }

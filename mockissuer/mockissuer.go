@@ -383,3 +383,33 @@ func (i *Issuer) MintClientAssertion(clientID, aud string, overrides map[string]
 	h["typ"] = "client-authentication+jwt"
 	return i.Sign(h, c)
 }
+
+// Serve returns one handler for several issuers on the same host (for
+// example a workload identity provider and an enterprise identity provider
+// at different paths).
+func Serve(issuers ...*Issuer) http.Handler {
+	var muxes []*http.ServeMux
+	for _, i := range issuers {
+		muxes = append(muxes, i.Handler().(*http.ServeMux))
+	}
+	// Each request must be answered by exactly one issuer.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		matched := 0
+		for _, m := range muxes {
+			if _, pattern := m.Handler(r); pattern != "" {
+				matched++
+			}
+		}
+		if matched > 1 {
+			http.Error(w, "mockissuer: several issuers serve this path", http.StatusInternalServerError)
+			return
+		}
+		for _, m := range muxes {
+			if _, pattern := m.Handler(r); pattern != "" {
+				m.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	})
+}

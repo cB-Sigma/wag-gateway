@@ -177,7 +177,8 @@ if c.Person != nil { /* c.Subject is the user, c.Act.Subject the client */ }
 | Backend | People |
 | --- | --- |
 | `jwt` (default, `subject: prefixed`) | yes |
-| Vault / OpenBao, SSH certificates | not yet: planned, with the person's principal and the client recorded |
+| Vault / OpenBao (token mode) | yes: a per-person login or child token that records the client ([details](../backends/vault.md#for-people-id-jag)) |
+| SSH certificates | yes: the person's own principals, with the client in the key id ([details](../backends/ssh.md#for-people-id-jag)) |
 | Entra ID, AWS, Google Cloud, Keycloak / Hydra | no |
 
 The configuration check refuses a policy for people that uses a backend without support.

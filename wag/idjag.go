@@ -234,7 +234,7 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 		if r.MultiTenant && r.Tenant == "" {
 			return nil, fmt.Errorf("tenant_required: registration %q is multi-tenant but pins no tenant", r.Name)
 		}
-		if err := CheckURL(r.Issuer, opt.InsecureAllowHTTPIssuers, false); err != nil {
+		if err := checkDevURL(r.Issuer, opt.InsecureAllowHTTPIssuers); err != nil {
 			return nil, fmt.Errorf("issuer_invalid: registration %q: %w", r.Name, err)
 		}
 		if r.Keys == nil || isNilPointer(r.Keys) {
@@ -306,6 +306,18 @@ func NewIDJAG(regs []IDJAGRegistration, opt IDJAGOptions) (*IDJAGValidator, erro
 	return v, nil
 }
 
+// checkDevURL applies the URL grammar; with allowHTTP (development only) an
+// http:// URL is accepted when its https:// form would be, as for WAG
+// registrations.
+func checkDevURL(s string, allowHTTP bool) error {
+	err := CheckURL(s, allowHTTP, false)
+	if err != nil && allowHTTP && strings.HasPrefix(s, "http://") &&
+		ValidateIssuerIdentifier("https://"+strings.TrimPrefix(s, "http://")) == nil {
+		return nil
+	}
+	return err
+}
+
 // checkIDJAGOptions applies defaults and validates the verifier settings.
 func checkIDJAGOptions(opt *IDJAGOptions) error {
 	if opt.ClockSkew == 0 {
@@ -317,7 +329,7 @@ func checkIDJAGOptions(opt *IDJAGOptions) error {
 	if opt.Now == nil {
 		opt.Now = time.Now
 	}
-	if err := CheckURL(opt.Issuer, opt.InsecureAllowHTTPIssuers, false); err != nil {
+	if err := checkDevURL(opt.Issuer, opt.InsecureAllowHTTPIssuers); err != nil {
 		return fmt.Errorf("issuer_invalid: verifier issuer: %w", err)
 	}
 	if len(opt.Resources) == 0 {
