@@ -6,16 +6,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // A FIFO as pseudonym_key_file is refused without blocking startup.
 func TestReadPseudonymKeyFIFO(t *testing.T) {
 	fifo := filepath.Join(t.TempDir(), "fifo")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
 		t.Skip(err)
 	}
 	if _, err := readPseudonymKey(fifo); err == nil || !strings.Contains(err.Error(), "regular file") {
@@ -35,8 +37,15 @@ func TestReadPseudonymKeyGroup(t *testing.T) {
 	if err := os.Chmod(p, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readPseudonymKey(p); err != nil {
-		t.Fatalf("own group: %v", err)
+	_, err := readPseudonymKey(p)
+	if runtime.GOOS == "linux" && err != nil {
+		t.Fatalf("own group (a Kubernetes fsGroup mount): %v", err)
+	}
+	if runtime.GOOS != "linux" {
+		if err == nil {
+			t.Fatal("group read accepted where ACLs aren't checked")
+		}
+		return
 	}
 	// Another group (possible as root only).
 	other := 0

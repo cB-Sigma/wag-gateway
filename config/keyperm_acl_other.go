@@ -4,5 +4,6 @@ package config
 
 import "os"
 
-// hasACL: access ACLs are checked on Linux only.
-func hasACL(*os.File) bool { return false }
+// hasACL: ACLs are read on Linux only; elsewhere (macOS, the BSDs) group
+// read is refused, since an ACL could hide behind the group bits.
+func hasACL(*os.File) bool { return true }

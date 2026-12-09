@@ -591,7 +591,7 @@ func readPseudonymKey(path string) ([]byte, error) {
 		distinct[c] = true
 	}
 	if len(b) < people.MinPseudonymKey || len(bytes.TrimSpace(b)) == 0 || len(distinct) < 12 {
-		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d random bytes (one trailing newline is ignored), e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
+		return nil, fmt.Errorf("config: pseudonym_key_file must hold at least %d random bytes (one trailing newline is ignored; hex needs 64 digits), e.g. from: head -c 32 /dev/urandom | base64", people.MinPseudonymKey)
 	}
 	return b, nil
 }
