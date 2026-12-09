@@ -172,6 +172,9 @@ func TestIDJAGAWSConfigErrors(t *testing.T) {
 			"    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m",
 			"    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m\n    params:\n      aws_role_arn: arn:aws:iam::123456789012:role/other-agents", 1),
 			"also the role_arn of backend aws"},
+		// The same role by another path: role names are unique per account.
+		"people role is the backend's role by another path": {strings.Replace(valid, "aws_role_arn: "+awsPeopleRole, "aws_role_arn: arn:aws:iam::123456789012:role/x/agents", 1),
+			"which is also the"},
 		"people role is an agent policy's role": {strings.Replace(valid, "    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m",
 			"    resources: [https://aws.example.test/agents]\n    backend: aws\n    token_ttl: 15m\n    params:\n      aws_role_arn: "+strings.ToUpper(awsPeopleRole[:20])+awsPeopleRole[20:], 1),
 			"also the agent policy agents-aws"},
