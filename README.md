@@ -8,21 +8,39 @@
 [![License](https://img.shields.io/github/license/cB-Sigma/wag-gateway)](LICENSE)
 
 AI-agent platforms such as Claude Managed Agents and Claude Tag give every agent a short-lived signed JWT, a
-**Workload Authorization Grant (WAG)**
-([draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant)),
-and the agent presents it at an OAuth token endpoint instead of holding a secret. wag-gateway is a small, self-hosted
-OAuth authorization server that accepts those grants. It validates each one, applies your policy per agent, and
-returns a token from what you already run: its own short-lived JWT, a scoped Vault or OpenBao token, an SSH
-certificate, a Microsoft Entra token, or a Keycloak or Ory Hydra token.
+**Workload Authorization Grant (WAG)**, and the agent presents it at an OAuth token endpoint instead of holding a
+secret. wag-gateway is a small, self-hosted OAuth authorization server that accepts those grants. It validates each
+one, applies your policy per agent, and returns a token from what you already run: its own short-lived JWT, a scoped
+Vault or OpenBao token, an SSH certificate, temporary AWS credentials, a Google Cloud token, a Microsoft Entra token,
+or a Keycloak or Ory Hydra token. Kubernetes API servers can trust its tokens directly
+([federation](https://cb-sigma.github.io/wag-gateway/federation/)).
+
+**WAG is live in Claude today**: a public beta in Claude Tag and a private beta in Claude Managed Agents (by request,
+<https://claude.com/form/workload-authorization-grants>). It is described in an individual Internet-Draft at the IETF,
+[draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant), co-authored by people from Anthropic, OpenAI, Okta, Ping Identity
+and Defakto ([Anthropic's announcement](https://claude.com/resources/articles/workload-authorization-grant)). The draft itself says it has no formal standing in the IETF.
+
+WAGs come from agent platforms such as Claude Managed Agents and Claude Tag, and from agentic identity providers such as
+Defakto, which supports WAG today ([source](https://claude.com/resources/articles/workload-authorization-grant)). Whether an issuer attests the workload before it signs is that issuer's
+choice; WAG itself doesn't require it. wag-gateway accepts grants from any issuer you register.
+
+**Compatibility.** wag-gateway follows what Anthropic's implementation actually sends (for example `aud` as a
+one-element array), treats Claude Tag's token format as an opt-in profile, and is tested against the shared
+[oauth-wag](https://github.com/cB-Sigma/oauth-wag) test vectors, which are updated if the draft changes.
 
 It works standalone with safe defaults. Every integration only narrows access, and every failure refuses.
 
+**People too.** The same token endpoint also accepts Identity Assertion JWT Authorization Grants (ID-JAG): an
+enterprise identity provider such as Okta or Entra ID vouches that a client may act for a signed-in person
+(MCP Enterprise-Managed Authorization). The client authenticates, the person must be linked to a local user, and the
+token says who the person is and which client acts for them ([People (ID-JAG)](https://cb-sigma.github.io/wag-gateway/guides/id-jag/)).
+
 <p align="center">
-  <img src="docs/media/architecture.png" width="900"
-       alt="AI agents present a Workload Authorization Grant to wag-gateway, which checks it, applies your policy, gets a token from its own JWT signer, Vault/OpenBao, Microsoft Entra ID or Keycloak/Ory Hydra, and returns it; the agent then calls MCP servers, APIs or SSH servers">
+  <img src="docs/media/architecture.png" width="960"
+       alt="wag-gateway trades an agent's signed ID for a short-lived credential from the systems you already run, with no stored keys. Two lanes read left to right in five numbered steps and end on the right, where the credential is used. Teal, Workload Authorization Grant (WAG), the agent acts as itself: 1, an agent platform (Claude, Defakto or your own) gives your agent a signed ID; 2, your agent presents the ID to wag-gateway; 3, the gateway asks your system; 4, it hands your agent a short-lived credential; 5, your agent uses it at MCP servers, APIs, Kubernetes, SSH, your apps and your cloud, top right. Orange, Identity Assertion JWT Authorization Grant (ID-JAG), the agent acts for a signed-in person: 1, your identity provider (Okta, Entra ID or your own), where the person signs in once, gives your agent or app a signed ID naming the person; 2, your agent or app presents the ID and proves which app it is; 3, the gateway asks your system; 4, it hands back a short-lived credential; 5, your agent or app uses it at SSH servers, which trust the Vault/OpenBao CA, or at your apps, which check the token, bottom right. Grey, step 3, shared by both lanes: the gateway asks your system. Tags show which grant each credential source supports: HashiCorp Vault or OpenBao (a token or an SSH certificate), WAG and ID-JAG; AWS or Google Cloud, WAG; Keycloak or Ory Hydra, WAG; Microsoft Entra ID, WAG; or the gateway signs its own token, WAG and ID-JAG. Inside the gateway: checks the ID, applies your rules (and your policy engine: OPA, Cedar… via AuthZEN), logs who got what. The gateway asks your policy engine &quot;allowed?&quot; and gets &quot;yes / no&quot;; the policy engine can only narrow your rules.">
 </p>
 
-[How it works, arrow by arrow](https://cb-sigma.github.io/wag-gateway/how-it-works/).
+[How it works, step by step](https://cb-sigma.github.io/wag-gateway/how-it-works/).
 
 ## What it does
 
@@ -57,7 +75,7 @@ make build
 ./bin/wag-gateway serve -config examples/config.yaml
 ```
 
-Or the container `ghcr.io/cb-sigma/wag-gateway` (distroless, non-root), published by the release workflow. The
+Or download a [release](https://github.com/cB-Sigma/wag-gateway/releases) binary, or run the container `ghcr.io/cb-sigma/wag-gateway:v0.1.0` (distroless, non-root, with build provenance). The
 [quick start](https://cb-sigma.github.io/wag-gateway/quickstart/) walks through a full local run with the mock issuer.
 
 ## Integration examples
@@ -72,6 +90,9 @@ script plays the agent and checks every step:
 | [Keycloak](examples/keycloak/) | A token for the Keycloak user linked to the agent (JWT authorization grant) |
 | [Ory Hydra](examples/hydra/) | A token whose subject is the agent (jwt-bearer grant) |
 | [MCP server](examples/mcp-server/) | A gateway-signed token that a protected MCP-style server accepts |
+| [AWS](examples/aws/) | Temporary credentials from STS (emulated by moto, which doesn't check trust) |
+| [Kubernetes](examples/kubernetes/) | A token a real kube-apiserver authenticates; RBAC decides |
+| [Google Cloud](examples/gcp/) | Configuration only: it needs a real project |
 | [Entra ID](examples/entra/) | Configuration only: it needs a real tenant |
 
 CI runs all of them on every pull request. Three narrated [demo videos](https://cb-sigma.github.io/wag-gateway/demos/) walk through them. In the examples, the grants come from wag-gateway's mock issuer in Anthropic's
@@ -81,12 +102,13 @@ documented format, not from Anthropic.
 
 Be clear-eyed before you adopt it:
 
-- **The standard is an exploratory individual draft.** It will change, and so will this.
+- **The standard is still moving.** WAG is in beta in Claude and described in an individual Internet-Draft; details may change, and
+  wag-gateway will follow (see Compatibility above).
 - **Bearer only.** Proof of possession is unspecified; grants with `cnf` are refused.
 - **No admin UI or API.** Issuers and policies live in a YAML file; a change needs a restart.
 - **No RS256 access tokens** (ES256 and EdDSA only).
 - **Entra Agent ID support follows a preview product** and is marked experimental.
-- **Not yet released.** No tagged version or published image yet; build from source.
+- **Young.** v0.1.0 is the first release; expect configuration details to change before 1.0.
 
 Alternatives:
 

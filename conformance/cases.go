@@ -36,7 +36,7 @@ var invalidGrant = []string{"invalid_grant"}
 // Cases returns the suite in execution order. IDs are stable.
 func Cases() []Case {
 	now := func() int64 { return time.Now().Unix() }
-	return []Case{
+	cases := []Case{
 		{ID: "valid", Description: "a valid grant for an allowed resource yields an access token, no refresh token",
 			run: grantCase(nil, nil, nil, nil)},
 		{ID: "unseen-agent", Description: "a previously unseen agent (new sub) is accepted without registration", Tags: []string{"oktadev:unseen-agent"},
@@ -137,27 +137,29 @@ func Cases() []Case {
 				}
 				return expectError(r, "unsupported_grant_type", "invalid_request", "invalid_client")
 			}},
-		{ID: "kid-rotation", Description: "after the issuer rotates its key, a grant signed with the new kid is accepted",
-			run: func(ctx context.Context, e *env) (bool, string) {
-				if _, err := e.wip.Rotate(true); err != nil {
-					return false, err.Error()
-				}
-				// Servers rate-limit refetches; retry for up to a minute.
-				var detail string
-				deadline := time.Now().Add(65 * time.Second)
-				for time.Now().Before(deadline) {
-					ok, d := grantCase(nil, nil, nil, nil)(ctx, e)
-					if ok {
-						return true, ""
-					}
-					detail = d
-					select {
-					case <-ctx.Done():
-						return false, ctx.Err().Error()
-					case <-time.After(5 * time.Second):
-					}
-				}
-				return false, detail
-			}},
 	}
+	// ID-JAG cases run before the key rotation, which changes the issuer's key.
+	cases = append(cases, idjagCases()...)
+	return append(cases, Case{ID: "kid-rotation", Description: "after the issuer rotates its key, a grant signed with the new kid is accepted",
+		run: func(ctx context.Context, e *env) (bool, string) {
+			if _, err := e.wip.Rotate(true); err != nil {
+				return false, err.Error()
+			}
+			// Servers rate-limit refetches; retry for up to a minute.
+			var detail string
+			deadline := time.Now().Add(65 * time.Second)
+			for time.Now().Before(deadline) {
+				ok, d := grantCase(nil, nil, nil, nil)(ctx, e)
+				if ok {
+					return true, ""
+				}
+				detail = d
+				select {
+				case <-ctx.Done():
+					return false, ctx.Err().Error()
+				case <-time.After(5 * time.Second):
+				}
+			}
+			return false, detail
+		}})
 }

@@ -1,0 +1,36 @@
+# wag-gateway as a JWT issuer that a Kubernetes API server trusts directly:
+# the default jwt backend's access tokens are the Kubernetes credential.
+issuer: https://wag-gateway:8443
+listen: ":8443"
+tls:
+  cert_file: /example/tls/gateway.crt
+  key_file: /example/tls/gateway.key
+insecure_dev: true            # a generated signing key; local examples only
+signing:
+  generate: true              # ES256
+
+issuers:
+  # wag-gateway's mock issuer, in the format Anthropic documents for Claude
+  # Managed Agents (keys from ../common/setup.sh). Not Anthropic's issuer.
+  - name: demo
+    issuer: https://agents.example.com/issuers/iss_demo
+    keys:
+      jwks_file: /common/issuer-jwks.json
+
+backends:
+  - name: default
+    type: jwt
+
+policies:
+  - name: kubernetes-agents
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://kubernetes.example.test]   # = the API server's configured audience
+    backend: default
+    token_ttl: 5m
+  # Another resource; its tokens must not work at the API server.
+  - name: other-api
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://other-api.example.test]
+    backend: default

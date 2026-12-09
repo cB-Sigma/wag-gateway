@@ -12,6 +12,13 @@ and where it is stricter than the draft.
   document whose `issuer` equals the registration byte for byte. Header `jku`, `jwk`, `x5u`, `x5c` are refused
   outright. Fetches are HTTPS-only, size- and time-bounded, rate-limited on unknown `kid`, and stale keys stop working
   after `max_stale`.
+- **Key sets are read strictly** (the shared oauth-wag rules): member names exactly as registered, duplicates
+  refused, `use` other than `sig` or `key_ops` without `verify` skipped, RSA keys limited to 2048-4096 bits. A key
+  published *with* its private members is used for its public part, as every oauth-wag implementation does. If an
+  issuer ever publishes a private key, anyone can mint its grants: remove that registration until the issuer rotates.
+- **Signatures are checked with Go's standard library** over the exact signing input: the key must fit the algorithm
+  (ES256/384/512 curve, Ed25519, RSA for RS256/PS256), ECDSA signatures are fixed-size `r||s`, RSA signatures are
+  exactly the modulus length, and PS256 uses a 32-byte salt.
 - **Agents are `(issuer, pinned tenant, sub)`**, never `sub` alone. `nickname` is never used for anything but logs.
 
 ## Every grant
@@ -58,6 +65,24 @@ failure: each refuses the request. Infrastructure failures return `temporarily_u
 - Lifetimes are the policy's `token_ttl` (capped by `max_token_ttl`). A backend that would issue longer-lived tokens
   is refused, except where the downstream decides lifetimes (Entra, Keycloak, Hydra), which is logged.
 - The raw grant is never forwarded. Backends authenticate as the gateway and re-sign what they need.
+
+## People (ID-JAG)
+
+- **The grant's `typ` alone decides the profile.** An ID-JAG must say `oauth-id-jag+jwt`; a WAG never passes as an
+  ID-JAG, nor the reverse.
+- **The client authenticates before the grant is read** (`client_secret_basic` with secrets of at least 32
+  characters compared as SHA-256 digests in constant time, or `private_key_jwt`). Client assertions must name the
+  client in `iss` and `sub`, name only this gateway's issuer identifier in `aud` (never its token endpoint), live at most 5 minutes by default (15 at most), carry a `jti` accepted once, and
+  have a `typ` that is absent, `JWT` or `client-authentication+jwt`. A grant or access token is never accepted as a
+  client assertion.
+- **The grant must name the authenticated client** in `client_id`, and only this gateway in `aud`.
+- **People are linked explicitly** by subject at a named identity provider. Email links need `trust_email` on the
+  identity provider and `email_verified: true` in the grant. An unlinked person is refused without saying whether the
+  person exists.
+- **Tokens for people cannot be mistaken for agents' tokens.** `sub` is a local user name, which never contains `:`
+  (AWS: `person@<identity provider>:<user>`; `@` is never in a registration name).
+  `act` names the client. `protectedresource` refuses these tokens unless `AcceptPeople` is set. Only backends that
+  support people can serve policies for people.
 
 ## Not covered
 

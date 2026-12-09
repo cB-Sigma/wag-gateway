@@ -27,6 +27,14 @@
 // with it. The policy is re-checked against the agent recorded in the token,
 // so removing an agent from the policy stops new certificates at once.
 // Certificates never outlive the access token.
+//
+// A person's token (an ID-JAG, see people) works the same way under a
+// policy for people, except that the principals are the person's own
+// (users[].ssh_principals, default the user name) rather than
+// params.ssh_principals, and the key id records the client acting for them:
+// "idjag:<identity provider>:<user>:client:<client_id>". At every request
+// the policy, the user's link to the token's subject and the client's
+// registration are re-checked.
 package sshcert
 
 import (
@@ -43,6 +51,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
+	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/protectedresource"
 	"github.com/cB-Sigma/wag-gateway/wag"
@@ -100,6 +109,11 @@ func sameSet(a, b []string) bool {
 func CheckPolicy(r *policy.Rule, signers map[string]Signer) error {
 	name := r.Params["ssh_backend"]
 	if name == "" {
+		for _, k := range []string{"ssh_resource", "ssh_principals", "ssh_ttl"} {
+			if r.Params[k] != "" {
+				return fmt.Errorf("policy %q: params.%s needs params.ssh_backend", r.Name, k)
+			}
+		}
 		return nil
 	}
 	if _, ok := signers[name]; !ok {
@@ -109,7 +123,10 @@ func CheckPolicy(r *policy.Rule, signers map[string]Signer) error {
 	if res == "" || !containsStr(r.Resources, res) {
 		return fmt.Errorf("policy %q: params.ssh_resource must name one of the policy's resources, dedicated to SSH", r.Name)
 	}
-	if strings.TrimSpace(r.Params["ssh_principals"]) == "" {
+	switch {
+	case r.IsPerson() && r.Params["ssh_principals"] != "":
+		return fmt.Errorf("policy %q: a policy for people takes SSH principals from users[].ssh_principals, not params.ssh_principals", r.Name)
+	case !r.IsPerson() && strings.TrimSpace(r.Params["ssh_principals"]) == "":
 		return fmt.Errorf("policy %q: params.ssh_principals is required", r.Name)
 	}
 	if s := r.Params["ssh_ttl"]; s != "" {
@@ -131,8 +148,17 @@ type Handler struct {
 	Verifier *protectedresource.Verifier
 	Policy   func() *policy.Engine
 	Signers  map[string]Signer
-	Log      func(msg string, args ...any)
-	Now      func() time.Time
+	// People looks up local users for tokens issued to people; nil when no
+	// identity providers are configured (such tokens are then refused).
+	People func() *people.Directory
+	// ClientKnown reports whether a client is still configured (tokens
+	// issued to a removed client get no certificates).
+	ClientKnown func(string) bool
+	// IdentityProviderAllows reports whether the identity provider is still
+	// configured with this issuer and tenant and still accepts this client.
+	IdentityProviderAllows func(idp, issuer, tenant, client string) bool
+	Log                    func(msg string, args ...any)
+	Now                    func() time.Time
 }
 
 // DefaultTTL is used when a policy sets no ssh_ttl.
@@ -185,9 +211,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rule, signer, allowed, ttl, werr := h.authorize(claims)
+	var (
+		rule    *policy.Rule
+		signer  Signer
+		allowed []string
+		ttl     time.Duration
+		werr    string
+		who     []any
+		keyID   string
+	)
+	switch {
+	case claims.WAG != nil:
+		rule, signer, allowed, ttl, werr = h.authorize(claims)
+		who = []any{"registration", claims.WAG.Registration, "sub", claims.WAG.Subject, "policy", claims.WAG.Policy}
+		keyID = "wag:" + claims.WAG.Registration + ":" + claims.WAG.Subject
+	case claims.Person != nil:
+		p := claims.Person
+		rule, signer, allowed, ttl, werr = h.authorizePerson(claims)
+		who = []any{"identity_provider", p.IdentityProvider, "user", p.User, "client", p.ClientID, "policy", p.Policy,
+			"audit", "person " + p.User + " via client " + p.ClientID}
+		keyID = "idjag:" + p.IdentityProvider + ":" + p.User + ":client:" + p.ClientID
+	default:
+		werr = "the access token names neither an agent nor a person"
+	}
 	if werr != "" {
-		h.log("ssh sign refused", "reason", werr, "registration", claims.WAG.Registration, "sub", claims.WAG.Subject, "policy", claims.WAG.Policy)
+		h.log("ssh sign refused", append([]any{"reason", werr}, who...)...)
 		writeErr(w, http.StatusForbidden, "access_denied", werr)
 		return
 	}
@@ -195,7 +243,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(body.Principals) > 0 {
 		for _, p := range body.Principals {
 			if !contains(allowed, p) {
-				writeErr(w, http.StatusForbidden, "access_denied", "a requested principal is not allowed for this agent")
+				writeErr(w, http.StatusForbidden, "access_denied", "a requested principal is not allowed")
 				return
 			}
 		}
@@ -216,7 +264,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid_token", "the access token is about to expire")
 		return
 	}
-	keyID := "wag:" + claims.WAG.Registration + ":" + claims.WAG.Subject
 	cert, err := signer.Sign(r.Context(), &SignRequest{
 		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), Principals: principals, TTL: ttl, KeyID: keyID,
 	})
@@ -228,8 +275,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "server_error", "the certificate authority could not sign the key")
 		return
 	}
-	h.log("ssh certificate issued", "registration", claims.WAG.Registration, "sub", claims.WAG.Subject, "policy", rule.Name,
-		"principals", strings.Join(principals, ","), "ttl", ttl.String(), "serial", cert.Serial)
+	h.log("ssh certificate issued", append(who, "rule", rule.Name,
+		"principals", strings.Join(principals, ","), "ttl", ttl.String(), "serial", cert.Serial, "key_id", keyID)...)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(response{
@@ -245,7 +292,7 @@ func (h *Handler) authorize(c *jwtbackend.Claims) (*policy.Rule, Signer, []strin
 		return nil, nil, nil, 0, "policy unavailable"
 	}
 	rule, ok := eng.Rule(c.WAG.Policy)
-	if !ok || rule.Registration != c.WAG.Registration {
+	if !ok || rule.IsPerson() || rule.Registration != c.WAG.Registration {
 		return nil, nil, nil, 0, "the policy that issued this token no longer exists"
 	}
 	sshResource := rule.Params["ssh_resource"]
@@ -289,6 +336,45 @@ func (h *Handler) authorize(c *jwtbackend.Claims) (*policy.Rule, Signer, []strin
 		ttl = d
 	}
 	return rule, signer, principals, ttl, ""
+}
+
+// authorizePerson re-checks a person's token: the policy for people it
+// records, the SSH resource, the user's link (still present) and the
+// policy's users and clients. The principals are the user's.
+func (h *Handler) authorizePerson(c *jwtbackend.Claims) (*policy.Rule, Signer, []string, time.Duration, string) {
+	p := c.Person
+	eng := h.Policy()
+	if eng == nil || h.People == nil || h.People() == nil {
+		return nil, nil, nil, 0, "SSH certificates for people are not configured"
+	}
+	rule, ok := eng.Rule(p.Policy)
+	if !ok || !rule.IsPerson() || rule.IdentityProvider != p.IdentityProvider {
+		return nil, nil, nil, 0, "the policy that issued this token no longer exists"
+	}
+	sshResource := rule.Params["ssh_resource"]
+	if sshResource == "" || c.Audience != sshResource || !containsStr(rule.Resources, sshResource) {
+		return nil, nil, nil, 0, "the access token was not issued for this policy's SSH resource"
+	}
+	user, ok := h.People().User(p.User)
+	if !ok || !h.People().Linked(p.IdentityProvider, p.Subject, p.EmailLink, p.User) || h.ClientKnown == nil || !h.ClientKnown(p.ClientID) ||
+		h.IdentityProviderAllows == nil || !h.IdentityProviderAllows(p.IdentityProvider, p.Issuer, p.Tenant, p.ClientID) ||
+		!rule.MatchesPerson(p.IdentityProvider, p.User, p.ClientID) {
+		return nil, nil, nil, 0, "the person no longer matches the policy"
+	}
+	name := rule.Params["ssh_backend"]
+	signer, ok := h.Signers[name]
+	if name == "" || !ok {
+		return nil, nil, nil, 0, "the policy does not allow SSH certificates"
+	}
+	ttl := DefaultTTL
+	if s := rule.Params["ssh_ttl"]; s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return nil, nil, nil, 0, "the policy has an invalid ssh_ttl"
+		}
+		ttl = d
+	}
+	return rule, signer, slices.Clone(user.SSHPrincipals), ttl, ""
 }
 
 // parsePublicKey accepts one authorized_keys line of an Ed25519, ECDSA or

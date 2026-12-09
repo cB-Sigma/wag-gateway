@@ -299,6 +299,45 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
 - Bounded inputs: form body 64 KiB, assertion 16 KiB, claim strings 1 KiB,
   JWKS 1 MiB.
 
+## 11a. External policy decision points (AuthZEN, OPA)
+
+Verified against primary sources on 2026-12-09:
+
+- **AuthZEN Authorization API 1.0 is a Final Specification**, published on 11 January 2026
+  (<https://openid.net/specs/authorization-api-1_0.html>). The OpenID Foundation vote announcement was made on
+  12 January 2026 (81 approve, 1 object, 25 abstain). Draft 01 was the Implementer's Draft (November 2024); drafts 02
+  to 05 added batch evaluations and search. Profiles for OAuth token issuance, obligations, MCP and access requests
+  are working-group drafts (<https://openid.net/wg/authzen/specifications/>).
+- **Access Evaluation:** `POST /access/v1/evaluation`.
+    - The request has `subject` {type, id, properties?}, `action` {name, properties?}, `resource` {type, id,
+      properties?} and an optional `context`.
+    - The response is `{"decision": bool, "context"?}`, and a deny is HTTP 200 with `decision: false`.
+    - Errors are 400/401/403/500 with a plain string body.
+    - Receivers must ignore unknown fields.
+    - `X-Request-ID` is recommended, and the PDP must echo it.
+    - Discovery is optional, at `/.well-known/authzen-configuration` (`policy_decision_point`,
+      `access_evaluation_endpoint`, ...). wag-gateway does not use it: the URL is configured.
+- **Response context is implementation-defined** (§5.5.2), and the spec has no standard field for narrowing scopes.
+  The draft "AuthZEN Profile for OAuth 2.0 Token Issuance" narrows with one batch evaluation per scope
+  (`execute_all`). wag-gateway therefore takes the decision as yes/no only, and may adopt the profile once it is final.
+- **PEP to PDP authentication** is out of scope of the spec (§2, §11.2: mTLS, OAuth or an API key are suggested).
+  wag-gateway supports a bearer token and mTLS.
+- **Interop** (<https://authzen-interop.net>, results in github.com/openid/authzen). Every draft-02 test passed for
+  the implementations shown:
+    - Aserto/Topaz, Axiomatics, Cerbos, Hexa, PlainID, SGNL and Rock Solid Knowledge (Enforcer);
+    - Amazon Verified Permissions (Cedar), Ping Authorize, OpenFGA and WSO2;
+    - EmpowerID, Indykite, Permit.io and Apache KIE;
+    - OPA, through an interop proxy.
+
+  These are interop runs, not certification; AuthZEN certification is "being developed".
+- **OPA's data API** (`POST /v1/data/<path>` with `{"input": ...}`) returns `{"result": ...}`. An undefined rule gives
+  HTTP 200 with no `result`, which wag-gateway treats as a refusal. OPA has no native AuthZEN endpoint, so the gateway
+  speaks both.
+
+Design: the gateway's own policy first, then the PDP; both must allow, so the PDP only narrows. Every failure refuses,
+and refusals happen before the grant's `jti` is consumed. Only "yes" decisions are cached, for at most a minute and
+only if configured. Redirects are never followed, responses are capped at 64 KiB, and the timeout is at most 10 s.
+
 ## 12. Decisions log
 
 - Check order and reason codes are shared with cB-Sigma/oauth-wag's
@@ -374,6 +413,41 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
   processes can share one Redis; clock skew up to 60 s.
 - Policy `params` and upstream scope enforcement are follow-ups from the
   final pre-release review (low severity).
+
+- Cloud federation (owner request before v0.1.0). The gateway is an OIDC
+  issuer that downstream systems trust once; every per-agent JWT it signs
+  has `sub` = `<registration>:<agent sub>` and one audience per system.
+  - `aws`: STS AssumeRoleWithWebIdentity (unsigned; no AWS keys stored).
+    The web identity token carries AWS's role and session_duration claims,
+    so it is bound to the policy's role and TTL even when handed to the
+    agent (`output: web_identity_token`). These are AWS's documented
+    https://aws.amazon.com/roles, session_duration and role_session_name
+    claims (AssumeRoleWithWebIdentity API reference), verified against the
+    page after two re-reviewers doubted them. Session policies are refused in
+    that mode because the agent could omit them. RoleSessionName always
+    includes a hash of the full subject (no collisions on truncation).
+    Session tag values are never rewritten; unrepresentable values refuse.
+    Credentials come back as `aws_credentials` in credential_process form,
+    `token_type` `N_A`.
+  - `gcp`: STS token exchange then generateAccessToken (lifetime = TTL).
+    Returning the federated token is a separate, explicit backend mode
+    (`return_federated_token`) that cannot impersonate, because the token
+    acts as the agent's principal everywhere; the JWT's expiry bounds it.
+  - Kubernetes needs no backend: the jwt backend's tokens are accepted by
+    the API server's structured authentication configuration.
+  - Two independent security reviews (both: no critical; findings fixed:
+    web identity token binding, federated-token mode opt-in, session name
+    collisions, tag rewriting, clock-skew clamp, cross-type audience
+    collisions refused at config time, strict params, error mapping). Two
+    re-reviews then found: GCP impersonation must exchange for
+    cloud-platform; federated-token and impersonating backends must not
+    share a pool (refused); google_subject_claim with a wag_subject_hash
+    claim; STS/IAM error mapping by code; endpoint overrides limited to
+    AWS/Google hosts without insecure_dev. All fixed.
+  - ES256 is required by AWS, Google and Kubernetes (no EdDSA); the aws and
+    gcp backends refuse an EdDSA key.
+  - Out of scope, per the draft: acting on behalf of a principal and
+    chaining (see pcarleton/draft-carleton-workload-authz-grant#30).
 
 ## 13. Open questions tracked against the draft
 

@@ -35,11 +35,16 @@ func TestParseJWKS(t *testing.T) {
 	if err != nil || len(ks) != 2 {
 		t.Fatalf("%v %d", err, len(ks))
 	}
-	// Private keys are an error; enc keys and unknown kty are skipped.
+	// A published private key is used for its public part only (contract);
+	// enc keys and unknown kty are skipped.
 	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	b, _ := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: priv, KeyID: "p"}}})
-	if _, err := ParseJWKS(b); err == nil {
-		t.Fatal("private key accepted")
+	pub, err := ParseJWKS(b)
+	if err != nil || len(pub) != 1 || !pub[0].IsPublic() {
+		t.Fatalf("private key: %v %v", pub, err)
+	}
+	if _, isPriv := pub[0].Key.(*ecdsa.PrivateKey); isPriv {
+		t.Fatal("private material kept")
 	}
 	mixed := `{"keys":[{"kty":"oct","k":"c2VjcmV0"},{"kty":"weird"}]}`
 	if _, err := ParseJWKS([]byte(mixed)); err == nil {
@@ -189,5 +194,40 @@ func TestDiscoveryFallbackAndBadJWKSURI(t *testing.T) {
 	r2, _ := NewRemote(RemoteOptions{Issuer: srv2.URL, Discovery: true, HTTPClient: srv2.Client()})
 	if _, err := r2.Keys(context.Background(), ""); err == nil {
 		t.Fatal("http jwks_uri accepted")
+	}
+}
+
+func TestParseJWKSMemberSpelling(t *testing.T) {
+	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	b, _ := json.Marshal(jose.JSONWebKey{Key: priv.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"})
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	// x5t#S256 is the registered spelling (Keycloak publishes it): the key stays usable.
+	m["x5t#S256"] = "6c2ex6CVtL6WuAmW1HMEaUVz2Bd3Hr7wW1n1jqd0XUA"
+	withThumb, _ := json.Marshal(map[string]any{"keys": []any{m}})
+	if ks, err := ParseJWKS(withThumb); err != nil || len(ks) != 1 {
+		t.Fatalf("x5t#S256: %v %v", ks, err)
+	}
+	// Duplicate members are refused, not collapsed to the last value.
+	raw := strings.TrimSuffix(string(b), "}") + `,"use":"enc","use":"sig"}`
+	if _, err := ParseJWKS([]byte(`{"keys":[` + raw + `]}`)); err == nil {
+		t.Fatal("a key with duplicate members accepted")
+	}
+	raw = strings.TrimSuffix(strings.Replace(string(b), `"kid":"k",`, "", 1), "}") + `,"kid":null,"kid":"k"}`
+	if _, err := ParseJWKS([]byte(`{"keys":[` + raw + `]}`)); err == nil {
+		t.Fatal("a null kid hidden by a duplicate accepted")
+	}
+}
+
+func TestAllowLoopbackHTTP(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"http://localhost:8080/jwks": true, "http://127.0.0.1/jwks": true, "http://[::1]:9/jwks": true,
+		"https://idp.example.com/jwks": true, "http://idp.example.com/jwks": false, "http://127.0.0.2/jwks": false,
+		"http://localhost.example.com/jwks": false,
+	} {
+		_, err := NewRemote(RemoteOptions{JWKSURI: raw, AllowLoopbackHTTP: true})
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", raw, err)
+		}
 	}
 }

@@ -82,7 +82,7 @@ func handle(w http.ResponseWriter, r *http.Request) {
 			reply(w, req.ID, nil, &rpcError{-32001, "insufficient scope"})
 			return
 		}
-		text := "Hello, " + c.WAG.Subject + " (workspace " + c.WAG.Workspace + "). Your scope: " + c.Scope
+		text := "Hello, " + c.WAG.Subject + " (workspace " + c.WAG.Workspace + "). Your scope: " + c.Scope // agents only: AcceptPeople is off
 		reply(w, req.ID, map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}, nil)
 	default:
 		reply(w, req.ID, nil, &rpcError{-32601, "method not found"})

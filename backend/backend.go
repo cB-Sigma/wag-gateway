@@ -15,8 +15,33 @@ import (
 	"github.com/cB-Sigma/wag-gateway/wag"
 )
 
-// Request is a policy-approved token request.
+// Person is the person an ID-JAG names, linked to a local user, and the
+// client acting for them.
+type Person struct {
+	// User is the local user name from the link table.
+	User string
+	// IdentityProvider is the configured identity provider (registration);
+	// Issuer, Tenant and Subject identify the person there.
+	IdentityProvider string
+	Issuer           string
+	Tenant           string
+	Subject          string
+	// ClientID is the authenticated OAuth client acting for the person.
+	ClientID string
+	// SSHPrincipals are the user's SSH certificate principals.
+	SSHPrincipals []string
+	// EmailLink is the opaque id of the email link the person was resolved
+	// through (people.EmailLinkID), or "" when linked by subject; recorded
+	// so the link can be re-checked without carrying the address.
+	EmailLink string
+}
+
+// Request is a policy-approved token request: for an agent (Grant and Agent
+// set, Person nil) or for a person (Person set, Grant nil). Only backends
+// that implement PeopleSupporter receive person requests.
 type Request struct {
+	// Person is set for an ID-JAG request.
+	Person *Person
 	// Grant is the validated grant (claims only; never the raw assertion).
 	Grant *wag.Grant
 	// Agent identifies the agent.
@@ -45,12 +70,75 @@ type Token struct {
 	Scopes []string
 	// IssuedTokenType is an RFC 8693 token type URI, if meaningful.
 	IssuedTokenType string
+	// Principal names the downstream identity the token acts as (e.g. a
+	// service account), for the audit log only; never a secret.
+	Principal string
 	// LifetimeSetDownstream marks tokens whose lifetime the downstream
 	// identity system decides (e.g. Entra access tokens live 60-90 minutes)
 	// and the gateway cannot shorten. The server then accepts an ExpiresIn
 	// beyond the policy TTL and logs it.
 	LifetimeSetDownstream bool
+	// Extra holds additional members for the token response (for example
+	// aws_credentials). Keys must not collide with the standard members
+	// (access_token, token_type, expires_in, scope, issued_token_type); the
+	// server drops any that do.
+	Extra map[string]any
 }
+
+// ErrNotAgent is returned by AgentSubject and AgentClaims for a request
+// that is not for an agent (a person's, or one without a grant).
+var ErrNotAgent = errors.New("backend: not an agent request")
+
+func checkAgent(req *Request) error {
+	if req == nil || req.Grant == nil || req.Person != nil {
+		return ErrNotAgent
+	}
+	return nil
+}
+
+// AgentClaims returns the claims a backend's per-agent JWT carries to
+// describe the agent: the prefixed subject is set by the caller, these
+// record where it came from and which policy admitted it. It refuses a
+// request that is not for an agent.
+func AgentClaims(req *Request) (map[string]any, error) {
+	if err := checkAgent(req); err != nil {
+		return nil, err
+	}
+	g := req.Grant
+	c := map[string]any{
+		"wag_iss": req.Agent.Issuer, "wag_sub": req.Agent.Subject,
+		"wag_registration": req.Registration, "wag_policy": req.Policy, "wag_resource": req.Resource,
+	}
+	for k, v := range map[string]string{"wag_tenant": req.Agent.Tenant, "wag_workspace": g.Workspace,
+		"wag_agent_id": g.AgentID, "wag_aud_tenant": g.AudTenant} {
+		if v != "" {
+			c[k] = v
+		}
+	}
+	return c, nil
+}
+
+// AgentSubject is the subject of every per-agent JWT the gateway signs for a
+// downstream system: "<registration>:<agent sub>". The registration prefix
+// keeps agents of different registrations apart even if their subjects match.
+// It refuses a request that is not for an agent.
+func AgentSubject(req *Request) (string, error) {
+	if err := checkAgent(req); err != nil {
+		return "", err
+	}
+	return req.Registration + ":" + req.Agent.Subject, nil
+}
+
+// PersonSubjectPrefix starts PersonSubject. '@' never appears in a
+// registration, identity provider or user name, so a person's subject is
+// never an agent's "<registration>:<agent sub>".
+const PersonSubjectPrefix = "person@"
+
+// PersonSubject is the subject of a per-person JWT the gateway signs for a
+// downstream system that also trusts its per-agent JWTs by subject (AWS):
+// "person@<identity provider>:<user>". Neither the identity provider name
+// nor the user name contains ':' or '@'.
+func PersonSubject(p *Person) string { return PersonSubjectPrefix + p.IdentityProvider + ":" + p.User }
 
 // Backend issues tokens.
 type Backend interface {
@@ -65,6 +153,25 @@ type Backend interface {
 // credential.
 type AudienceReserver interface {
 	ReservedAudiences() []string
+}
+
+// PeopleSupporter is implemented by backends that can issue tokens for a
+// person (an ID-JAG request, Request.Person set). Policies for people may
+// only use such backends.
+type PeopleSupporter interface {
+	SupportsPeople() bool
+}
+
+// SupportsPeople reports whether b accepts person requests.
+func SupportsPeople(b Backend) bool {
+	ps, ok := b.(PeopleSupporter)
+	return ok && ps.SupportsPeople()
+}
+
+// PolicyChecker is implemented by backends that validate, at configuration
+// time, the policies that use them (their params and token_ttl).
+type PolicyChecker interface {
+	CheckPolicy(policy string, ttl time.Duration, params map[string]string) error
 }
 
 // MaxDownstreamExpiresIn bounds expires_in values read from downstream
@@ -93,6 +200,11 @@ func Refused(err error) error { return &Error{Refused: true, Err: err} }
 
 // ToOAuth maps a backend error to an OAuth error for the caller.
 func ToOAuth(err error) *wag.Error {
+	// A backend may refuse with a specific OAuth error (e.g. invalid_scope).
+	var we *wag.Error
+	if errors.As(err, &we) {
+		return we
+	}
 	var be *Error
 	if errors.As(err, &be) {
 		switch {

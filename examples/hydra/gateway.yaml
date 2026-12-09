@@ -1,5 +1,6 @@
-# wag-gateway in front of Ory Hydra: the gateway checks the grant and its
-# policy, then gets a Hydra token for the agent with the jwt-bearer grant.
+# wag-gateway in front of Ory Hydra: the gateway checks the grant (an agent's
+# WAG, or an ID-JAG for a person) and its policy, then gets a Hydra token for
+# that agent or person with the jwt-bearer grant.
 issuer: http://localhost:8080
 listen: ":8080"
 insecure_dev: true            # http URLs and a generated signing key; local examples only
@@ -35,3 +36,34 @@ policies:
     scopes: {allowed: [tickets:read], default: [tickets:read]}
     backend: hydra
     token_ttl: 5m
+
+  # People (ID-JAG): the client desk-agent acting for a person. The
+  # assertion's sub is person@corp:<user>; Hydra issues a token only for a
+  # subject it has a trust relationship for (hydra-setup.sh trusts alice's,
+  # not bob's).
+  - name: tickets-people
+    identity_provider: corp
+    match: {users: [alice, bob], clients: [desk-agent]}
+    resources: [https://tickets.example.test]
+    scopes: {allowed: [tickets:read], default: [tickets:read]}
+    backend: hydra
+    token_ttl: 5m
+    params:
+      upstream_scope: tickets:read   # required for people: never the agents' default
+
+# The example enterprise identity provider: a mock (keys from
+# ../common/setup.sh, `wag mint-idjag`). Not a real identity provider.
+identity_providers:
+  - name: corp
+    issuer: https://idp.example.com
+    keys:
+      jwks_file: /common/idp-jwks.json
+clients:
+  - client_id: desk-agent
+    auth_method: client_secret_basic
+    secret_file: /common/client-secret
+users:
+  - name: alice
+    links: [{identity_provider: corp, subject: 00u-alice}]
+  - name: bob
+    links: [{identity_provider: corp, subject: 00u-bob}]

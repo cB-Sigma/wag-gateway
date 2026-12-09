@@ -1,0 +1,82 @@
+# wag-gateway federating agents into AWS: IAM trusts the gateway as an OIDC
+# provider; the gateway calls STS AssumeRoleWithWebIdentity for the agent.
+issuer: http://localhost:8080
+listen: ":8080"
+insecure_dev: true            # http URLs and a generated signing key; local examples only
+signing:
+  generate: true              # ES256; AWS STS does not accept EdDSA
+max_token_ttl: 15m            # STS sessions last at least 15 minutes
+
+issuers:
+  # wag-gateway's mock issuer, in the format Anthropic documents for Claude
+  # Managed Agents (keys from ../common/setup.sh). Not Anthropic's issuer.
+  - name: demo
+    issuer: https://agents.example.com/issuers/iss_demo
+    keys:
+      jwks_file: /common/issuer-jwks.json
+
+backends:
+  - name: default
+    type: jwt
+  - name: aws
+    type: aws
+    config:
+      sts_endpoint: http://moto:5000          # production: omit (or set region)
+      role_arn: arn:aws:iam::123456789012:role/wag-agents
+      session_tags: [workspace, agent_id, policy, user, client]   # principal tags; the trust policy must allow sts:TagSession
+  - name: aws-token
+    type: aws
+    config:
+      sts_endpoint: http://moto:5000
+      # Its own role: s3-readers narrows wag-agents with a session policy, and
+      # the gateway refuses a second, unnarrowed way into the same role.
+      role_arn: arn:aws:iam::123456789012:role/wag-agents-sdk
+      output: web_identity_token              # the agent calls STS itself (AWS SDK web identity flow)
+
+policies:
+  - name: s3-readers
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://aws.example.test/s3-read]
+    backend: aws
+    token_ttl: 15m
+    params:
+      aws_session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}'
+  - name: web-identity
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://aws.example.test/web-identity]
+    backend: aws-token
+    token_ttl: 15m              # sessions the agent creates with the token are capped at this
+  # People: a client acting for a person (ID-JAG from the identity provider
+  # below) gets a session of their own role, named after the person and the
+  # client, with the user as source identity. Never the agents' role_arn.
+  - name: people-aws
+    identity_provider: corp
+    match:
+      users: [alice]
+      clients: [desk-agent]
+    resources: [https://aws.example.test/people]
+    backend: aws
+    token_ttl: 15m
+    params:
+      aws_role_arn: arn:aws:iam::123456789012:role/wag-people   # required for people
+
+# wag-gateway's mock identity provider (keys from ../common/setup.sh).
+# DEMO ONLY: never reuse this gateway.yaml (or these identity_providers)
+# outside the demo. The identity provider's key derives from the public seed
+# "idp", so anyone can mint ID-JAGs it accepts.
+identity_providers:
+  - name: corp
+    issuer: https://idp.example.com
+    keys:
+      jwks_file: /common/idp-jwks.json
+clients:
+  - client_id: desk-agent
+    auth_method: client_secret_basic
+    secret_file: /common/client-secret
+users:
+  - name: alice
+    links:
+      - identity_provider: corp
+        subject: 00u-alice

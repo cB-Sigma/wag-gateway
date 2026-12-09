@@ -37,6 +37,14 @@ type Match struct {
 	AudTenant []string
 	Claims    map[string][]string // string-valued claims
 	AllAgents bool                // explicit opt-in to every agent of the registration
+
+	// People (ID-JAG rules): Users are local user names from the link
+	// table, Clients the OAuth clients that may act for them. A person rule
+	// lists users or sets AllUsers; Clients narrows further.
+	Users    []string
+	Clients  []string
+	AllUsers bool
+
 	hasNarrow bool
 }
 
@@ -49,15 +57,22 @@ type Scopes struct {
 
 // Rule is one policy.
 type Rule struct {
-	Name         string
-	Registration string
-	Match        Match
-	Resources    []string
-	Scopes       Scopes
-	TokenTTL     time.Duration
-	Backend      string
+	Name string
+	// Registration names a WAG issuer registration (agent rules), or
+	// IdentityProvider an ID-JAG identity provider (person rules); exactly
+	// one is set.
+	Registration     string
+	IdentityProvider string
+	Match            Match
+	Resources        []string
+	Scopes           Scopes
+	TokenTTL         time.Duration
+	Backend          string
 	// Params are passed to the backend verbatim (e.g. a Vault role).
 	Params map[string]string
+	// ExternalPolicy names an external policy decision point that must
+	// also allow requests this rule allows ("" for none).
+	ExternalPolicy string
 }
 
 // Decision is the outcome of a successful evaluation.
@@ -77,8 +92,49 @@ type Engine struct {
 // DefaultTokenTTL applies when a rule sets none.
 const DefaultTokenTTL = 5 * time.Minute
 
+// Known lists the names rules may refer to.
+type Known struct {
+	Registrations     map[string]bool // WAG issuer registrations
+	IdentityProviders map[string]bool // ID-JAG identity providers
+	Backends          map[string]bool
+}
+
 // New checks rules against the known registration and backend names.
 func New(rules []Rule, registrations, backends map[string]bool, maxTTL time.Duration) (*Engine, error) {
+	return NewEngine(rules, Known{Registrations: registrations, Backends: backends}, maxTTL)
+}
+
+// IsPerson reports whether the rule applies to people (ID-JAG).
+func (r *Rule) IsPerson() bool { return r.IdentityProvider != "" }
+
+// checkPersonMatch validates a person rule's matcher.
+func checkPersonMatch(r *Rule, known Known) error {
+	m := &r.Match
+	switch {
+	case r.Registration != "":
+		return fmt.Errorf("policy %q: set issuer (agents) or identity_provider (people), not both", r.Name)
+	case !known.IdentityProviders[r.IdentityProvider]:
+		return fmt.Errorf("policy %q: unknown identity provider %q", r.Name, r.IdentityProvider)
+	case len(m.Workspace)+len(m.AgentID)+len(m.Subject)+len(m.SubPrefix)+len(m.AudTenant)+len(m.Claims) > 0 || m.AllAgents:
+		return fmt.Errorf("policy %q: a policy for people matches users and clients, not agent matchers", r.Name)
+	case len(m.Users) == 0 && !m.AllUsers:
+		return fmt.Errorf("policy %q: list users, or set all_users: true to allow every linked user of %q", r.Name, r.IdentityProvider)
+	case len(m.Users) > 0 && m.AllUsers:
+		return fmt.Errorf("policy %q: all_users cannot be combined with users", r.Name)
+	}
+	for _, list := range [][]string{m.Users, m.Clients} {
+		for _, v := range list {
+			if v == "" {
+				return fmt.Errorf("policy %q: matchers must not contain empty values", r.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// NewEngine checks rules against the known names.
+func NewEngine(rules []Rule, known Known, maxTTL time.Duration) (*Engine, error) {
+	registrations, backends := known.Registrations, known.Backends
 	if maxTTL <= 0 {
 		return nil, errors.New("policy: max token TTL must be positive")
 	}
@@ -93,15 +149,21 @@ func New(rules []Rule, registrations, backends map[string]bool, maxTTL time.Dura
 			return nil, fmt.Errorf("policy: duplicate rule %q", r.Name)
 		}
 		names[r.Name] = true
-		if !registrations[r.Registration] {
-			return nil, fmt.Errorf("policy %q: unknown registration %q", r.Name, r.Registration)
-		}
 		if !backends[r.Backend] {
 			return nil, fmt.Errorf("policy %q: unknown backend %q", r.Name, r.Backend)
 		}
 		m := &r.Match
+		if r.IsPerson() {
+			if err := checkPersonMatch(&r, known); err != nil {
+				return nil, err
+			}
+		} else if !registrations[r.Registration] {
+			return nil, fmt.Errorf("policy %q: unknown registration %q", r.Name, r.Registration)
+		} else if len(m.Users)+len(m.Clients) > 0 || m.AllUsers {
+			return nil, fmt.Errorf("policy %q: users, clients and all_users apply to policies for people (identity_provider)", r.Name)
+		}
 		m.hasNarrow = len(m.Workspace)+len(m.AgentID)+len(m.Subject)+len(m.SubPrefix)+len(m.AudTenant)+len(m.Claims) > 0
-		if !m.hasNarrow && !m.AllAgents {
+		if !r.IsPerson() && !m.hasNarrow && !m.AllAgents {
 			return nil, fmt.Errorf("policy %q: match nothing narrower than the registration; list workspace, agent_id, sub, sub_prefix, aud_tenant or claims, or set all_agents: true to allow every agent of %q", r.Name, r.Registration)
 		}
 		if m.hasNarrow && m.AllAgents {
@@ -233,7 +295,7 @@ func (e *Engine) Decide(g *wag.Grant, resource, scope string, scopePresent bool)
 
 	agentMatched := false
 	for _, r := range e.rules {
-		if r.Registration != g.Registration || !r.Match.matches(g) {
+		if r.IsPerson() || r.Registration != g.Registration || !r.Match.matches(g) {
 			continue
 		}
 		agentMatched = true
@@ -300,7 +362,61 @@ func (r *Rule) grantScopes(g *wag.Grant, requested []string, scopePresent bool) 
 // registration must also match). Used to re-check a policy recorded in a
 // gateway access token.
 func (r *Rule) Matches(g *wag.Grant) bool {
-	return r.Registration == g.Registration && r.Match.matches(g)
+	return !r.IsPerson() && r.Registration == g.Registration && r.Match.matches(g)
+}
+
+// MatchesPerson reports whether a person rule selects this user and client
+// of the identity provider. Used at issuance and to re-check a policy
+// recorded in a gateway access token.
+func (r *Rule) MatchesPerson(idp, user, client string) bool {
+	m := &r.Match
+	return r.IsPerson() && r.IdentityProvider == idp && user != "" && client != "" &&
+		(m.AllUsers || contains(m.Users, user)) &&
+		(len(m.Clients) == 0 || contains(m.Clients, client))
+}
+
+// DecidePerson evaluates person rules for a verified ID-JAG: the person's
+// identity provider, local user name and the authenticated client. scopes
+// are what the ID-JAG verifier granted (the grant's scopes as narrowed by
+// the identity provider's policy and the request); requested says whether
+// the request carried a scope parameter, in which case every scope must be
+// allowed by the rule (strict) or the allowed subset is granted (subset).
+func (e *Engine) DecidePerson(idp, user, client, resource string, scopes []string, requested bool) (*Decision, error) {
+	if resource == "" {
+		return nil, &wag.Error{Code: wag.CodeInvalidTarget, Reason: wag.ReasonResourceMissing, Actor: wag.ActorClient,
+			Description: "the resource parameter is required"}
+	}
+	if err := CheckResource(resource); err != nil {
+		return nil, &wag.Error{Code: wag.CodeInvalidTarget, Reason: wag.ReasonResourceNotAllowed, Actor: wag.ActorClient,
+			Description: "resource must be an absolute URI without a fragment"}
+	}
+	matched := false
+	for _, r := range e.rules {
+		if !r.MatchesPerson(idp, user, client) {
+			continue
+		}
+		matched = true
+		if !contains(r.Resources, resource) {
+			continue
+		}
+		g := &wag.Grant{Scope: scopes}
+		granted, err := r.grantScopes(g, scopes, requested && len(scopes) > 0)
+		if err != nil {
+			we := wag.AsError(err)
+			we.Code, we.Actor = wag.CodeAccessDenied, wag.ActorAdministrator
+			if requested {
+				we.Code = wag.CodeInvalidScope
+			}
+			return nil, we
+		}
+		return &Decision{Rule: r, Resource: resource, Scopes: granted, TTL: r.TokenTTL}, nil
+	}
+	if !matched {
+		return nil, &wag.Error{Code: wag.CodeAccessDenied, Reason: wag.ReasonAgentNotAllowed, Actor: wag.ActorAdministrator,
+			Description: "no policy allows this user with this client"}
+	}
+	return nil, &wag.Error{Code: wag.CodeInvalidTarget, Reason: wag.ReasonResourceNotAllowed, Actor: wag.ActorAdministrator,
+		Description: "this user may not obtain tokens for the requested resource"}
 }
 
 func (m *Match) matches(g *wag.Grant) bool {

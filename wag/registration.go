@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -34,7 +35,7 @@ const (
 	DefaultClaudeTagMaxAssertionLifetime = 10 * time.Minute // Tag tokens live exactly 600 s
 	DefaultClockSkew                     = 10 * time.Second
 	MaxClockSkew                         = 60 * time.Second
-	maxAssertionLifetimeCap              = time.Hour
+	maxAssertionLifetimeCap              = MaxAssertionLifetimeCap
 )
 
 // TypWAG is the required JOSE typ of a Workload Authorization Grant.
@@ -113,23 +114,50 @@ var reservedClaims = map[string]bool{
 	"jti": true, "scope": true, "nickname": true, "cnf": true, "aud_tenant": true,
 }
 
-// ValidateIssuerIdentifier checks the draft's issuer syntax: an https URL with
-// a host and no query, fragment or userinfo.
-func ValidateIssuerIdentifier(iss string) error {
-	if iss == "" || strings.TrimSpace(iss) != iss {
-		return errors.New("issuer must be non-empty without surrounding whitespace")
+var (
+	urlLabel   = `[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?`
+	urlHost    = `(?:` + urlLabel + `(?:\.` + urlLabel + `)*|\[[0-9A-Fa-f:.]+\])`
+	urlPort    = `(?::([0-9]{1,5}))?`
+	urlPchar   = `(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})`
+	urlPath    = `(?:/` + urlPchar + `*)*`
+	urlQuery   = `(?:\?(?:` + urlPchar + `|[/?])*)?`
+	httpsURL   = regexp.MustCompile(`^https://` + urlHost + urlPort + urlPath + `$`)
+	httpsURLQ  = regexp.MustCompile(`^https://` + urlHost + urlPort + urlPath + urlQuery + `$`)
+	loopbackRe = regexp.MustCompile(`^http://(?:localhost|127\.0\.0\.1|\[::1\])` + urlPort + urlPath + `$`)
+)
+
+// CheckURL checks a URL against the oauth-wag URL grammar (docs/design.md section 3),
+// identical in every oauth-wag language: a literal lower-case https://, a DNS name or
+// bracketed IPv6 host, an optional port up to 65535, an RFC 3986 path, no userinfo or
+// fragment, and a query only if allowQuery. allowLoopbackHTTP also admits
+// http://localhost, http://127.0.0.1 and http://[::1] (an authorization server in
+// development; never a Workload Identity Provider).
+func CheckURL(s string, allowLoopbackHTTP, allowQuery bool) error {
+	re := httpsURL
+	if allowQuery {
+		re = httpsURLQ
 	}
-	u, err := url.Parse(iss)
-	if err != nil {
-		return fmt.Errorf("issuer %q: %w", iss, err)
+	m := re.FindStringSubmatch(s)
+	if m == nil && allowLoopbackHTTP {
+		m = loopbackRe.FindStringSubmatch(s)
 	}
-	if u.Scheme != "https" || u.Host == "" || u.Opaque != "" {
-		return fmt.Errorf("issuer %q must be an https URL with a host", iss)
-	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(iss, "#") || u.User != nil {
-		return fmt.Errorf("issuer %q must not have a query, fragment or userinfo", iss)
+	if m == nil || (m[1] != "" && atoiOver(m[1], 65535)) {
+		return fmt.Errorf("%q must be an https URL without userinfo, query or fragment", truncateRunes(s, 80))
 	}
 	return nil
+}
+
+func atoiOver(digits string, limit int) bool {
+	n := 0
+	for _, c := range digits {
+		n = n*10 + int(c-'0')
+	}
+	return n > limit
+}
+
+// ValidateIssuerIdentifier checks an issuer identifier against the URL grammar.
+func ValidateIssuerIdentifier(iss string) error {
+	return CheckURL(iss, false, false)
 }
 
 func (r *Registration) normalize(allowHTTP bool) error {

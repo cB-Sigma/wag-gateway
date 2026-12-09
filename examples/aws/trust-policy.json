@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/wag.example.com"},
+    "Action": ["sts:AssumeRoleWithWebIdentity", "sts:TagSession"],
+    "Condition": {
+      "StringEquals": {"wag.example.com:aud": "sts.amazonaws.com", "aws:RequestTag/wag_policy": "s3-readers"},
+      "Bool": {"sts:RoleAuthorizedByIdp": "true"},
+      "StringLike": {"wag.example.com:sub": "demo:wimse://agents.example.com/issuers/iss_demo/agent/*"}
+    }
+  }, {
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "sts:SetSourceIdentity"
+  }]
+}

@@ -69,3 +69,38 @@ Content-Type: application/json
 
 Vault side: the SSH role must allow the principals, `allow_user_certificates=true`, `allow_user_key_ids=true` (so the
 `key_id` above is kept) and a `max_ttl` at least the gateway's `max_ttl`.
+
+## For people (ID-JAG)
+
+A policy for people (`identity_provider`, see [People (ID-JAG)](../guides/id-jag.md)) can issue SSH certificates too,
+with the same `ssh_backend`, `ssh_resource` and `ssh_ttl` parameters. Two things differ:
+
+- **The principals are the person's own**: `users[].ssh_principals`, by default the user name. A policy for people
+  can't set `params.ssh_principals`. A person gets someone else's login only if you list it in their
+  `ssh_principals`.
+- **The key id records the client acting for the person**: `idjag:<identity provider>:<user>:client:<client_id>`.
+  The SSH server's logs show who it was and through which client.
+
+```yaml
+users:
+  - name: alice
+    links: [{identity_provider: corp, subject: 00u1a2b3c4d5e6f7}]
+    ssh_principals: [alice]
+policies:
+  - name: people-shell
+    identity_provider: corp
+    match: {users: [alice], clients: [desk-agent]}
+    resources: [https://ssh.example.com]
+    backend: default
+    params: {ssh_backend: vault-ssh, ssh_resource: https://ssh.example.com, ssh_ttl: 5m}
+```
+
+At every request the gateway checks again that:
+
+- the policy still exists and is a policy for people;
+- the user is still in `users` and still linked exactly as when the token was issued: by the same subject, or by
+  the same email address. The token records an id of that email link rather than the address. The id is a pseudonym
+  (an unkeyed hash), not a secret: someone who holds the token and guesses the address can confirm it.
+- the identity provider still has the same issuer and tenant, and still accepts the client;
+- the client is still in `clients`;
+- the policy still allows that user and client.

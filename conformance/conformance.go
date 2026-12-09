@@ -49,7 +49,9 @@ type Target struct {
 	// SkipRotation skips the key rotation case (for servers configured with
 	// an inline JWK Set rather than a URL).
 	SkipRotation bool
-	HTTPClient   *http.Client
+	// IDJAG enables the ID-JAG cases (nil skips them).
+	IDJAG      *IDJAGTarget
+	HTTPClient *http.Client
 }
 
 // Result is the outcome of one case.
@@ -128,6 +130,10 @@ func (e *env) post(ctx context.Context, params url.Values) (*response, error) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	return e.do(req)
+}
+
+func (e *env) do(req *http.Request) (*response, error) {
 	c := e.t.HTTPClient
 	if c == nil {
 		c = &http.Client{Timeout: 15 * time.Second}
@@ -213,7 +219,8 @@ func Run(ctx context.Context, t Target, wip *mockissuer.Issuer) ([]Result, error
 		case c.ID == "kid-rotation" && t.SkipRotation,
 			c.ID == "scope-not-allowed" && t.DisallowedScope == "",
 			c.ID == "tenant-mismatch" && t.TenantClaim == "",
-			c.ID == "resource-not-allowed" && t.DisallowedResource == "":
+			c.ID == "resource-not-allowed" && t.DisallowedResource == "",
+			strings.HasPrefix(c.ID, "idjag-") && (t.IDJAG == nil || t.IDJAG.IDP == nil):
 			r.Skipped, r.Pass, r.Detail = true, true, "not configured"
 		default:
 			r.Pass, r.Detail = c.run(ctx, e)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
+	"github.com/cB-Sigma/wag-gateway/backend/upstream"
+	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/protectedresource"
 	"github.com/cB-Sigma/wag-gateway/replay"
@@ -175,7 +178,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		if !validName(ic.Name) || ic.Name == "wag" {
 			return nil, fmt.Errorf("config: issuer name %q: use letters, digits, '.', '_' or '-' (and not wag)", ic.Name)
 		}
-		src, err := keySource(ic, f.InsecureDev)
+		src, err := keySource(ic.Issuer, ic.Keys, f.InsecureDev)
 		if err != nil {
 			return nil, fmt.Errorf("config: issuer %q: %w", ic.Name, err)
 		}
@@ -215,10 +218,13 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	}
 	extra := map[string]http.Handler{}
 	var engine *policy.Engine
+	var directory *people.Directory
+	var clientSet *server.Clients
+	var idjagInfo *idjagParts
 	deps := &Deps{
 		Issuer: f.Issuer, Keys: ks, Logger: logger, InsecureDev: f.InsecureDev,
 		AddHandler: func(p string, h http.Handler) { extra[p] = h },
-		Verifier:   &protectedresource.Verifier{Issuer: f.Issuer, AnyAudience: true, Keys: localKeys},
+		Verifier:   &protectedresource.Verifier{Issuer: f.Issuer, AnyAudience: true, Keys: localKeys, AcceptPeople: true},
 		Policy:     func() *policy.Engine { return engine },
 		SSHSigners: map[string]sshcert.Signer{},
 	}
@@ -244,6 +250,11 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if len(deps.SSHSigners) > 0 {
 		extra["POST "+issuerPathOf(f.Issuer)+"/ssh/sign"] = &sshcert.Handler{
 			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
+			People:      func() *people.Directory { return directory },
+			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Known(id) },
+			IdentityProviderAllows: func(idp, iss, tenant, client string) bool {
+				return idjagInfo != nil && idjagInfo.allows(idp, iss, tenant, client)
+			},
 			Log: func(msg string, args ...any) { logger.Info(msg, args...) },
 		}
 	}
@@ -252,29 +263,159 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	rules := make([]policy.Rule, 0, len(f.Policies))
 	for _, pc := range f.Policies {
 		rules = append(rules, policy.Rule{
-			Name: pc.Name, Registration: pc.Issuer, Resources: pc.Resources, TokenTTL: pc.TokenTTL,
-			Backend: pc.Backend, Params: pc.Params,
+			Name: pc.Name, Registration: pc.Issuer, IdentityProvider: pc.IdentityProvider, Resources: pc.Resources, TokenTTL: pc.TokenTTL,
+			Backend: pc.Backend, Params: pc.Params, ExternalPolicy: externalFor(f, pc),
 			Match: policy.Match{
 				Workspace: pc.Match.Workspace, AgentID: pc.Match.AgentID, Subject: pc.Match.Sub,
 				SubPrefix: pc.Match.SubPrefix, AudTenant: pc.Match.AudTenant, Claims: pc.Match.Claims,
-				AllAgents: pc.Match.AllAgents,
+				AllAgents: pc.Match.AllAgents, Users: pc.Match.Users, Clients: pc.Match.Clients, AllUsers: pc.Match.AllUsers,
 			},
 			Scopes: policy.Scopes{Allowed: pc.Scopes.Allowed, Default: pc.Scopes.Default, Mode: pc.Scopes.Mode},
 		})
 	}
-	engine, err = policy.New(rules, regNames, backendNames, f.MaxTokenTTL)
+	id, err := buildIDJAG(f, cache, regNames, logger)
+	if err != nil {
+		return nil, err
+	}
+	directory, clientSet, idjagInfo = id.people, id.clients, id
+	engine, err = policy.NewEngine(rules, policy.Known{Registrations: regNames, IdentityProviders: id.idpNames, Backends: backendNames}, f.MaxTokenTTL)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	var reserved []string
+	if err := id.checkRules(engine, backends); err != nil {
+		return nil, err
+	}
+	// A session policy narrows a role only if no other gateway policy reaches
+	// the same role without it: the agent could simply ask for the other
+	// policy. That is safe only when every backend involved tags sessions
+	// with the policy, so the role's trust policy can tell them apart.
+	type awsRoles interface {
+		RoleFor(map[string]string) string
+		Restricts(map[string]string) bool
+		TagsPolicy() bool
+	}
+	byRole := map[string][]*policy.Rule{}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok {
+			k := roleKey(ab.RoleFor(r.Params))
+			byRole[k] = append(byRole[k], r)
+		}
+	}
+	for role, rs := range byRole {
+		restricted, allTagged := false, true
+		for _, r := range rs {
+			ab := backends[r.Backend].(awsRoles)
+			restricted = restricted || ab.Restricts(r.Params)
+			allTagged = allTagged && ab.TagsPolicy()
+		}
+		if len(rs) > 1 && restricted && !allTagged {
+			return nil, fmt.Errorf("config: role %s is reached by %d policies and some narrow it with a session policy; an agent could ask for the other policy instead. Give each policy its own role, or set session_tags: [policy] on every aws backend involved and condition the role's trust policy on aws:RequestTag/wag_policy", role, len(rs))
+		}
+	}
+	// People and agents never share a role: a trust policy that admits one
+	// would otherwise be one condition away from admitting the other, and a
+	// role's permissions are written for one kind. A backend's role_arn is
+	// an agents' role (people never fall back to it).
+	type awsDefault interface{ DefaultRole() string }
+	agentRoles := map[string]string{} // lower-cased role -> where
+	for name, b := range backends {
+		if ab, ok := b.(awsDefault); ok && ab.DefaultRole() != "" {
+			agentRoles[roleKey(ab.DefaultRole())] = "role_arn of backend " + name
+		}
+	}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok && !r.IsPerson() {
+			agentRoles[roleKey(ab.RoleFor(r.Params))] = "agent policy " + r.Name
+		}
+	}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok && r.IsPerson() {
+			if where, shared := agentRoles[roleKey(ab.RoleFor(r.Params))]; shared {
+				return nil, fmt.Errorf("config: policy %q for people uses role %s, which is also the %s; give people their own roles", r.Name, ab.RoleFor(r.Params), where)
+			}
+		}
+	}
+
+	// A federated token acts as the agent's (or person's) principal
+	// everywhere in its workload identity pool, including generateAccessToken
+	// on service accounts that impersonating backends rely on: never both in
+	// one pool, whether the backends serve agents, people or both.
+	type gcpPool interface {
+		Pool() string
+		ReturnsFederatedToken() bool
+	}
+	pools := map[string][2]bool{}
 	for _, b := range backends {
-		if ar, ok := b.(backend.AudienceReserver); ok {
-			reserved = append(reserved, ar.ReservedAudiences()...)
+		if gp, ok := b.(gcpPool); ok {
+			m := pools[gp.Pool()]
+			if gp.ReturnsFederatedToken() {
+				m[0] = true
+			} else {
+				m[1] = true
+			}
+			pools[gp.Pool()] = m
+		}
+	}
+	for p, m := range pools {
+		if m[0] && m[1] {
+			return nil, fmt.Errorf("config: gcp backends in pool %s both return federated tokens and impersonate; a federated token could impersonate the other backends' service accounts, use separate pools", p)
+		}
+	}
+
+	// Every per-agent JWT the gateway signs for a downstream system shares
+	// the issuer, the key and the "<registration>:<agent sub>" subject; only
+	// the audience tells them apart. So no two backends of different types
+	// may claim the same audience (a Vault login JWT must not be an AWS web
+	// identity token), and no gateway access token may be issued for one.
+	var reserved []string
+	owner := map[string]string{}
+	for _, bc := range f.Backends {
+		ar, ok := backends[bc.Name].(backend.AudienceReserver)
+		if !ok {
+			continue
+		}
+		for _, a := range ar.ReservedAudiences() {
+			k := strings.ToLower(strings.TrimSuffix(a, "/"))
+			if prev, dup := owner[k]; dup && prev != bc.Type {
+				return nil, fmt.Errorf("config: backends of types %s and %s both use the audience %q; give each its own", prev, bc.Type, a)
+			}
+			owner[k] = bc.Type
+			reserved = append(reserved, a)
 		}
 	}
 	for _, r := range engine.Rules() {
 		if err := sshcert.CheckPolicy(r, deps.SSHSigners); err != nil {
 			return nil, fmt.Errorf("config: %w", err)
+		}
+		if pc, ok := backends[r.Backend].(backend.PolicyChecker); ok {
+			if err := pc.CheckPolicy(r.Name, r.TokenTTL, r.Params); err != nil {
+				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
+			}
+		}
+		// upstream_scope caps the granted scopes, so it must be within them.
+		// An agents' policy may only narrow the backend's own scope.
+		if ub, ok := backends[r.Backend].(*upstream.Backend); ok {
+			err := upstream.ScopeWithin(r.Params, r.Scopes.Allowed, "the policy's scopes.allowed")
+			if err == nil {
+				err = upstream.DefaultsOverlap(r.Params, r.Scopes.Default)
+			}
+			// extra_scopes_allowed is for scopes the upstream adds on its own
+			// (profile, email), never for scopes a policy grants: those
+			// must come only from the grant, through upstream_scope.
+			for _, x := range ub.ExtraScopes() {
+				if err == nil && (slices.Contains(r.Scopes.Allowed, x) || slices.Contains(wag.SplitScope(r.Params["upstream_scope"]), x)) {
+					err = fmt.Errorf("backend %q lists %q in extra_scopes_allowed, but this policy grants it; extra scopes are only for scopes the upstream adds on its own", r.Backend, x)
+				}
+				if err == nil && x == "offline_access" {
+					err = fmt.Errorf("backend %q lists offline_access in extra_scopes_allowed; the gateway never returns refresh tokens, so do not accept it", r.Backend)
+				}
+			}
+			if cs := ub.ConfigScope(); err == nil && cs != nil && !r.IsPerson() {
+				err = upstream.ScopeWithin(r.Params, cs, "the backend's scope")
+			}
+			if err != nil {
+				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
+			}
 		}
 		if _, isJWT := backends[r.Backend].(*jwtbackend.Backend); !isJWT {
 			continue
@@ -291,11 +432,17 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		logger.Warn("policy allows every agent of its issuer registration; narrow it by workspace or agent_id if you can", "policy", name)
 	}
 
+	pdps, err := buildExternalPolicies(f)
+	if err != nil {
+		return nil, err
+	}
 	srv, err := server.New(server.Config{
 		Issuer: f.Issuer, TokenPath: f.TokenPath, Validator: v, Policy: engine, Backends: backends,
 		DefaultResource: defaultResource, JWKS: ks.JWKS, RateLimit: f.RateLimit.PerSecond, RateBurst: f.RateLimit.Burst,
 		Ready: ready, Logger: logger, Extra: extra, InsecureHTTPIssuer: f.InsecureDev,
 		MaxDownstreamTTL: f.MaxDownstreamTokenTTL,
+		IDJAG:            id.verifier, Clients: id.clients, People: id.people, IDJAGDefaultResource: id.defaultResource,
+		ExternalPolicies: pdps,
 	})
 	if err != nil {
 		closeAll()
@@ -304,7 +451,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 
 	// Warm remote key sources so misconfiguration shows at startup. Failures
 	// are logged, not fatal: the issuer may come up later.
-	for _, r := range regs {
+	for _, r := range append(regs, id.keySources...) {
 		if rem, ok := r.Keys.(*keys.Remote); ok {
 			if err := rem.Refresh(ctx); err != nil {
 				logger.Warn("could not fetch issuer keys at startup", "issuer", r.Name, "err", err)
@@ -344,8 +491,18 @@ func knownTypes() string {
 	return strings.Join(t, ", ")
 }
 
-func keySource(ic Issuer, insecure bool) (keys.Source, error) {
-	k := ic.Keys
+func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {
+	return keySourceMode(issuer, k, insecure, false)
+}
+
+// keySourceLoopback is keySource for identity providers: with insecure_dev,
+// http is allowed only on localhost, 127.0.0.1 or [::1], for the issuer
+// (discovery), jwks_uri and a discovered jwks_uri alike.
+func keySourceLoopback(issuer string, k Keys, insecure bool) (keys.Source, error) {
+	return keySourceMode(issuer, k, false, insecure)
+}
+
+func keySourceMode(issuer string, k Keys, allowHTTP, allowLoopbackHTTP bool) (keys.Source, error) {
 	n := 0
 	for _, set := range []bool{k.Discovery, k.JWKSURI != "", k.JWKSFile != "", k.JWKS.Kind != 0} {
 		if set {
@@ -374,9 +531,9 @@ func keySource(ic Issuer, insecure bool) (keys.Source, error) {
 		return keys.NewStatic(b)
 	}
 	return keys.NewRemote(keys.RemoteOptions{
-		Issuer: ic.Issuer, Discovery: k.Discovery, JWKSURI: k.JWKSURI,
+		Issuer: issuer, Discovery: k.Discovery, JWKSURI: k.JWKSURI,
 		RefreshInterval: k.RefreshInterval, MinRefetchInterval: k.MinRefetchInterval, MaxStale: k.MaxStale,
-		AllowHTTP: insecure,
+		AllowHTTP: allowHTTP, AllowLoopbackHTTP: allowLoopbackHTTP,
 	})
 }
 
@@ -385,3 +542,19 @@ const shutdownTimeout = 10 * time.Second
 
 // ShutdownTimeout is exported for the command.
 func ShutdownTimeout() time.Duration { return shutdownTimeout }
+
+// roleKey identifies an IAM role for comparisons: the account and the role
+// name (the last path segment), lower-cased. Role names are unique per
+// account whatever their path, and case-insensitively, so two ARNs that
+// differ only in partition, path or case name the same role here.
+func roleKey(arn string) string {
+	parts := strings.SplitN(arn, ":", 6) // arn:partition:iam::account:role/path/name
+	if len(parts) != 6 {
+		return strings.ToLower(arn)
+	}
+	name := parts[5]
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.ToLower(parts[4] + ":" + name)
+}

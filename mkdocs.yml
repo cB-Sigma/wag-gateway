@@ -79,12 +79,16 @@ nav:
       - How it works: how-it-works.md
       - Quick start: quickstart.md
       - Configuration: configuration.md
+      - Federation: federation.md
+      - "People (ID-JAG)": guides/id-jag.md
+      - "External policy (AuthZEN / OPA)": external-policy.md
       - Integration examples: examples.md
       - Demos (video): demos.md
   - Platforms:
       - Claude Managed Agents: guides/claude-managed-agents.md
       - Claude Tag: guides/claude-tag.md
       - MCP servers: guides/mcp.md
+      - Kubernetes: guides/kubernetes.md
   - Backends:
       - backends/index.md
       - Own JWT (default): backends/jwt.md
@@ -92,6 +96,8 @@ nav:
       - SSH certificates: backends/ssh.md
       - Microsoft Entra ID: backends/entra.md
       - Keycloak / Ory Hydra: backends/upstream.md
+      - AWS: backends/aws.md
+      - Google Cloud: backends/gcp.md
   - Reference:
       - Security model: security.md
       - WAG decoder (in your browser): decoder.md

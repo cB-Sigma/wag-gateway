@@ -23,7 +23,7 @@ Validate a file without serving: `wag-gateway check -config config.yaml`.
 | `rate_limit.per_second`, `rate_limit.burst` | off | Token requests per second per issuer registration. |
 | `log_level` | `info` | `debug`, `info`, `warn`, `error`. Logs are JSON on stderr. |
 | `tls.cert_file`, `tls.key_file` | off | Serve HTTPS directly. Usually TLS terminates at a proxy. |
-| `insecure_dev` | `false` | Allows `http://` issuers and key URLs and a generated signing key. Development only. |
+| `insecure_dev` | `false` | Allows `http://` agent issuers and key URLs and a generated signing key. Development only. Identity provider issuers and their key URLs must be `https://` even so, except on `localhost`, `127.0.0.1` or `[::1]` (mock identity providers), and the gateway's own `issuer` may be `http://` only on localhost or a loopback address when identity providers are configured. |
 
 ## `signing`
 
@@ -114,6 +114,25 @@ policies:
 - With no `scope` parameter, `default` applies. If the grant carries a `scope` claim, the request may not exceed it.
 - Some policy matches the agent but none lists the resource → `invalid_target`. No policy matches the agent →
   `invalid_grant`. A scope outside `allowed` → `invalid_scope`.
+
+## `identity_providers`, `clients`, `users`, `id_jag`, `cimd`
+
+These sections let clients act for **people**, using Identity Assertion JWT Authorization Grants (ID-JAG), alongside
+agents. A policy for people names `identity_provider` instead of `issuer`, and matches `users` (or
+`all_users: true`) and optionally `clients`. `cimd` (off by default) also accepts clients named by the URL of a
+Client ID Metadata Document. See [People (ID-JAG)](guides/id-jag.md) for every field and rule.
+
+## `external_policies`, `external_policy`
+
+Optional policy decision points (OpenID AuthZEN or Open Policy Agent), asked after a policy allows a request. They can
+only refuse, and every failure refuses. A policy sets `external_policy: <name>` or `none` to override the top-level
+default. See [External policy](external-policy.md).
+
+## `external_policies`, `external_policy`
+
+Optional policy decision points (OpenID AuthZEN or Open Policy Agent), asked after a policy allows a request. They can
+only refuse, and every failure refuses. A policy sets `external_policy: <name>` or `none` to override the top-level
+default. See [External policy](external-policy.md).
 
 ## Example
 

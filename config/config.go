@@ -48,6 +48,168 @@ type File struct {
 	Backends []Backend  `yaml:"backends"`
 	Policies []Policy   `yaml:"policies"`
 	TLS      *TLSConfig `yaml:"tls"`
+
+	// ID-JAG: clients acting for people. identity_providers are the
+	// enterprise IdPs whose ID-JAGs are trusted (kept apart from issuers,
+	// which issue WAGs to agents); clients are the OAuth clients that
+	// present them; users link people to local users.
+	IdentityProviders []IdentityProvider `yaml:"identity_providers"`
+	Clients           []Client           `yaml:"clients"`
+	Users             []User             `yaml:"users"`
+	IDJAG             IDJAGSettings      `yaml:"id_jag"`
+	CIMD              CIMDSettings       `yaml:"cimd"`
+
+	// ExternalPolicies are policy decision points (OpenID AuthZEN or Open
+	// Policy Agent) that can further restrict what policies allow.
+	// ExternalPolicy names the one every policy uses unless it sets its own
+	// (or "none").
+	ExternalPolicies []ExternalPolicy `yaml:"external_policies"`
+	ExternalPolicy   string           `yaml:"external_policy"`
+}
+
+// ExternalPolicy is one policy decision point.
+type ExternalPolicy struct {
+	Name string `yaml:"name"`
+	// Type: authzen or opa.
+	Type string `yaml:"type"`
+	// URL: the AuthZEN base URL, or the OPA rule's data API URL
+	// (https://opa:8181/v1/data/wag/allow).
+	URL     string        `yaml:"url"`
+	Timeout time.Duration `yaml:"timeout"`
+	// BearerTokenFile holds a token sent as Authorization: Bearer.
+	BearerTokenFile string `yaml:"bearer_token_file"`
+	// CAFile, CertFile, KeyFile: TLS trust and an mTLS client certificate.
+	CAFile   string `yaml:"ca_file"`
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	// CacheTTL caches allow decisions (off by default; at most 1m).
+	CacheTTL time.Duration `yaml:"cache_ttl"`
+}
+
+// IdentityProvider is an enterprise identity provider that issues ID-JAGs
+// (one tenant of it, for a multi-tenant provider).
+type IdentityProvider struct {
+	Name   string `yaml:"name"`
+	Issuer string `yaml:"issuer"`
+	Keys   Keys   `yaml:"keys"`
+	// Algorithms default to RS256 and ES256.
+	Algorithms []string `yaml:"algorithms"`
+	// MultiTenant and Tenant: for issuers shared by many tenants, the value
+	// of the grant's tenant claim this entry trusts.
+	MultiTenant          bool          `yaml:"multi_tenant"`
+	Tenant               string        `yaml:"tenant"`
+	AudTenants           []string      `yaml:"aud_tenants"`
+	MaxAssertionLifetime time.Duration `yaml:"max_assertion_lifetime"`
+	// TrustEmail allows users to be linked by verified email address.
+	TrustEmail bool `yaml:"trust_email"`
+	// Clients that may present this provider's grants (default: any
+	// registered client the grant names).
+	Clients []string `yaml:"clients"`
+	// Subjects / SubPrefix / Claims restrict which people.
+	Subjects  []string            `yaml:"subjects"`
+	SubPrefix string              `yaml:"sub_prefix"`
+	Claims    map[string][]string `yaml:"claims"`
+	// Scopes the provider's grants may carry (default: any) and the scope
+	// granted when a grant has none.
+	Scopes          []string `yaml:"scopes"`
+	DefaultScope    string   `yaml:"default_scope"`
+	DefaultResource string   `yaml:"default_resource"`
+}
+
+// UnmarshalYAML refuses list keys (and sub_prefix, default_scope,
+// default_resource) that are present but null or empty: like an empty
+// policy matcher, they would otherwise silently drop a restriction.
+func (p *IdentityProvider) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: an identity provider must be a mapping", n.Line)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		switch k.Value {
+		case "clients", "subjects", "scopes", "claims", "aud_tenants", "algorithms", "sub_prefix", "default_scope", "default_resource", "tenant":
+			empty := v.Tag == "!!null" || (v.Kind == yaml.ScalarNode && v.Value == "") ||
+				(v.Kind != yaml.ScalarNode && len(v.Content) == 0)
+			for _, item := range v.Content {
+				if item.Kind == yaml.ScalarNode && item.Value == "" || item.Kind == yaml.SequenceNode && len(item.Content) == 0 {
+					empty = true
+				}
+			}
+			if empty {
+				return fmt.Errorf("line %d: identity provider %s is empty; remove it or give values", k.Line, k.Value)
+			}
+		}
+	}
+	type plain IdentityProvider
+	b, err := yaml.Marshal(n)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	return dec.Decode((*plain)(p))
+}
+
+// Client is an OAuth client that presents ID-JAGs.
+type Client struct {
+	ClientID string `yaml:"client_id"`
+	// AuthMethod: client_secret_basic or private_key_jwt.
+	AuthMethod string `yaml:"auth_method"`
+	// SecretFile holds the client secret (client_secret_basic).
+	SecretFile string `yaml:"secret_file"`
+	// Keys and Algorithms verify private_key_jwt assertions (discovery is
+	// not used for clients).
+	Keys       Keys     `yaml:"keys"`
+	Algorithms []string `yaml:"algorithms"`
+}
+
+// User is a local user and the people linked to it.
+type User struct {
+	Name          string     `yaml:"name"`
+	Links         []UserLink `yaml:"links"`
+	SSHPrincipals []string   `yaml:"ssh_principals"`
+}
+
+// UserLink names one identity of a user: a subject, or a verified email at
+// a provider with trust_email.
+type UserLink struct {
+	IdentityProvider string `yaml:"identity_provider"`
+	Subject          string `yaml:"subject"`
+	Email            string `yaml:"email"`
+}
+
+// IDJAGSettings are verifier-wide ID-JAG settings.
+type IDJAGSettings struct {
+	// RequireResource refuses grants without a resource claim.
+	RequireResource bool `yaml:"require_resource"`
+	// MaxAssertionLifetime default 5m.
+	MaxAssertionLifetime time.Duration `yaml:"max_assertion_lifetime"`
+	// MaxClientAssertionLifetime bounds private_key_jwt assertions. Default 5m.
+	MaxClientAssertionLifetime time.Duration `yaml:"max_client_assertion_lifetime"`
+}
+
+// CIMDSettings accept ID-JAG clients whose client_id is the https URL of a
+// Client ID Metadata Document (draft-ietf-oauth-client-id-metadata-document)
+// instead of a registered client. Off by default.
+type CIMDSettings struct {
+	Enabled bool `yaml:"enabled"`
+	// AllowedHosts restricts client_id (and jwks_uri) hosts: exact names, or
+	// "*.example.com" for any subdomain. Required when enabled.
+	AllowedHosts []string `yaml:"allowed_hosts"`
+	// AllowQuery permits a query in client_id URLs.
+	AllowQuery bool `yaml:"allow_query"`
+	// AllowLoopback permits localhost client_ids over http (needs insecure_dev).
+	AllowLoopback bool `yaml:"allow_loopback"`
+	// MaxDocumentBytes default 5120; FetchTimeout default 5s;
+	// MinCacheTTL default 5m; MaxCacheTTL default 24h.
+	MaxDocumentBytes int64         `yaml:"max_document_bytes"`
+	FetchTimeout     time.Duration `yaml:"fetch_timeout"`
+	MinCacheTTL      time.Duration `yaml:"min_cache_ttl"`
+	MaxCacheTTL      time.Duration `yaml:"max_cache_ttl"`
+	// DeniedClients are refused (revoke one document client).
+	DeniedClients []string `yaml:"denied_clients"`
+	// RateLimit per client_id host before documents are fetched (default
+	// 5/s, burst 20; ten times that in total).
+	RateLimit RateLimit `yaml:"rate_limit"`
 }
 
 // TLSConfig serves HTTPS directly. Usually TLS terminates at a proxy.
@@ -131,14 +293,19 @@ type Backend struct {
 
 // Policy is a rule.
 type Policy struct {
-	Name      string            `yaml:"name"`
-	Issuer    string            `yaml:"issuer"` // registration name
-	Match     Match             `yaml:"match"`
-	Resources []string          `yaml:"resources"`
-	Scopes    Scopes            `yaml:"scopes"`
-	TokenTTL  time.Duration     `yaml:"token_ttl"`
-	Backend   string            `yaml:"backend"`
-	Params    map[string]string `yaml:"params"`
+	Name   string `yaml:"name"`
+	Issuer string `yaml:"issuer"` // registration name (policies for agents)
+	// IdentityProvider makes this a policy for people (ID-JAG).
+	IdentityProvider string            `yaml:"identity_provider"`
+	Match            Match             `yaml:"match"`
+	Resources        []string          `yaml:"resources"`
+	Scopes           Scopes            `yaml:"scopes"`
+	TokenTTL         time.Duration     `yaml:"token_ttl"`
+	Backend          string            `yaml:"backend"`
+	Params           map[string]string `yaml:"params"`
+	// ExternalPolicy overrides the top-level external_policy for this
+	// policy: a name from external_policies, or "none".
+	ExternalPolicy string `yaml:"external_policy"`
 }
 
 // Match narrows a policy.
@@ -150,6 +317,10 @@ type Match struct {
 	AudTenant []string            `yaml:"aud_tenant"`
 	Claims    map[string][]string `yaml:"claims"`
 	AllAgents bool                `yaml:"all_agents"`
+	// People: local user names and the clients that may act for them.
+	Users    []string `yaml:"users"`
+	Clients  []string `yaml:"clients"`
+	AllUsers bool     `yaml:"all_users"`
 }
 
 // UnmarshalYAML refuses matcher keys that are present but null or empty:
@@ -162,7 +333,7 @@ func (m *Match) UnmarshalYAML(n *yaml.Node) error {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		switch k.Value {
-		case "workspace", "agent_id", "sub", "sub_prefix", "aud_tenant", "claims":
+		case "workspace", "agent_id", "sub", "sub_prefix", "aud_tenant", "claims", "users", "clients":
 			if v.Tag == "!!null" || len(v.Content) == 0 {
 				return fmt.Errorf("line %d: match.%s is empty; remove it or list values", k.Line, k.Value)
 			}
