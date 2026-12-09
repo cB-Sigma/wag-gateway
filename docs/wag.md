@@ -2,7 +2,8 @@
 
 A **Workload Authorization Grant (WAG)** is a JWT that a platform hosting many workloads (an AI-agent platform is the
 motivating case) signs for one workload and that the workload presents at a third party's OAuth token endpoint. It is
-being standardised at the IETF as [draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant) and builds on RFC 7523 (JWT bearer
+described in an individual Internet-Draft at the IETF, [draft-carleton-workload-authz-grant](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant) (no formal IETF
+standing yet), and builds on RFC 7523 (JWT bearer
 grants). It is live in Claude: a public beta in Claude Tag and a private beta in Claude Managed Agents
 ([Anthropic's announcement](https://claude.com/resources/articles/workload-authorization-grant)).
 
