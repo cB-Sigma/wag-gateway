@@ -201,7 +201,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 		for _, p := range f.Policies {
 			trusted = append(trusted, p.Resources...)
 		}
-		trusted = append(trusted, f.Issuer, strings.TrimSuffix(f.Issuer, "/")+"/token")
+		trusted = append(trusted, f.Issuer, strings.TrimSuffix(f.Issuer, "/")+f.TokenPath)
 		for iss := range issuerURLs {
 			trusted = append(trusted, iss)
 		}
