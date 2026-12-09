@@ -321,6 +321,27 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
   tenant is registered. The draft (§7, §10) accepts this so that the right
   party can act; the gateway rate-limits per registration.
 
+- Policy matchers that are present but empty (`workspace:`, `[]`, `[""]`,
+  or a `${VAR}` that expands to nothing) are configuration errors: they
+  would otherwise silently widen a rule. Environment values may not be empty
+  or contain line breaks.
+- Without a `scope` parameter the rule's default scopes apply; the grant's
+  `scope` claim only bounds what may be granted. Empty `scope=` and
+  `resource=` count as absent (RFC 6749 §3.1).
+- Claim matchers accept string claims and arrays of strings (e.g. `roles`).
+- For an issuer with a path (`https://host/oauth2`), every endpoint lives
+  under that path and metadata is served at the RFC 8414 and both OIDC
+  discovery locations. A stub `authorization_endpoint` answering
+  `unsupported_response_type` is advertised because some MCP client SDKs
+  require the field.
+- Every 503 carries `Retry-After`. Responses omit `issued_token_type`.
+- Issued tokens use ES256 or EdDSA. RFC 9068 §2.1 says RS256 MUST be
+  supported; we deliberately do not issue RS256 yet. If a resource server
+  only accepts RS256, open an issue.
+- Registration names are `[A-Za-z0-9._-]{1,64}` and may not be `wag`, so
+  `sub` (`<registration>:<sub>`) and `client_id` (`wag:<registration>`)
+  cannot collide across registrations.
+
 ## 13. Open questions tracked against the draft
 
 - `aud` as one-element array (Anthropic) vs single value (draft): we accept

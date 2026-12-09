@@ -93,7 +93,7 @@ func (e *Error) Unwrap() error { return e.Err }
 func (e *Error) ErrorDescription() string {
 	switch e.Actor {
 	case ActorPlatform:
-		return e.Description + " (the agent platform must correct the assertion)"
+		return e.Description + " (the agent platform must correct the request)"
 	case ActorAdministrator:
 		return e.Description + " (an administrator of this authorization server must act)"
 	default:

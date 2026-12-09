@@ -9,6 +9,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -106,9 +107,18 @@ func New(rules []Rule, registrations, backends map[string]bool, maxTTL time.Dura
 		if m.hasNarrow && m.AllAgents {
 			return nil, fmt.Errorf("policy %q: all_agents cannot be combined with other matchers", r.Name)
 		}
-		for _, p := range m.SubPrefix {
-			if p == "" {
-				return nil, fmt.Errorf("policy %q: empty sub_prefix", r.Name)
+		for _, list := range [][]string{m.Workspace, m.AgentID, m.Subject, m.SubPrefix, m.AudTenant} {
+			for _, v := range list {
+				if v == "" {
+					return nil, fmt.Errorf("policy %q: matchers must not contain empty values", r.Name)
+				}
+			}
+		}
+		for _, vs := range m.Claims {
+			for _, v := range vs {
+				if v == "" {
+					return nil, fmt.Errorf("policy %q: claim matchers must not contain empty values", r.Name)
+				}
 			}
 		}
 		for k, vs := range m.Claims {
@@ -144,8 +154,8 @@ func New(rules []Rule, registrations, backends map[string]bool, maxTTL time.Dura
 		if r.TokenTTL == 0 {
 			r.TokenTTL = DefaultTokenTTL
 		}
-		if r.TokenTTL < 0 {
-			return nil, fmt.Errorf("policy %q: negative token TTL", r.Name)
+		if r.TokenTTL < time.Second {
+			return nil, fmt.Errorf("policy %q: token_ttl must be at least 1s", r.Name)
 		}
 		if r.TokenTTL > maxTTL {
 			r.TokenTTL = maxTTL
@@ -242,12 +252,10 @@ func (e *Engine) Decide(g *wag.Grant, resource, scope string, scopePresent bool)
 }
 
 func (r *Rule) grantScopes(g *wag.Grant, requested []string, scopePresent bool) ([]string, error) {
-	switch {
-	case scopePresent:
-	case g.ScopePresent:
-		// The platform's scope claim stands in for an absent parameter.
-		requested = g.Scope
-	default:
+	if !scopePresent {
+		// Anthropic: "the scopes in the scope parameter, or your default
+		// scope if the parameter is absent". The grant's scope claim is
+		// only an upper bound.
 		requested = r.Scopes.Default
 	}
 	if g.ScopePresent {
@@ -306,12 +314,33 @@ func (m *Match) matches(g *wag.Grant) bool {
 		return false
 	}
 	for name, vals := range m.Claims {
-		v, ok := g.StringClaim(name)
-		if !ok || !contains(vals, v) {
+		if !claimMatches(g, name, vals) {
 			return false
 		}
 	}
 	return true
+}
+
+// claimMatches accepts a string claim equal to one of vals, or an array of
+// strings containing one of vals (e.g. "roles": ["databases-team"]).
+func claimMatches(g *wag.Grant, name string, vals []string) bool {
+	if v, ok := g.StringClaim(name); ok {
+		return contains(vals, v)
+	}
+	raw, ok := g.Claims[name]
+	if !ok {
+		return false
+	}
+	var arr []string
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return false
+	}
+	for _, v := range arr {
+		if contains(vals, v) {
+			return true
+		}
+	}
+	return false
 }
 
 func contains(list []string, s string) bool {

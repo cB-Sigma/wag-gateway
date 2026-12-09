@@ -92,12 +92,12 @@ func TestMatching(t *testing.T) {
 		{Match{Workspace: []string{"w1"}}, grant(nil), true},
 		{Match{Workspace: []string{"w2"}}, grant(nil), false},
 		{Match{Workspace: []string{"w1"}, AgentID: []string{"a2"}}, grant(nil), false},
-		{Match{Workspace: []string{""}}, grant(func(g *wag.Grant) { g.Workspace = "" }), false},
 		{Match{Subject: []string{"agent/1"}}, grant(nil), true},
 		{Match{Subject: []string{"AGENT/1"}}, grant(nil), false},
 		{Match{SubPrefix: []string{"agent/"}}, grant(nil), true},
 		{Match{Claims: map[string][]string{"platform": {"managed_agents"}}}, grant(nil), true},
-		{Match{Claims: map[string][]string{"roles": {"x"}}}, grant(nil), false},
+		{Match{Claims: map[string][]string{"roles": {"x"}}}, grant(nil), true},
+		{Match{Claims: map[string][]string{"roles": {"y"}}}, grant(nil), false},
 		{Match{AudTenant: []string{"prod"}}, grant(func(g *wag.Grant) { g.AudTenant = "prod" }), true},
 		{Match{AudTenant: []string{"prod"}}, grant(nil), false},
 		{Match{AgentID: []string{"a1"}}, grant(func(g *wag.Grant) { g.Registration = "other" }), false},
@@ -141,9 +141,14 @@ func TestResourceAndScopes(t *testing.T) {
 	if _, err := e.Decide(g, res, "read", true); reason(t, err) != wag.ReasonScopeNotAllowed {
 		t.Fatal("upper bound")
 	}
-	d, err = e.Decide(g, res, "", false)
-	if err != nil || d.Scopes[0] != "write" {
-		t.Fatalf("claim scope: %v %+v", err, d)
+	// Absent parameter: the policy default applies, bounded by the claim.
+	if _, err := e.Decide(g, res, "", false); reason(t, err) != wag.ReasonScopeNotAllowed {
+		t.Fatal("default scope outside the claim should be refused")
+	}
+	g2 := grant(func(g *wag.Grant) { g.Scope, g.ScopePresent = []string{"read", "write"}, true })
+	d, err = e.Decide(g2, res, "", false)
+	if err != nil || len(d.Scopes) != 1 || d.Scopes[0] != "read" {
+		t.Fatalf("default scope within claim: %v %+v", err, d)
 	}
 
 	subset := strict

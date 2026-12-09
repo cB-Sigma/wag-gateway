@@ -269,3 +269,116 @@ policies:
 		t.Fatal("unknown field accepted")
 	}
 }
+
+func TestConfigRejectsEmptyMatchers(t *testing.T) {
+	base := `
+issuer: https://wag.example.com
+insecure_dev: true
+signing: {generate: true}
+issuers:
+  - name: acme
+    issuer: https://identity.example.com/issuers/x
+    keys: {jwks: {keys: []}}
+policies:
+  - name: p
+    issuer: acme
+    resources: [https://mcp.example.com]
+    match:
+`
+	for _, m := range []string{
+		"      workspace:\n      agent_id: [a1]\n",
+		"      workspace: []\n      agent_id: [a1]\n",
+		"      workspace: [\"\"]\n      agent_id: [a1]\n",
+		"      claims: {roles: []}\n      agent_id: [a1]\n",
+	} {
+		if _, err := config.Parse([]byte(base + m)); err == nil {
+			t.Errorf("accepted:\n%s", m)
+		}
+	}
+	t.Setenv("EMPTY_WS", "")
+	if _, err := config.Parse([]byte(base + "      workspace: [${EMPTY_WS}]\n")); err == nil {
+		t.Error("empty env var accepted")
+	}
+	t.Setenv("NL", "a\nb: c")
+	if _, err := config.Parse([]byte("issuer: ${NL}\n")); err == nil {
+		t.Error("newline env var accepted")
+	}
+	if _, err := config.Parse([]byte("issuer: https://a.example\n---\nissuer: https://b.example\n")); err == nil {
+		t.Error("multi-document config accepted")
+	}
+}
+
+func TestPathIssuerAndMetadata(t *testing.T) {
+	wip, _ := mockissuer.New(wipIss, nil)
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "wip.jwks"), wip.JWKS(), 0o600)
+	f, err := config.Parse([]byte(`
+issuer: https://wag.example.com/oauth2
+insecure_dev: true
+signing: {generate: true}
+issuers:
+  - name: acme
+    issuer: ` + wipIss + `
+    keys: {jwks_file: ` + filepath.Join(dir, "wip.jwks") + `}
+policies:
+  - name: p
+    issuer: acme
+    match: {workspace: [w1]}
+    resources: [` + mcp + `]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(rt.Handler)
+	defer srv.Close()
+	for path, want := range map[string]int{
+		"/.well-known/oauth-authorization-server/oauth2": 200,
+		"/oauth2/.well-known/openid-configuration":       200,
+		"/.well-known/openid-configuration/oauth2":       200,
+		"/oauth2/jwks.json":                              200,
+		"/.well-known/oauth-authorization-server":        404,
+		"/jwks.json":        404,
+		"/oauth2/authorize": 400,
+	} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+	tok, _ := wip.Mint(sub, "https://wag.example.com/oauth2", map[string]any{"workspace": "w1"})
+	resp, err := http.PostForm(srv.URL+"/oauth2/token", form(tok, "resource", mcp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("path issuer token: %d", resp.StatusCode)
+	}
+	resp, _ = http.Get(srv.URL + "/.well-known/oauth-authorization-server/oauth2")
+	var md map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&md)
+	resp.Body.Close()
+	if md["token_endpoint"] != "https://wag.example.com/oauth2/token" || md["authorization_endpoint"] == nil {
+		t.Fatalf("%v", md)
+	}
+}
+
+func TestEmptyParamsAndArrayClaims(t *testing.T) {
+	e := setup(t, "")
+	// scope= is treated as absent: the default scope applies.
+	status, body, _ := e.post(form(e.grant(nil), "resource", mcp, "scope", ""))
+	if status != 200 || body["scope"] != "tickets:read" {
+		t.Fatalf("%d %v", status, body)
+	}
+	if _, ok := body["issued_token_type"]; ok {
+		t.Fatal("issued_token_type in jwt-bearer response")
+	}
+}

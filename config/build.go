@@ -157,6 +157,9 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	regNames := map[string]bool{}
 	defaultResource := map[string]string{}
 	for _, ic := range f.Issuers {
+		if !validName(ic.Name) || ic.Name == "wag" {
+			return nil, fmt.Errorf("config: issuer name %q: use letters, digits, '.', '_' or '-' (and not wag)", ic.Name)
+		}
 		src, err := keySource(ic, f.InsecureDev)
 		if err != nil {
 			return nil, fmt.Errorf("config: issuer %q: %w", ic.Name, err)
@@ -264,6 +267,19 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		}
 	}
 	return &Runtime{Handler: srv, Listen: f.Listen, TLS: f.TLS, Logger: logger, Close: closeAll}, nil
+}
+
+func validName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func knownTypes() string {
