@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/cB-Sigma/wag-gateway/replay"
 	"github.com/cB-Sigma/wag-gateway/server"
 	"github.com/cB-Sigma/wag-gateway/signing"
+	"github.com/cB-Sigma/wag-gateway/sshcert"
 	"github.com/cB-Sigma/wag-gateway/wag"
 	"github.com/cB-Sigma/wag-gateway/wag/keys"
 )
@@ -38,6 +40,9 @@ type Deps struct {
 	// Verifier checks the gateway's own access tokens (for /ssh/sign).
 	Verifier *protectedresource.Verifier
 	Policy   func() *policy.Engine
+	// SSHSigners collects backends that sign SSH certificates; if any are
+	// registered, POST /ssh/sign is served.
+	SSHSigners map[string]sshcert.Signer
 }
 
 // Factory builds a backend from its config node.
@@ -205,6 +210,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		AddHandler: func(p string, h http.Handler) { extra[p] = h },
 		Verifier:   &protectedresource.Verifier{Issuer: f.Issuer, AnyAudience: true, Keys: localKeys},
 		Policy:     func() *policy.Engine { return engine },
+		SSHSigners: map[string]sshcert.Signer{},
 	}
 	backends := map[string]backend.Backend{}
 	backendNames := map[string]bool{}
@@ -223,6 +229,13 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		}
 		backends[bc.Name] = b
 		backendNames[bc.Name] = true
+	}
+
+	if len(deps.SSHSigners) > 0 {
+		extra["POST "+issuerPathOf(f.Issuer)+"/ssh/sign"] = &sshcert.Handler{
+			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
+			Log: func(msg string, args ...any) { logger.Info(msg, args...) },
+		}
 	}
 
 	// Policies.
@@ -267,6 +280,14 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		}
 	}
 	return &Runtime{Handler: srv, Listen: f.Listen, TLS: f.TLS, Logger: logger, Close: closeAll}, nil
+}
+
+func issuerPathOf(iss string) string {
+	u, err := url.Parse(iss)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(u.Path, "/")
 }
 
 func validName(s string) bool {
