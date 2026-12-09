@@ -57,6 +57,32 @@ type File struct {
 	Clients           []Client           `yaml:"clients"`
 	Users             []User             `yaml:"users"`
 	IDJAG             IDJAGSettings      `yaml:"id_jag"`
+
+	// ExternalPolicies are policy decision points (OpenID AuthZEN or Open
+	// Policy Agent) that can further restrict what policies allow.
+	// ExternalPolicy names the one every policy uses unless it sets its own
+	// (or "none").
+	ExternalPolicies []ExternalPolicy `yaml:"external_policies"`
+	ExternalPolicy   string           `yaml:"external_policy"`
+}
+
+// ExternalPolicy is one policy decision point.
+type ExternalPolicy struct {
+	Name string `yaml:"name"`
+	// Type: authzen or opa.
+	Type string `yaml:"type"`
+	// URL: the AuthZEN base URL, or the OPA rule's data API URL
+	// (https://opa:8181/v1/data/wag/allow).
+	URL     string        `yaml:"url"`
+	Timeout time.Duration `yaml:"timeout"`
+	// BearerTokenFile holds a token sent as Authorization: Bearer.
+	BearerTokenFile string `yaml:"bearer_token_file"`
+	// CAFile, CertFile, KeyFile: TLS trust and an mTLS client certificate.
+	CAFile   string `yaml:"ca_file"`
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	// CacheTTL caches allow decisions (off by default; at most 1m).
+	CacheTTL time.Duration `yaml:"cache_ttl"`
 }
 
 // IdentityProvider is an enterprise identity provider that issues ID-JAGs
@@ -251,6 +277,9 @@ type Policy struct {
 	TokenTTL         time.Duration     `yaml:"token_ttl"`
 	Backend          string            `yaml:"backend"`
 	Params           map[string]string `yaml:"params"`
+	// ExternalPolicy overrides the top-level external_policy for this
+	// policy: a name from external_policies, or "none".
+	ExternalPolicy string `yaml:"external_policy"`
 }
 
 // Match narrows a policy.

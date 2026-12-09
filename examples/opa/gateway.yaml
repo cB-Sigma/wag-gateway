@@ -1,0 +1,31 @@
+# wag-gateway whose policy is narrowed by Open Policy Agent.
+issuer: http://localhost:8080
+listen: ":8080"
+insecure_dev: true            # http URLs and a generated signing key; local examples only
+signing:
+  generate: true
+
+issuers:
+  # wag-gateway's mock issuer, in the format Anthropic documents for Claude
+  # Managed Agents (keys from ../common/setup.sh). Not Anthropic's issuer.
+  - name: demo
+    issuer: https://agents.example.com/issuers/iss_demo
+    keys:
+      jwks_file: /common/issuer-jwks.json
+
+external_policies:
+  - name: opa
+    type: opa
+    url: http://opa:8181/v1/data/wag/allow   # https outside insecure_dev
+    timeout: 2s
+
+policies:
+  # The gateway's own rule allows every agent of the demo workspace; OPA then
+  # allows only agent_011demo.
+  - name: reports
+    issuer: demo
+    match: {workspace: [wrkspc_demo]}
+    resources: [https://reports.example.test]
+    scopes: {allowed: [reports:read], default: [reports:read]}
+    token_ttl: 5m
+    external_policy: opa

@@ -22,6 +22,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/cB-Sigma/wag-gateway/backend"
+	"github.com/cB-Sigma/wag-gateway/extpolicy"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/wag"
@@ -72,6 +73,9 @@ type Config struct {
 	// IDJAGDefaultResource per identity provider, used when neither the
 	// grant nor the request names a resource.
 	IDJAGDefaultResource map[string]string
+	// ExternalPolicies are external policy decision points, by name, that
+	// rules refer to (Rule.ExternalPolicy).
+	ExternalPolicies map[string]*extpolicy.Client
 }
 
 // Server is an http.Handler.
@@ -322,6 +326,11 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	}
 	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)
 
+	log, e := s.external(r.Context(), log, dec, agentSubject(g), "wag")
+	if e != nil {
+		s.refuse(w, log, e, start)
+		return
+	}
 	if err := s.cfg.Validator.Consume(r.Context(), g); err != nil {
 		s.refuse(w, log, wag.AsError(err), start)
 		return

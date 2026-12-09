@@ -1,0 +1,84 @@
+package server
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/cB-Sigma/wag-gateway/extpolicy"
+	"github.com/cB-Sigma/wag-gateway/policy"
+	"github.com/cB-Sigma/wag-gateway/wag"
+)
+
+// external asks the rule's external policy decision point, if it has one,
+// after the gateway's own rules have allowed the request. It returns a
+// refusal unless the PDP explicitly allows; every failure is a refusal.
+// The decision is added to the log.
+func (s *Server) external(ctx context.Context, log *slog.Logger, dec *policy.Decision, subject extpolicy.Entity, grant string) (*slog.Logger, *wag.Error) {
+	name := dec.Rule.ExternalPolicy
+	if name == "" {
+		return log, nil
+	}
+	pdp := s.cfg.ExternalPolicies[name]
+	var d extpolicy.Decision
+	deny := func(reason string, err error) *wag.Error {
+		log.Info("external policy refused", "external_policy", name, "external_decision", reason,
+			"external_request_id", d.RequestID, "cause", errString(err))
+		code := wag.CodeInvalidGrant
+		if grant == "id-jag" {
+			code = wag.CodeAccessDenied
+		}
+		return &wag.Error{Code: code, Reason: wag.ReasonAgentNotAllowed, Actor: wag.ActorAdministrator,
+			Description: "the external policy does not allow this request", Err: err}
+	}
+	if pdp == nil { // configuration prevents this
+		return log, deny("missing", nil)
+	}
+	req := &extpolicy.Request{
+		Subject: subject,
+		Action:  extpolicy.Action{Name: extpolicy.ActionIssueCredential},
+		Resource: extpolicy.Entity{Type: "resource", ID: dec.Resource,
+			Properties: map[string]any{"backend": dec.Rule.Backend, "policy": dec.Rule.Name}},
+		Context: map[string]any{
+			"grant_type": grant, "scopes": nonNil(dec.Scopes), "token_ttl": int64(dec.TTL / time.Second),
+			"time": time.Now().UTC().Format(time.RFC3339),
+		},
+	}
+	d = pdp.Decide(ctx, req)
+	switch {
+	case d.Err != nil:
+		return log, deny("error", d.Err)
+	case !d.Allowed:
+		return log, deny("deny", nil)
+	}
+	return log.With("external_policy", name, "external_decision", "allow", "external_cached", d.Cached,
+		"external_request_id", d.RequestID), nil
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// agentSubject describes the agent of a WAG to a PDP.
+func agentSubject(g *wag.Grant) extpolicy.Entity {
+	props := map[string]any{"issuer": g.Agent.Issuer, "registration": g.Registration}
+	for k, v := range map[string]string{"tenant": g.Agent.Tenant, "workspace": g.Workspace, "agent_id": g.AgentID,
+		"platform": g.Platform, "aud_tenant": g.AudTenant} {
+		if v != "" {
+			props[k] = v
+		}
+	}
+	return extpolicy.Entity{Type: "agent", ID: g.Registration + ":" + g.Agent.Subject, Properties: props}
+}
+
+// personSubject describes a person (and the client acting for them).
+func personSubject(res *wag.IDJAGResult, user string) extpolicy.Entity {
+	props := map[string]any{"identity_provider": res.Registration, "client_id": res.ClientID}
+	if res.User.Tenant != "" {
+		props["tenant"] = res.User.Tenant
+	}
+	return extpolicy.Entity{Type: "user", ID: user, Properties: props}
+}

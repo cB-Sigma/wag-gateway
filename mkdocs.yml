@@ -81,6 +81,7 @@ nav:
       - Configuration: configuration.md
       - Federation: federation.md
       - "People (ID-JAG)": guides/id-jag.md
+      - "External policy (AuthZEN / OPA)": external-policy.md
       - Integration examples: examples.md
       - Demos (video): demos.md
   - Platforms:
