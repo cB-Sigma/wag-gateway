@@ -13,6 +13,7 @@ require (
 )
 
 require (
+	github.com/cB-Sigma/oauth-wag/go v0.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
