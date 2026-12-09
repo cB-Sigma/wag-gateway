@@ -76,6 +76,7 @@ nav:
   - Home: index.md
   - Get started:
       - What is a WAG?: wag.md
+      - How it works: how-it-works.md
       - Quick start: quickstart.md
       - Configuration: configuration.md
   - Platforms:

@@ -17,10 +17,12 @@ certificate, a Microsoft Entra token, or a Keycloak or Ory Hydra token.
 
 It works standalone with safe defaults. Every integration only narrows access, and every failure refuses.
 
-```
-agent platform ──WAG──▶ agent ──POST /token (jwt-bearer, WAG, resource)──▶ wag-gateway ──▶ own JWT | Vault | SSH cert | Entra | Keycloak | Hydra
-                                                                            validate · policy · single use
-```
+<p align="center">
+  <img src="docs/media/architecture.png" width="900"
+       alt="AI agents present a Workload Authorization Grant to wag-gateway, which checks it, applies your policy, gets a token from its own JWT signer, Vault/OpenBao, Microsoft Entra ID or Keycloak/Ory Hydra, and returns it; the agent then calls MCP servers, APIs or SSH servers">
+</p>
+
+[How it works, arrow by arrow](https://cb-sigma.github.io/wag-gateway/how-it-works/).
 
 ## What it does
 
