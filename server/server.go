@@ -1,0 +1,352 @@
+// Package server is the gateway's HTTP surface: the token endpoint that
+// accepts Workload Authorization Grants, RFC 8414 and OpenID Connect
+// metadata, the JWK Set, and health checks.
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/cB-Sigma/wag-gateway/backend"
+	"github.com/cB-Sigma/wag-gateway/policy"
+	"github.com/cB-Sigma/wag-gateway/wag"
+)
+
+// Well-known values.
+const (
+	GrantTypeJWTBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+	GrantProfileWAG    = "urn:ietf:params:oauth:grant-profile:wag"
+	maxFormBytes       = 64 << 10
+)
+
+// Config wires the server.
+type Config struct {
+	// Issuer is the gateway's issuer identifier (the aud of accepted WAGs).
+	Issuer string
+	// TokenPath is the token endpoint path. Default "/token".
+	TokenPath string
+	Validator *wag.Validator
+	Policy    *policy.Engine
+	Backends  map[string]backend.Backend
+	// DefaultResource per registration name, used when a request has no
+	// resource parameter (Claude Tag sends resource only if configured).
+	DefaultResource map[string]string
+	// JWKS returns the gateway's public JWK Set document.
+	JWKS func() []byte
+	// RateLimit is token requests per second per registration (0 = off).
+	RateLimit float64
+	RateBurst int
+	// Ready reports readiness (e.g. Redis ping). Optional.
+	Ready  func(ctx context.Context) error
+	Logger *slog.Logger
+	// InsecureHTTPIssuer allows an http:// issuer for local development.
+	InsecureHTTPIssuer bool
+	// Extra handlers mounted on the mux (e.g. /ssh/sign).
+	Extra map[string]http.Handler
+}
+
+// Server is an http.Handler.
+type Server struct {
+	cfg      Config
+	mux      *http.ServeMux
+	limiters sync.Map // registration -> *rate.Limiter
+}
+
+// New validates cfg and returns a Server.
+func New(cfg Config) (*Server, error) {
+	if err := wag.ValidateIssuerIdentifier(cfg.Issuer); err != nil {
+		if !cfg.InsecureHTTPIssuer || !strings.HasPrefix(cfg.Issuer, "http://") {
+			return nil, err
+		}
+	}
+	if cfg.Validator == nil || cfg.Policy == nil || len(cfg.Backends) == 0 || cfg.JWKS == nil {
+		return nil, errors.New("server: validator, policy, backends and JWKS are required")
+	}
+	if cfg.TokenPath == "" {
+		cfg.TokenPath = "/token"
+	}
+	if !strings.HasPrefix(cfg.TokenPath, "/") {
+		return nil, errors.New("server: token path must start with /")
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.RateBurst <= 0 {
+		cfg.RateBurst = int(cfg.RateLimit*2) + 1
+	}
+	s := &Server{cfg: cfg, mux: http.NewServeMux()}
+	s.mux.HandleFunc("POST "+cfg.TokenPath, s.token)
+	s.mux.HandleFunc(cfg.TokenPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", http.MethodPost)
+		writeError(w, http.StatusMethodNotAllowed, &wag.Error{Code: wag.CodeInvalidRequest, Description: "use POST"})
+	})
+	s.mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.asMetadata)
+	if p := issuerPath(cfg.Issuer); p != "" {
+		s.mux.HandleFunc("GET /.well-known/oauth-authorization-server"+p, s.asMetadata)
+		s.mux.HandleFunc("GET "+p+"/.well-known/openid-configuration", s.oidcMetadata)
+	}
+	s.mux.HandleFunc("GET /.well-known/openid-configuration", s.oidcMetadata)
+	s.mux.HandleFunc("GET /jwks.json", s.jwks)
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	s.mux.HandleFunc("GET /readyz", s.ready)
+	for p, h := range cfg.Extra {
+		s.mux.Handle(p, h)
+	}
+	return s, nil
+}
+
+func issuerPath(iss string) string {
+	u, err := url.Parse(iss)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(u.Path, "/")
+}
+
+// TokenEndpoint returns the absolute token endpoint URL.
+func (s *Server) TokenEndpoint() string {
+	return strings.TrimSuffix(s.cfg.Issuer, "/") + s.cfg.TokenPath
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	s.mux.ServeHTTP(w, r)
+}
+
+// Metadata returns the RFC 8414 document.
+func (s *Server) Metadata() map[string]any {
+	base := strings.TrimSuffix(s.cfg.Issuer, "/")
+	return map[string]any{
+		"issuer":                                 s.cfg.Issuer,
+		"token_endpoint":                         s.TokenEndpoint(),
+		"jwks_uri":                               base + "/jwks.json",
+		"grant_types_supported":                  []string{GrantTypeJWTBearer},
+		"authorization_grant_profiles_supported": []string{GrantProfileWAG},
+		"token_endpoint_auth_methods_supported":  []string{"none"},
+		"response_types_supported":               []string{},
+	}
+}
+
+func (s *Server) asMetadata(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.Metadata(), "public, max-age=300")
+}
+
+// oidcMetadata lets OIDC-only consumers (Vault JWT auth, Entra federated
+// credentials) discover the gateway's keys. The gateway issues no ID tokens.
+func (s *Server) oidcMetadata(w http.ResponseWriter, _ *http.Request) {
+	base := strings.TrimSuffix(s.cfg.Issuer, "/")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"issuer":                                s.cfg.Issuer,
+		"jwks_uri":                              base + "/jwks.json",
+		"token_endpoint":                        s.TokenEndpoint(),
+		"response_types_supported":              []string{"id_token"},
+		"subject_types_supported":               []string{"public"},
+		"id_token_signing_alg_values_supported": []string{"ES256", "EdDSA"},
+		"grant_types_supported":                 []string{GrantTypeJWTBearer},
+	}, "public, max-age=300")
+}
+
+func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/jwk-set+json")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_, _ = w.Write(s.cfg.JWKS())
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Ready != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.cfg.Ready(ctx); err != nil {
+			s.cfg.Logger.Warn("not ready", "err", err)
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+type tokenResponse struct {
+	AccessToken     string `json:"access_token"`
+	TokenType       string `json:"token_type"`
+	ExpiresIn       int64  `json:"expires_in"`
+	Scope           string `json:"scope,omitempty"`
+	IssuedTokenType string `json:"issued_token_type,omitempty"`
+}
+
+func (s *Server) token(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	log := s.cfg.Logger.With("remote", r.RemoteAddr)
+	form, werr := readForm(w, r)
+	if werr != nil {
+		s.refuse(w, log, werr, start)
+		return
+	}
+	if form.Get("grant_type") != GrantTypeJWTBearer {
+		s.refuse(w, log, &wag.Error{Code: wag.CodeUnsupportedGrantType, Reason: wag.ReasonMalformed, Actor: wag.ActorPlatform,
+			Description: "only " + GrantTypeJWTBearer + " carrying a Workload Authorization Grant is supported"}, start)
+		return
+	}
+	assertion := form.Get("assertion")
+	if assertion == "" {
+		s.refuse(w, log, &wag.Error{Code: wag.CodeInvalidRequest, Reason: wag.ReasonMalformed, Actor: wag.ActorPlatform,
+			Description: "the assertion parameter is required"}, start)
+		return
+	}
+
+	g, err := s.cfg.Validator.Check(r.Context(), assertion)
+	if err != nil {
+		s.refuse(w, log, wag.AsError(err), start)
+		return
+	}
+	log = log.With("registration", g.Registration, "agent", g.Agent.String(), "jti_sha256", hashJTI(g.JTI))
+
+	if !s.allow(g.Registration) {
+		w.Header().Set("Retry-After", "1")
+		s.refuse(w, log, &wag.Error{Code: wag.CodeTemporarilyUnavailable, Reason: wag.ReasonInternal,
+			Description: "too many token requests for this workload identity provider; retry later"}, start)
+		return
+	}
+
+	resource := form.Get("resource")
+	if _, present := form["resource"]; !present {
+		resource = s.cfg.DefaultResource[g.Registration]
+	}
+	scope, scopePresent := form.Get("scope"), form.Has("scope")
+	dec, err := s.cfg.Policy.Decide(g, resource, scope, scopePresent)
+	if err != nil {
+		s.refuse(w, log, wag.AsError(err), start)
+		return
+	}
+	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)
+
+	if err := s.cfg.Validator.Consume(r.Context(), g); err != nil {
+		s.refuse(w, log, wag.AsError(err), start)
+		return
+	}
+
+	b := s.cfg.Backends[dec.Rule.Backend]
+	tok, err := b.Issue(r.Context(), &backend.Request{
+		Grant: g, Agent: g.Agent, Registration: g.Registration, Policy: dec.Rule.Name,
+		Resource: dec.Resource, Scopes: dec.Scopes, TTL: dec.TTL, Params: dec.Rule.Params,
+	})
+	if err != nil {
+		s.refuse(w, log, backend.ToOAuth(err), start)
+		return
+	}
+	if tok.ExpiresIn <= 0 || tok.AccessToken == "" {
+		s.refuse(w, log, &wag.Error{Code: wag.CodeServerError, Reason: wag.ReasonInternal, Description: "token issuance failed",
+			Err: errors.New("backend returned an empty token or no lifetime")}, start)
+		return
+	}
+	resp := tokenResponse{
+		AccessToken:     tok.AccessToken,
+		TokenType:       tok.TokenType,
+		ExpiresIn:       int64(tok.ExpiresIn / time.Second),
+		IssuedTokenType: tok.IssuedTokenType,
+	}
+	if resp.TokenType == "" {
+		resp.TokenType = "Bearer"
+	}
+	if resp.ExpiresIn < 1 {
+		resp.ExpiresIn = 1
+	}
+	granted := tok.Scopes
+	if granted == nil {
+		granted = dec.Scopes
+	}
+	resp.Scope = strings.Join(granted, " ")
+	log.Info("token issued", "scope", resp.Scope, "expires_in", resp.ExpiresIn, "duration", time.Since(start))
+	writeJSON(w, http.StatusOK, resp, "no-store")
+}
+
+func (s *Server) allow(reg string) bool {
+	if s.cfg.RateLimit <= 0 {
+		return true
+	}
+	l, _ := s.limiters.LoadOrStore(reg, rate.NewLimiter(rate.Limit(s.cfg.RateLimit), s.cfg.RateBurst))
+	return l.(*rate.Limiter).Allow()
+}
+
+func (s *Server) refuse(w http.ResponseWriter, log *slog.Logger, e *wag.Error, start time.Time) {
+	status := http.StatusBadRequest
+	switch e.Code {
+	case wag.CodeServerError:
+		status = http.StatusInternalServerError
+	case wag.CodeTemporarilyUnavailable:
+		status = http.StatusServiceUnavailable
+	}
+	level := slog.LevelInfo
+	if status >= 500 {
+		level = slog.LevelError
+	}
+	log.Log(context.Background(), level, "token refused", "error", e.Code, "reason", string(e.Reason),
+		"actor", string(e.Actor), "description", e.Description, "cause", errString(e.Err), "duration", time.Since(start))
+	writeError(w, status, e)
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func writeError(w http.ResponseWriter, status int, e *wag.Error) {
+	writeJSON(w, status, map[string]string{"error": e.Code, "error_description": e.ErrorDescription()}, "no-store")
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any, cacheControl string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", cacheControl)
+	if cacheControl == "no-store" {
+		w.Header().Set("Pragma", "no-cache")
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// readForm parses an application/x-www-form-urlencoded body, rejecting
+// oversized bodies and repeated parameters. Query parameters are ignored.
+func readForm(w http.ResponseWriter, r *http.Request) (url.Values, *wag.Error) {
+	bad := func(desc string) *wag.Error {
+		return &wag.Error{Code: wag.CodeInvalidRequest, Reason: wag.ReasonMalformed, Actor: wag.ActorPlatform, Description: desc}
+	}
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/x-www-form-urlencoded" {
+		return nil, bad("the request body must be application/x-www-form-urlencoded")
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	if err := r.ParseForm(); err != nil {
+		return nil, bad("the request body could not be parsed")
+	}
+	for k, v := range r.PostForm {
+		if len(v) > 1 {
+			return nil, bad("parameter " + strings.Map(safeRune, k) + " is repeated")
+		}
+	}
+	return r.PostForm, nil
+}
+
+func safeRune(r rune) rune {
+	if r == '_' || r == '-' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+		return r
+	}
+	return -1
+}
+
+func hashJTI(jti string) string {
+	h := sha256.Sum256([]byte(jti))
+	return hex.EncodeToString(h[:8])
+}

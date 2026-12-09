@@ -1,0 +1,32 @@
+# wag-gateway example configuration.
+# ${VAR} references are replaced from the environment at load time.
+
+# This gateway's issuer identifier. Agents' grants must name it in aud.
+issuer: https://wag.example.com
+listen: ":8080"
+
+# Replay cache: memory for one instance, redis for more.
+replay:
+  type: memory
+
+signing:
+  # Generate with: wag-gateway keygen > signing.pem
+  key_file: /etc/wag-gateway/signing.pem
+
+issuers:
+  # One registration per customer issuer (Claude Managed Agents).
+  - name: acme
+    issuer: https://identity.anthropic.com/issuers/iss_REPLACE_ME
+    keys:
+      discovery: true
+
+policies:
+  - name: acme-ticket-triage
+    issuer: acme
+    match:
+      workspace: [wrkspc_REPLACE_ME]
+    resources: [https://mcp.example.com/mcp]
+    scopes:
+      allowed: [tickets:read, comments:write]
+      default: [tickets:read]
+    token_ttl: 5m
