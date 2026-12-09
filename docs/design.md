@@ -313,6 +313,10 @@ cmd/wag-gateway, cmd/wag-mock-issuer, cmd/wag-conformance
 - Key-fetch and replay-cache failures return `temporarily_unavailable`
   (HTTP 503 with Retry-After) rather than `invalid_grant`: they are not the
   platform's fault and a retry may succeed.
+- Gateway instances sharing Redis must keep NTP-synced clocks: replay
+  TTLs are computed from each instance's clock.
+- `http://` issuers are accepted only with the explicit `insecure_dev`
+  switch (`InsecureAllowHTTPIssuers` in the library), for local runs.
 - Error reasons do reveal to an unauthenticated caller whether an issuer or
   tenant is registered. The draft (§7, §10) accepts this so that the right
   party can act; the gateway rate-limits per registration.

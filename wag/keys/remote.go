@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -57,9 +59,10 @@ type RemoteOptions struct {
 
 // Remote fetches and caches keys over HTTPS.
 type Remote struct {
-	opt   RemoteOptions
-	cache cache
-	sf    singleflight.Group
+	opt      RemoteOptions
+	cache    cache
+	sf       singleflight.Group
+	inflight atomic.Bool
 }
 
 // NewRemote validates options and returns a Remote source. It does not fetch;
@@ -153,7 +156,11 @@ func (r *Remote) Keys(ctx context.Context, kid string) ([]jose.JSONWebKey, error
 
 	stale := keys == nil || now.Sub(fetchedAt) >= r.opt.RefreshInterval
 	unknown := kid != "" && !hasKid(keys, kid)
-	if (stale || unknown) && (triedAt.IsZero() || now.Sub(triedAt) >= r.opt.MinRefetchInterval) {
+	allowed := triedAt.IsZero() || now.Sub(triedAt) >= r.opt.MinRefetchInterval
+	// Join a fetch already in flight even when the rate limit would not
+	// start a new one, so concurrent callers at a cold start or during a
+	// rotation see its result.
+	if (stale || unknown) && (allowed || r.inflight.Load()) {
 		ch := r.sf.DoChan("fetch", func() (any, error) {
 			// Re-check under the flight: another flight may have just
 			// fetched, in which case the rate limit applies again.
@@ -163,6 +170,8 @@ func (r *Remote) Keys(ctx context.Context, kid string) ([]jose.JSONWebKey, error
 			if recent {
 				return nil, nil
 			}
+			r.inflight.Store(true)
+			defer r.inflight.Store(false)
 			return nil, r.refresh(ctx)
 		})
 		var err error
@@ -183,12 +192,12 @@ func (r *Remote) Keys(ctx context.Context, kid string) ([]jose.JSONWebKey, error
 	if now.Sub(fetchedAt) > r.opt.MaxStale {
 		return nil, fmt.Errorf("keys: key set is stale (last successful fetch %s ago)", now.Sub(fetchedAt).Round(time.Second))
 	}
-	return keys, nil
+	return slices.Clone(keys), nil
 }
 
 // Refresh forces a fetch, ignoring the rate limit. Useful at startup.
 func (r *Remote) Refresh(ctx context.Context) error {
-	_, err, _ := r.sf.Do("fetch", func() (any, error) {
+	_, err, _ := r.sf.Do("refresh", func() (any, error) {
 		return nil, r.refresh(ctx)
 	})
 	return err

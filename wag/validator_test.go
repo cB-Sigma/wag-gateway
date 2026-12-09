@@ -818,3 +818,51 @@ func TestReplayKeyUnambiguous(t *testing.T) {
 		t.Fatal("collision")
 	}
 }
+
+func TestSecondReviewFixes(t *testing.T) {
+	// Typed nil key source.
+	var rem *keys.Remote
+	if _, err := wag.New([]wag.Registration{{Name: "a", Issuer: wipURL, Keys: rem}}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true}); err == nil {
+		t.Fatal("typed nil key source accepted")
+	}
+	// Consume after expiry reports expired.
+	f := newFixture(t, nil)
+	g, err := f.v.Check(context.Background(), f.mint(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(time.Hour)
+	wantReason(t, f.v.Consume(context.Background(), g), wag.CodeInvalidGrant, wag.ReasonExpired)
+	if f.v.Consume(context.Background(), nil) == nil {
+		t.Fatal("nil grant consumed")
+	}
+	// http issuers only with the explicit dev switch.
+	wip := newIssuer(t, "http://localhost:9999/iss")
+	reg := []wag.Registration{{Name: "a", Issuer: wip.IssuerURL(), Keys: staticKeys(t, wip)}}
+	if _, err := wag.New(reg, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true}); err == nil {
+		t.Fatal("http issuer accepted without switch")
+	}
+	if _, err := wag.New(reg, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, InsecureAllowHTTPIssuers: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeTagSubjectShape(t *testing.T) {
+	tag := newIssuer(t, "https://identity.example.com/agents")
+	now := time.Unix(1_800_000_000, 0)
+	tag.Now = func() time.Time { return now }
+	v, err := wag.New([]wag.Registration{{Name: "t", Issuer: tag.IssuerURL(), Keys: staticKeys(t, tag), Profile: wag.ProfileClaudeTag,
+		Tenant: &wag.TenantPin{Claim: "tenant", Value: "org_1"}}}, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{
+		"wimse://identity.example.com/org/org_1/agent/",
+		"wimse://identity.example.com/org/org_1/agent/../../org_2/agent/a",
+		"wimse://identity.example.com/org/org_1/agent/a/b",
+	} {
+		tok, _ := tag.Mint(sub, asIssuer, map[string]any{"tenant": "org_1"})
+		_, err := v.Validate(context.Background(), tok)
+		wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonClaimInvalid)
+	}
+}

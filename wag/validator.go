@@ -44,6 +44,9 @@ type Options struct {
 	// DisableReplay explicitly runs without replay protection (e.g. a
 	// decoder or a test harness). Never set it in an authorization server.
 	DisableReplay bool
+	// InsecureAllowHTTPIssuers accepts http:// issuer identifiers. For local
+	// development and conformance runs only; the draft requires https.
+	InsecureAllowHTTPIssuers bool
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -104,7 +107,7 @@ func New(regs []Registration, opt Options) (*Validator, error) {
 			t := *r.Tenant
 			r.Tenant = &t
 		}
-		if err := r.normalize(); err != nil {
+		if err := r.normalize(opt.InsecureAllowHTTPIssuers); err != nil {
 			return nil, fmt.Errorf("wag: %w", err)
 		}
 		for _, a := range r.Algorithms {
@@ -165,6 +168,12 @@ func (v *Validator) Validate(ctx context.Context, assertion string) (*Grant, err
 // jti was already recorded, and fails closed if the cache errors. It is a
 // no-op without a replay cache.
 func (v *Validator) Consume(ctx context.Context, g *Grant) error {
+	if g == nil {
+		return errors.New("wag: Consume called with a nil grant")
+	}
+	if !v.now().Before(g.ExpiresAt.Add(v.skew)) {
+		return platformErr(ReasonExpired, "assertion has expired", nil)
+	}
 	if v.replay == nil {
 		return nil
 	}
@@ -277,15 +286,15 @@ func decode(compact string) (header, claimSet, error) {
 	if len(parts) != 3 {
 		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is not a compact JWS (JWE and JSON serialization are not accepted)", nil)
 	}
-	hb, err := base64.RawURLEncoding.DecodeString(parts[0])
+	hb, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
 	if err != nil {
 		return h, claimSet{}, platformErr(ReasonMalformed, "assertion header is not base64url", err)
 	}
-	pb, err := base64.RawURLEncoding.DecodeString(parts[1])
+	pb, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
 	if err != nil {
 		return h, claimSet{}, platformErr(ReasonMalformed, "assertion payload is not base64url", err)
 	}
-	if _, err := base64.RawURLEncoding.DecodeString(parts[2]); err != nil {
+	if _, err := base64.RawURLEncoding.Strict().DecodeString(parts[2]); err != nil {
 		return h, claimSet{}, platformErr(ReasonMalformed, "assertion signature is not base64url", err)
 	}
 	hs, err := parseClaims(hb)
@@ -521,7 +530,7 @@ func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 		return nil, adminErr(ReasonAudTenantInvalid, "aud_tenant does not name an account of this issuer")
 	}
 
-	if reg.Profile == ProfileClaudeTag && !strings.HasPrefix(g.Subject, reg.tagSubjectPrefix()) {
+	if reg.Profile == ProfileClaudeTag && !tagSubjectOK(g.Subject, reg.tagSubjectPrefix()) {
 		return nil, platformErr(ReasonClaimInvalid, "sub does not belong to the pinned organization", nil)
 	}
 
@@ -709,6 +718,22 @@ func (c claimSet) audience() (string, error) {
 		return "", errors.New("aud must name exactly one audience")
 	}
 	return arr[0], nil
+}
+
+// tagSubjectOK requires sub to be the organization prefix followed by a
+// non-empty agent id without further path segments.
+func tagSubjectOK(sub, prefix string) bool {
+	rest, ok := strings.CutPrefix(sub, prefix)
+	if !ok || rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c == '.' || c == '/' || !isB64URLOrDot(c) {
+			return false
+		}
+	}
+	return true
 }
 
 func isB64URLOrDot(c byte) bool {

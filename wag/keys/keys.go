@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -51,7 +52,7 @@ func (s *Static) Keys(context.Context, string) ([]jose.JSONWebKey, error) {
 	if len(s.keys) == 0 {
 		return nil, ErrNoKeys
 	}
-	return s.keys, nil
+	return slices.Clone(s.keys), nil
 }
 
 // ParseJWKS parses a JWK Set and returns only public keys usable for

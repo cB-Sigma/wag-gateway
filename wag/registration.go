@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -131,14 +132,18 @@ func ValidateIssuerIdentifier(iss string) error {
 	return nil
 }
 
-func (r *Registration) normalize() error {
+func (r *Registration) normalize(allowHTTP bool) error {
 	if r.Name == "" {
 		return errors.New("registration name is required")
 	}
 	if err := ValidateIssuerIdentifier(r.Issuer); err != nil {
-		return fmt.Errorf("registration %q: %w", r.Name, err)
+		devHTTP := allowHTTP && strings.HasPrefix(r.Issuer, "http://") &&
+			ValidateIssuerIdentifier("https://"+strings.TrimPrefix(r.Issuer, "http://")) == nil
+		if !devHTTP {
+			return fmt.Errorf("registration %q: %w", r.Name, err)
+		}
 	}
-	if r.Keys == nil {
+	if r.Keys == nil || isNilPointer(r.Keys) {
 		return fmt.Errorf("registration %q: no key source", r.Name)
 	}
 	if ki, ok := r.Keys.(interface{ Issuer() string }); ok && ki.Issuer() != "" && ki.Issuer() != r.Issuer {
@@ -224,4 +229,9 @@ func checkRegistrations(regs []*Registration) error {
 		}
 	}
 	return nil
+}
+
+func isNilPointer(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
