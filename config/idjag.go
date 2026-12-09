@@ -398,6 +398,9 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 			return fmt.Errorf("config: policy %q: a policy for people on backend %q must set params.%s, so people never get the agents' default", r.Name, r.Backend, pp.PeopleParam())
 		}
 	}
+	// checkGCPPeople compares service-account params textually; that is
+	// sound only because each backend's CheckPolicy (run later in Build)
+	// refuses any account not in the one canonical, lower-case form.
 	return id.checkGCPPeople(e, backends)
 }
 
