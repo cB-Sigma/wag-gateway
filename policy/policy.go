@@ -254,35 +254,46 @@ func (e *Engine) Decide(g *wag.Grant, resource, scope string, scopePresent bool)
 		Description: "this agent may not obtain tokens for the requested resource"}
 }
 
+// grantScopes follows the shared contract (oauth-wag design section 4, step
+// 17): requested scopes must be in the grant's scope claim (when it has any)
+// and allowed by the rule; without a request, the grant's scopes that the
+// rule allows are granted in grant order; with neither, the rule's default.
 func (r *Rule) grantScopes(g *wag.Grant, requested []string, scopePresent bool) ([]string, error) {
-	if !scopePresent {
-		// Anthropic: "the scopes in the scope parameter, or your default
-		// scope if the parameter is absent". The grant's scope claim is
-		// only an upper bound.
-		requested = r.Scopes.Default
+	refuse := func(desc string) error {
+		return &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: wag.ActorAdministrator, Description: desc}
 	}
-	if g.ScopePresent {
+	claim := g.Scope
+	switch {
+	case scopePresent && len(requested) > 0:
+		var granted []string
 		for _, s := range requested {
-			if !contains(g.Scope, s) {
-				return nil, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: wag.ActorPlatform,
-					Description: "requested scope exceeds the scope asserted in the grant"}
+			if len(claim) > 0 && !contains(claim, s) {
+				return nil, refuse("requested scope exceeds the scope asserted in the grant")
+			}
+			if contains(r.Scopes.Allowed, s) {
+				granted = append(granted, s)
+			} else if r.Scopes.Mode == ScopeStrict {
+				return nil, refuse("a requested scope is not allowed for this agent")
 			}
 		}
-	}
-	var granted []string
-	for _, s := range requested {
-		if contains(r.Scopes.Allowed, s) {
-			granted = append(granted, s)
-		} else if r.Scopes.Mode == ScopeStrict {
-			return nil, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: wag.ActorAdministrator,
-				Description: "a requested scope is not allowed for this agent"}
+		if len(granted) == 0 {
+			return nil, refuse("none of the requested scopes is allowed for this agent")
 		}
+		return granted, nil
+	case len(claim) > 0:
+		var granted []string
+		for _, s := range claim {
+			if contains(r.Scopes.Allowed, s) {
+				granted = append(granted, s)
+			}
+		}
+		if len(granted) == 0 {
+			return nil, refuse("none of the scopes asserted in the grant is allowed for this agent")
+		}
+		return granted, nil
+	default:
+		return append([]string(nil), r.Scopes.Default...), nil
 	}
-	if len(requested) > 0 && len(granted) == 0 {
-		return nil, &wag.Error{Code: wag.CodeInvalidScope, Reason: wag.ReasonScopeNotAllowed, Actor: wag.ActorAdministrator,
-			Description: "none of the requested scopes is allowed for this agent"}
-	}
-	return granted, nil
 }
 
 // Matches reports whether the rule's matcher selects the agent of g (the

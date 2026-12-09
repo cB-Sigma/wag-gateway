@@ -17,7 +17,7 @@ Validate a file without serving: `wag-gateway check -config config.yaml`.
 | `listen` | `:8080` | Listen address. |
 | `token_path` | `/token` | Token endpoint path, relative to the issuer's path. |
 | `accept_token_endpoint_audience` | `false` | Also accept the token endpoint URL as `aud` (Claude Tag when its Issuer URL field is left empty). |
-| `clock_skew` | `10s` | Tolerance on `exp`, `nbf`, `iat`. At most `30s`. |
+| `clock_skew` | `10s` | Tolerance on `exp`, `nbf`, `iat`. At most `60s`. |
 | `max_token_ttl` | `10m` | Upper bound for every policy's `token_ttl`. |
 | `max_downstream_token_ttl` | `2h` | Upper bound for tokens whose lifetime a downstream system decides (Entra; upstreams with `accept_downstream_lifetime`). |
 | `rate_limit.per_second`, `rate_limit.burst` | off | Token requests per second per issuer registration. |

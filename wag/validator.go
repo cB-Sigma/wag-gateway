@@ -177,7 +177,11 @@ func (v *Validator) Consume(ctx context.Context, g *Grant) error {
 	if v.replay == nil {
 		return nil
 	}
-	fresh, err := v.replay.Claim(ctx, ReplayKey(g.Agent, g.JTI), g.ExpiresAt.Add(v.skew))
+	claim := ""
+	if r := v.regByName(g.Registration); r != nil && r.Tenant != nil {
+		claim = r.Tenant.Claim
+	}
+	fresh, err := v.replay.Claim(ctx, ReplayKey(g.Agent.Issuer, claim, g.Agent.Tenant, g.JTI), g.ExpiresAt.Add(v.skew))
 	if err != nil {
 		return unavailableErr(ReasonReplayUnavailable, "replay protection is unavailable; retry later", err)
 	}
@@ -187,38 +191,42 @@ func (v *Validator) Consume(ctx context.Context, g *Grant) error {
 	return nil
 }
 
+func (v *Validator) regByName(name string) *Registration {
+	for _, r := range v.regs {
+		if r.Name == name {
+			return r
+		}
+	}
+	return nil
+}
+
 // Check validates an assertion without consuming its jti.
 //
-// Checks run in a fixed order and the first failure wins: malformed input,
-// typ, algorithm, crit, iss, registration match, per-issuer algorithm, key
-// selection, signature, claim presence and types, cnf, aud, time,
-// aud_tenant.
+// Checks run in the fixed order of the shared contract (cB-Sigma/oauth-wag
+// docs/design.md section 4) and the first failure wins: malformed input,
+// typ, algorithm, crit, iss, registration match, typ for the matched
+// profile, per-issuer algorithm, key selection, signature, claim presence
+// and types, cnf, aud, time, aud_tenant, the Claude Tag subject rule.
 func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error) {
 	hdr, claims, err := decode(assertion)
 	if err != nil {
 		return nil, err
 	}
 
-	// typ: strict unless some registration uses the Claude Tag profile, in
-	// which case the per-registration check below decides.
-	typOK := typAllowed(ProfileWAG, hdr.typ, hdr.typPresent) || (v.hasTag && typAllowed(ProfileClaudeTag, hdr.typ, hdr.typPresent))
-	if !typOK {
+	// 2. typ: oauth-wag+jwt, or "jwt"/absent decided after the match (6b).
+	if !hdr.typOK {
 		return nil, platformErr(ReasonTypInvalid, "assertion typ must be "+TypWAG, nil)
 	}
-	if !v.algAllowed(hdr.alg) {
-		return nil, platformErr(ReasonAlgNotAllowed, "the signature algorithm is not allowed", nil)
+	// 3. alg: present, a string, a supported asymmetric algorithm.
+	if _, ok := supportedAlgorithms[hdr.alg]; !ok || !hdr.algOK {
+		return nil, platformErr(ReasonAlgNotAllowed, "the signature algorithm is missing or not allowed", nil)
 	}
+	// 4. crit
 	if hdr.crit {
 		return nil, platformErr(ReasonCritUnsupported, "assertion has a crit header, which is not supported", nil)
 	}
 
-	jws, err := jose.ParseSignedCompact(assertion, v.algs)
-	if err != nil || len(jws.Signatures) != 1 {
-		return nil, platformErr(ReasonMalformed, "assertion is not a valid compact JWS", err)
-	}
-
-	// iss from the unverified payload only selects a registration. Nothing
-	// is trusted until the signature verifies under that registration's keys.
+	// 5. iss, from the unverified payload only to select a registration.
 	iss, ok, err := claims.str("iss")
 	if !ok {
 		return nil, platformErr(ReasonClaimMissing, "assertion has no iss claim", nil)
@@ -226,21 +234,33 @@ func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error)
 	if err != nil || iss == "" {
 		return nil, platformErr(ReasonClaimInvalid, "iss must be a non-empty string", err)
 	}
+	// 6. registration match.
 	reg, err := v.match(iss, claims)
 	if err != nil {
 		return nil, err
 	}
-	if !typAllowed(reg.Profile, hdr.typ, hdr.typPresent) {
+	// 6b. typ "jwt" or absent only for the Claude Tag profile.
+	if hdr.typLoose && reg.Profile != ProfileClaudeTag {
 		return nil, platformErr(ReasonTypInvalid, "assertion typ must be "+TypWAG, nil)
 	}
+	// 7. per-registration algorithm.
 	if !contains(reg.Algorithms, hdr.alg) {
 		return nil, platformErr(ReasonAlgNotAllowed, "the signature algorithm is not allowed for this issuer", nil)
 	}
 
-	if err := v.verify(ctx, reg, jws, hdr.alg, hdr.kid); err != nil {
+	// 8 (first part): a kid that is present must be a non-empty string.
+	if hdr.kidSet && !hdr.kidOK {
+		return nil, platformErr(ReasonKeyNotFound, "assertion kid must be a non-empty string", nil)
+	}
+	jws, err := jose.ParseSignedCompact(assertion, allAlgorithms)
+	if err != nil || len(jws.Signatures) != 1 {
+		return nil, platformErr(ReasonMalformed, "assertion is not a valid compact JWS", err)
+	}
+	// 8-9. key selection and signature.
+	if err := v.verify(ctx, reg, jws, hdr); err != nil {
 		return nil, err
 	}
-
+	// 10-15. claims.
 	g, err := v.checkClaims(reg, claims)
 	if err != nil {
 		return nil, err
@@ -250,84 +270,128 @@ func (v *Validator) Check(ctx context.Context, assertion string) (*Grant, error)
 	return g, nil
 }
 
-func (v *Validator) algAllowed(alg string) bool {
-	for _, a := range v.algs {
-		if string(a) == alg {
-			return true
-		}
+var allAlgorithms = func() []jose.SignatureAlgorithm {
+	var out []jose.SignatureAlgorithm
+	for _, a := range supportedAlgorithms {
+		out = append(out, a)
 	}
-	return false
-}
+	return out
+}()
 
 type header struct {
-	alg, kid, typ string
-	typPresent    bool
-	crit          bool
+	alg      string
+	algOK    bool
+	kid      string
+	kidSet   bool // kid present
+	kidOK    bool // kid present and a non-empty string
+	typOK    bool // step 2 passes
+	typLoose bool // typ is "jwt" or absent: decided at step 6b
+	crit     bool
 }
 
-// decode splits a compact JWS and decodes its protected header and claims,
-// rejecting anything that is not three base64url segments with JSON object
-// header and payload and no duplicate member names.
+// decode splits a compact JWS and checks step 1 (malformed) of the contract:
+// size, three strict base64url segments, I-JSON header and payload objects,
+// and no header key material or b64.
 func decode(compact string) (header, claimSet, error) {
 	var h header
+	mal := func(desc string, err error) (header, claimSet, error) {
+		return h, claimSet{}, platformErr(ReasonMalformed, desc, err)
+	}
 	if len(compact) == 0 {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is empty", nil)
+		return mal("assertion is empty", nil)
 	}
 	if len(compact) > MaxAssertionBytes {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is too large", nil)
+		return mal("assertion is too large", nil)
 	}
 	for i := 0; i < len(compact); i++ {
-		c := compact[i]
-		if !isB64URLOrDot(c) {
-			return h, claimSet{}, platformErr(ReasonMalformed, "assertion contains characters outside base64url", nil)
+		if !isB64URLOrDot(compact[i]) {
+			return mal("assertion contains characters outside base64url", nil)
 		}
 	}
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion is not a compact JWS (JWE and JSON serialization are not accepted)", nil)
+		return mal("assertion is not a compact JWS (JWE and JSON serialization are not accepted)", nil)
 	}
-	hb, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
+	enc := base64.RawURLEncoding.Strict()
+	hb, err := enc.DecodeString(parts[0])
 	if err != nil {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion header is not base64url", err)
+		return mal("assertion header is not strict base64url", err)
 	}
-	pb, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	pb, err := enc.DecodeString(parts[1])
 	if err != nil {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion payload is not base64url", err)
+		return mal("assertion payload is not strict base64url", err)
 	}
-	if _, err := base64.RawURLEncoding.Strict().DecodeString(parts[2]); err != nil {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion signature is not base64url", err)
+	if _, err := enc.DecodeString(parts[2]); err != nil {
+		return mal("assertion signature is not strict base64url", err)
+	}
+	if err := checkIJSON(hb); err != nil {
+		return mal("assertion header is not an I-JSON object", err)
+	}
+	if err := checkIJSON(pb); err != nil {
+		return mal("assertion claims are not an I-JSON object", err)
 	}
 	hs, err := parseClaims(hb)
 	if err != nil {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion header is not a JSON object", err)
+		return mal("assertion header is not a JSON object", err)
 	}
 	claims, err := parseClaims(pb)
 	if err != nil {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion claims are not a valid JSON object", err)
+		return mal("assertion claims are not a JSON object", err)
 	}
-	alg, ok, err := hs.str("alg")
-	if err != nil || !ok {
-		return h, claimSet{}, platformErr(ReasonMalformed, "assertion header has no alg", err)
-	}
-	h.alg = alg
-	if h.typ, h.typPresent, err = hs.str("typ"); err != nil {
-		h.typ = "\x00invalid"
-	}
-	if kid, ok, err := hs.str("kid"); ok {
-		if err != nil {
-			return h, claimSet{}, platformErr(ReasonMalformed, "assertion kid is not a string", err)
-		}
-		h.kid = kid
-	}
-	_, h.crit = hs.raw["crit"]
-	// Never honour key material or locations carried in the assertion, nor
-	// unencoded payloads (RFC 7797): refuse them outright.
 	for _, p := range []string{"jku", "jwk", "x5u", "x5c", "b64"} {
 		if _, ok := hs.raw[p]; ok {
-			return h, claimSet{}, platformErr(ReasonMalformed, "assertion header carries "+p+", which is not accepted", nil)
+			return mal("assertion header carries "+p+", which is not accepted", nil)
 		}
 	}
+
+	// typ (step 2): absent, or a string normalising to oauth-wag+jwt or jwt.
+	if raw, present := hs.raw["typ"]; !present {
+		h.typOK, h.typLoose = true, true
+	} else if t, ok := rawString(raw); ok {
+		switch normTyp(t) {
+		case TypWAG:
+			h.typOK = true
+		case "jwt":
+			h.typOK, h.typLoose = true, true
+		}
+	}
+	if a, ok := rawString(hs.raw["alg"]); ok {
+		h.alg, h.algOK = a, true
+	}
+	if raw, present := hs.raw["kid"]; present {
+		h.kidSet = true
+		if k, ok := rawString(raw); ok && k != "" {
+			h.kid, h.kidOK = k, true
+		}
+	}
+	_, h.crit = hs.raw["crit"]
 	return h, claims, nil
+}
+
+// normTyp lower-cases ASCII letters and strips one "application/" prefix;
+// any non-ASCII byte makes the value unusable.
+func normTyp(t string) string {
+	b := []byte(t)
+	for i, c := range b {
+		if c >= 0x80 {
+			return ""
+		}
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return strings.TrimPrefix(string(b), "application/")
+}
+
+func rawString(raw json.RawMessage) (string, bool) {
+	if raw == nil || isNull(raw) {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", false
+	}
+	return s, true
 }
 
 func (v *Validator) match(iss string, c claimSet) (*Registration, error) {
@@ -341,8 +405,8 @@ func (v *Validator) match(iss string, c claimSet) (*Registration, error) {
 			matched = append(matched, r)
 			continue
 		}
-		val, ok, err := c.str(r.Tenant.Claim)
-		if err == nil && ok && val == r.Tenant.Value {
+		val, ok := rawString(c.raw[r.Tenant.Claim])
+		if ok && val == r.Tenant.Value {
 			matched = append(matched, r)
 		}
 	}
@@ -356,32 +420,35 @@ func (v *Validator) match(iss string, c claimSet) (*Registration, error) {
 	}
 }
 
-func (v *Validator) verify(ctx context.Context, reg *Registration, jws *jose.JSONWebSignature, alg, kid string) error {
-	ks, err := reg.Keys.Keys(ctx, kid)
+func (v *Validator) verify(ctx context.Context, reg *Registration, jws *jose.JSONWebSignature, h header) error {
+	if h.kidSet && !h.kidOK {
+		return platformErr(ReasonKeyNotFound, "assertion kid must be a non-empty string", nil)
+	}
+	ks, err := reg.Keys.Keys(ctx, h.kid)
 	if err != nil {
 		return unavailableErr(ReasonKeysUnavailable, "the workload identity provider's keys could not be obtained; retry later", err)
 	}
 	var candidates []jose.JSONWebKey
 	for _, k := range ks {
-		if kid != "" && k.KeyID != kid {
+		if h.kidSet && k.KeyID != h.kid {
 			continue
 		}
-		if k.Algorithm != "" && k.Algorithm != alg {
+		if k.Algorithm != "" && k.Algorithm != h.alg {
 			continue
 		}
-		if !keyFitsAlg(k.Key, alg) {
+		if !keyFitsAlg(k.Key, h.alg) {
 			continue
 		}
 		candidates = append(candidates, k)
 	}
 	if len(candidates) == 0 {
-		if kid == "" {
-			return platformErr(ReasonKeyNotFound, "assertion has no kid and no single key of the issuer fits its algorithm", nil)
+		if !h.kidSet {
+			return platformErr(ReasonKeyNotFound, "assertion has no kid and no key of the issuer fits its algorithm", nil)
 		}
 		return platformErr(ReasonKeyNotFound, "assertion kid is not a current signing key of the issuer", nil)
 	}
-	if kid == "" && len(candidates) > 1 {
-		return platformErr(ReasonKeyNotFound, "assertion has no kid and the issuer publishes several keys", nil)
+	if !h.kidSet && len(candidates) > 1 {
+		return platformErr(ReasonKeyNotFound, "assertion has no kid and several keys of the issuer fit its algorithm", nil)
 	}
 	for _, k := range candidates {
 		if _, err := jws.Verify(k.Key); err == nil {
@@ -412,126 +479,133 @@ func keyFitsAlg(key any, alg string) bool {
 
 func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 	g := &Grant{Registration: reg.Name, Claims: c.raw}
-	g.Issuer, _, _ = c.str("iss")
+	g.Issuer, _ = rawString(c.raw["iss"])
+	inv := func(desc string) (*Grant, error) { return nil, platformErr(ReasonClaimInvalid, desc, nil) }
+	miss := func(name string) (*Grant, error) {
+		return nil, platformErr(ReasonClaimMissing, name+" is required", nil)
+	}
 
-	// Presence and types, in the shared order: sub, aud, exp, iat, jti,
-	// then optional claims.
-	sub, ok, err := c.str("sub")
-	switch {
-	case !ok:
-		return nil, platformErr(ReasonClaimMissing, "sub is required", nil)
-	case err != nil || sub == "" || len(sub) > maxSubjectBytes || !utf8.ValidString(sub):
-		return nil, platformErr(ReasonClaimInvalid, "sub must be a non-empty UTF-8 string of at most 1024 bytes", err)
+	// 10. sub, aud, exp, iat, jti: presence, then type.
+	raw, present := c.raw["sub"]
+	if !present {
+		return miss("sub")
+	}
+	sub, ok := rawString(raw)
+	if !ok || sub == "" || len(sub) > maxSubjectBytes {
+		return inv("sub must be a non-empty string")
 	}
 	g.Subject = sub
 
-	if _, present := c.raw["aud"]; !present {
-		return nil, platformErr(ReasonClaimMissing, "aud is required", nil)
+	raw, present = c.raw["aud"]
+	if !present {
+		return miss("aud")
 	}
-	aud, err := c.audience()
-	if err != nil {
-		return nil, platformErr(ReasonClaimInvalid, err.Error(), nil)
+	auds, ok := audValues(raw)
+	if !ok {
+		return inv("aud must be a string or a non-empty array of strings")
 	}
 
-	exp, ok, err := c.numericDate("exp")
+	raw, present = c.raw["exp"]
+	if !present {
+		return miss("exp")
+	}
+	exp, ok := jsonNumber(raw)
 	if !ok {
-		return nil, platformErr(ReasonClaimMissing, "exp is required", nil)
+		return inv("exp must be a NumericDate")
 	}
-	if err != nil {
-		return nil, platformErr(ReasonClaimInvalid, "exp must be a NumericDate", err)
+	raw, present = c.raw["iat"]
+	if !present {
+		return miss("iat")
 	}
-	iat, ok, err := c.numericDate("iat")
+	iat, ok := jsonNumber(raw)
 	if !ok {
-		return nil, platformErr(ReasonClaimMissing, "iat is required", nil)
+		return inv("iat must be a NumericDate")
 	}
-	if err != nil {
-		return nil, platformErr(ReasonClaimInvalid, "iat must be a NumericDate", err)
+	raw, present = c.raw["jti"]
+	if !present {
+		return miss("jti")
 	}
-
-	jti, ok, err := c.str("jti")
-	switch {
-	case !ok:
-		return nil, platformErr(ReasonClaimMissing, "jti is required", nil)
-	case err != nil || jti == "" || len(jti) > maxJTIBytes:
-		return nil, platformErr(ReasonClaimInvalid, "jti must be a non-empty string of at most 256 bytes", err)
+	jti, ok := rawString(raw)
+	if !ok || jti == "" || len(jti) > maxJTIBytes {
+		return inv("jti must be a non-empty string")
 	}
 	g.JTI = jti
 
-	nbf, nbfPresent, err := c.numericDate("nbf")
-	if err != nil {
-		return nil, platformErr(ReasonClaimInvalid, "nbf must be a NumericDate", err)
+	if exp <= iat {
+		return inv("exp must be after iat")
 	}
-
+	nbf, nbfPresent := 0.0, false
+	if raw, present := c.raw["nbf"]; present {
+		if nbf, ok = jsonNumber(raw); !ok {
+			return inv("nbf must be a NumericDate")
+		}
+		nbfPresent = true
+	}
 	if raw, present := c.raw["scope"]; present {
-		var s string
-		if isNull(raw) || json.Unmarshal(raw, &s) != nil {
-			return nil, platformErr(ReasonClaimInvalid, "scope must be a string", nil)
+		s, ok := rawString(raw)
+		if !ok {
+			return inv("scope must be a string")
 		}
-		scopes, err := ParseScope(s)
-		if err != nil {
-			return nil, platformErr(ReasonClaimInvalid, "scope claim: "+err.Error(), nil)
+		// A scope claim without tokens counts as absent (contract step 17).
+		g.Scope = SplitScope(s)
+		g.ScopePresent = len(g.Scope) > 0
+	}
+	if raw, present := c.raw["nickname"]; present {
+		s, ok := rawString(raw)
+		if !ok {
+			return inv("nickname must be a string")
 		}
-		g.Scope, g.ScopePresent = scopes, true
+		g.Nickname = truncateRunes(s, maxNicknameRunes)
 	}
 
-	for _, f := range []struct {
-		name string
-		dst  *string
-	}{
-		{"tenant", &g.Tenant}, {"workspace", &g.Workspace}, {"agent_id", &g.AgentID},
-		{"platform", &g.Platform}, {"aud_tenant", &g.AudTenant},
-	} {
-		s, _, err := c.str(f.name)
-		if err != nil || len(s) > maxClaimBytes {
-			return nil, platformErr(ReasonClaimInvalid, f.name+" must be a string of at most 1024 bytes", err)
-		}
-		*f.dst = s
-	}
-	nick, _, err := c.str("nickname")
-	if err != nil {
-		return nil, platformErr(ReasonClaimInvalid, "nickname must be a string", err)
-	}
-	g.Nickname = truncateRunes(nick, maxNicknameRunes)
-
+	// 11. cnf
 	if _, present := c.raw["cnf"]; present {
 		return nil, platformErr(ReasonCnfUnsupported, "assertion has a cnf claim; proof of possession is not supported", nil)
 	}
-
-	if !v.aud[aud] {
-		return nil, platformErr(ReasonAudMismatch, "aud does not identify this authorization server", nil)
+	// 12. aud: exactly one value, and it is ours.
+	if len(auds) != 1 || !v.aud[auds[0]] {
+		return nil, platformErr(ReasonAudMismatch, "aud does not identify this authorization server (exactly one audience)", nil)
 	}
-	g.Audience = aud
+	g.Audience = auds[0]
 
-	now := v.now()
+	// 13. time, compared as doubles.
+	now := float64(v.now().UnixNano()) / 1e9
+	skew := v.skew.Seconds()
 	switch {
-	case !now.Before(exp.Add(v.skew)):
+	case now >= exp+skew:
 		return nil, platformErr(ReasonExpired, "assertion has expired", nil)
-	case nbfPresent && nbf.After(now.Add(v.skew)):
+	case nbfPresent && nbf > now+skew:
 		return nil, platformErr(ReasonNotYetValid, "assertion is not yet valid (nbf)", nil)
-	case iat.After(now.Add(v.skew)):
+	case iat > now+skew:
 		return nil, platformErr(ReasonNotYetValid, "assertion iat is in the future", nil)
-	case exp.Sub(iat) > reg.MaxAssertionLifetime:
+	case exp-iat > reg.MaxAssertionLifetime.Seconds():
 		return nil, platformErr(ReasonLifetimeExceeded, fmt.Sprintf("assertion lifetime exp-iat exceeds %s", reg.MaxAssertionLifetime), nil)
-	case !exp.After(iat):
-		return nil, platformErr(ReasonClaimInvalid, "exp must be after iat", nil)
 	}
-	g.ExpiresAt, g.IssuedAt = exp, iat
+	g.ExpiresAt, g.IssuedAt = floatTime(exp), floatTime(iat)
 	if nbfPresent {
-		g.NotBefore = nbf
+		g.NotBefore = floatTime(nbf)
 	}
 
-	_, audTenantPresent := c.raw["aud_tenant"]
+	// 14. aud_tenant
+	rawAT, atPresent := c.raw["aud_tenant"]
+	at, atOK := rawString(rawAT)
 	switch {
-	case len(reg.AudTenants) == 0 && audTenantPresent:
+	case len(reg.AudTenants) == 0 && atPresent:
 		return nil, adminErr(ReasonAudTenantInvalid, "assertion names an aud_tenant account but none is configured for this issuer")
-	case len(reg.AudTenants) > 0 && !audTenantPresent:
-		return nil, adminErr(ReasonAudTenantInvalid, "assertion must name an aud_tenant account for this issuer")
-	case len(reg.AudTenants) > 0 && !contains(reg.AudTenants, g.AudTenant):
-		return nil, adminErr(ReasonAudTenantInvalid, "aud_tenant does not name an account of this issuer")
+	case len(reg.AudTenants) > 0 && (!atPresent || !atOK || !contains(reg.AudTenants, at)):
+		return nil, adminErr(ReasonAudTenantInvalid, "aud_tenant must name an account of this issuer")
 	}
+	g.AudTenant = at
 
+	// Platform claims: kept when they are strings, ignored otherwise.
+	g.Tenant, _ = rawString(c.raw["tenant"])
+	g.Workspace, _ = rawString(c.raw["workspace"])
+	g.AgentID, _ = rawString(c.raw["agent_id"])
+	g.Platform, _ = rawString(c.raw["platform"])
+
+	// 15. Claude Tag subject rule.
 	if reg.Profile == ProfileClaudeTag && !tagSubjectOK(g.Subject, reg.tagSubjectPrefix()) {
-		return nil, platformErr(ReasonClaimInvalid, "sub does not belong to the pinned organization", nil)
+		return nil, adminErr(ReasonAgentNotAllowed, "sub does not belong to the pinned organization")
 	}
 
 	g.Agent = AgentKey{Issuer: reg.Issuer, Subject: g.Subject}
@@ -541,54 +615,71 @@ func (v *Validator) checkClaims(reg *Registration, c claimSet) (*Grant, error) {
 	return g, nil
 }
 
-// ParseScope splits a space-separated scope string (RFC 6749 section 3.3),
-// rejecting invalid characters and empty tokens and dropping duplicates.
+// floatTime converts a NumericDate to time.Time, clamping values outside
+// the representable range (they have already passed or failed the checks).
+func floatTime(f float64) time.Time {
+	switch {
+	case f > 1e15:
+		f = 1e15
+	case f < -1e15:
+		f = -1e15
+	}
+	sec, frac := math.Modf(f)
+	return time.Unix(int64(sec), int64(frac*1e9))
+}
+
+// audValues parses aud: a string, or a non-empty array of strings.
+func audValues(raw json.RawMessage) ([]string, bool) {
+	if s, ok := rawString(raw); ok {
+		return []string{s}, true
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil || len(arr) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(arr))
+	for _, a := range arr {
+		s, ok := rawString(a)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, s)
+	}
+	return out, true
+}
+
+// SplitScope splits a scope string on U+0020 only, dropping empty tokens and
+// later duplicates (the shared contract, section 4 step 17).
+func SplitScope(s string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, p := range strings.Split(s, " ") {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// ParseScope splits a space-separated scope string (RFC 6749 section 3.3)
+// for configuration and request parameters: it rejects invalid characters
+// and drops empty tokens and duplicates.
 func ParseScope(s string) ([]string, error) {
 	if len(s) > maxScopeBytes {
 		return nil, errors.New("scope is too long")
 	}
-	if s == "" {
-		return []string{}, nil
-	}
-	parts := strings.Split(s, " ")
-	seen := map[string]bool{}
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p == "" {
-			return nil, errors.New("scope has empty tokens")
-		}
+	out := SplitScope(s)
+	for _, p := range out {
 		for i := 0; i < len(p); i++ {
 			ch := p[i]
 			if ch < 0x21 || ch == 0x22 || ch == 0x5c || ch > 0x7e {
 				return nil, errors.New("scope has invalid characters")
 			}
 		}
-		if seen[p] {
-			continue
-		}
-		seen[p] = true
-		out = append(out, p)
 	}
 	return out, nil
-}
-
-// typAllowed compares typ per RFC 7515 section 4.1.9: case-insensitive, with
-// an optional "application/" prefix.
-func typAllowed(p Profile, typ string, present bool) bool {
-	for i := 0; i < len(typ); i++ {
-		if typ[i] >= 0x80 {
-			return false
-		}
-	}
-	norm := strings.ToLower(typ)
-	norm = strings.TrimPrefix(norm, "application/")
-	if present && norm == TypWAG {
-		return true
-	}
-	if p == ProfileClaudeTag {
-		return !present || norm == "jwt"
-	}
-	return false
 }
 
 func contains(list []string, s string) bool {
@@ -608,8 +699,7 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n])
 }
 
-// claimSet is the top-level JSON object of the claims, with duplicate member
-// names rejected so that every consumer sees the same value.
+// claimSet is the top-level JSON object of the claims.
 type claimSet struct {
 	raw map[string]json.RawMessage
 }
@@ -652,17 +742,14 @@ func parseClaims(payload []byte) (claimSet, error) {
 }
 
 // str returns a string claim. ok is false if absent; err if present but not
-// a string.
+// a string (null included).
 func (c claimSet) str(name string) (string, bool, error) {
 	raw, present := c.raw[name]
 	if !present {
 		return "", false, nil
 	}
-	var s string
-	if isNull(raw) {
-		return "", true, fmt.Errorf("%s is null", name)
-	}
-	if err := json.Unmarshal(raw, &s); err != nil {
+	s, ok := rawString(raw)
+	if !ok {
 		return "", true, fmt.Errorf("%s is not a string", name)
 	}
 	return s, true, nil
@@ -672,56 +759,8 @@ func isNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-func (c claimSet) numericDate(name string) (time.Time, bool, error) {
-	raw, present := c.raw[name]
-	if !present {
-		return time.Time{}, false, nil
-	}
-	// Only a JSON number is a NumericDate. json.Number would also accept a
-	// quoted numeric string, so check the token type first.
-	if t := bytes.TrimSpace(raw); len(t) == 0 || (t[0] != '-' && (t[0] < '0' || t[0] > '9')) {
-		return time.Time{}, true, fmt.Errorf("%s is not a number", name)
-	}
-	var n json.Number
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&n); err != nil {
-		return time.Time{}, true, fmt.Errorf("%s is not a number", name)
-	}
-	f, err := n.Float64()
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1e11 {
-		return time.Time{}, true, fmt.Errorf("%s is out of range", name)
-	}
-	sec, frac := math.Modf(f)
-	return time.Unix(int64(sec), int64(frac*1e9)), true, nil
-}
-
-// audience returns the single audience value: a string, or an array with
-// exactly one string.
-func (c claimSet) audience() (string, error) {
-	raw, present := c.raw["aud"]
-	if !present {
-		return "", errors.New("aud is required")
-	}
-	var s string
-	if isNull(raw) {
-		return "", errors.New("aud must not be null")
-	}
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, nil
-	}
-	var arr []string
-	if err := json.Unmarshal(raw, &arr); err != nil {
-		return "", errors.New("aud must be a string or an array of one string")
-	}
-	if len(arr) != 1 {
-		return "", errors.New("aud must name exactly one audience")
-	}
-	return arr[0], nil
-}
-
 // tagSubjectOK requires sub to be the organization prefix followed by a
-// non-empty agent id without further path segments.
+// non-empty agent id of [A-Za-z0-9_-].
 func tagSubjectOK(sub, prefix string) bool {
 	rest, ok := strings.CutPrefix(sub, prefix)
 	if !ok || rest == "" {

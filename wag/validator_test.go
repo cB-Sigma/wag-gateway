@@ -165,7 +165,9 @@ func TestAudienceForms(t *testing.T) {
 		aud    any
 		reason wag.Reason
 	}{
-		{[]string{asIssuer, "https://other.example"}, wag.ReasonClaimInvalid},
+		{[]string{asIssuer, "https://other.example"}, wag.ReasonAudMismatch},
+		{[]string{asIssuer, asIssuer}, wag.ReasonAudMismatch},
+		{"", wag.ReasonAudMismatch},
 		{[]string{}, wag.ReasonClaimInvalid},
 		{"https://other.example", wag.ReasonAudMismatch},
 		{asIssuer + "/", wag.ReasonAudMismatch},
@@ -300,8 +302,8 @@ func TestRegistrationRules(t *testing.T) {
 	if _, err := wag.New(nil, wag.Options{}); err == nil {
 		t.Error("no audience accepted")
 	}
-	if _, err := wag.New(nil, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, ClockSkew: time.Minute}); err == nil {
-		t.Error("skew above 30s accepted")
+	if _, err := wag.New(nil, wag.Options{Audiences: []string{asIssuer}, DisableReplay: true, ClockSkew: 2 * time.Minute}); err == nil {
+		t.Error("skew above 60s accepted")
 	}
 }
 
@@ -362,16 +364,13 @@ func TestRequiredClaims(t *testing.T) {
 		{map[string]any{"jti": strings.Repeat("j", 300)}, wag.ReasonClaimInvalid},
 		{map[string]any{"cnf": map[string]any{"jkt": "x"}}, wag.ReasonCnfUnsupported},
 		{map[string]any{"scope": 3}, wag.ReasonClaimInvalid},
-		{map[string]any{"scope": "a  b"}, wag.ReasonClaimInvalid},
-		{map[string]any{"scope": "a\"b"}, wag.ReasonClaimInvalid},
-		{map[string]any{"workspace": []string{"w"}}, wag.ReasonClaimInvalid},
 	}
 	for _, c := range cases {
 		_, err := f.v.Validate(context.Background(), f.mint(c.claims))
 		wantReason(t, err, wag.CodeInvalidGrant, c.reason)
 	}
-	// A JSON null for an optional claim is refused.
-	tok := nullClaim(t, f, "workspace")
+	// A JSON null for nbf (a known optional claim) is refused.
+	tok := nullClaim(t, f, "nbf")
 	_, err := f.v.Validate(context.Background(), tok)
 	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonClaimInvalid)
 }
@@ -693,7 +692,11 @@ func TestCheckDoesNotConsume(t *testing.T) {
 func TestCheckOrder(t *testing.T) {
 	f := newFixture(t, nil)
 	// typ before alg.
+	// typ JWT passes step 2 (decided after the issuer match), so alg none
+	// fails first at step 3.
 	_, err := f.v.Validate(context.Background(), f.sign(map[string]any{"typ": "JWT", "alg": "none"}, nil))
+	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonAlgNotAllowed)
+	_, err = f.v.Validate(context.Background(), f.sign(map[string]any{"typ": "at+jwt", "alg": "none"}, nil))
 	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonTypInvalid)
 	// alg before crit.
 	_, err = f.v.Validate(context.Background(), f.sign(map[string]any{"alg": "HS256", "crit": []string{"x"}}, nil))
@@ -738,7 +741,7 @@ func TestClaudeTagTenantMustBeTenantClaimAndBindSubject(t *testing.T) {
 	// tenant says org_1 but sub belongs to org_2.
 	tok, _ := tag.Mint("wimse://identity.example.com/org/org_2/agent/a", asIssuer, map[string]any{"tenant": "org_1"})
 	_, err = v.Validate(context.Background(), tok)
-	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonClaimInvalid)
+	wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonAgentNotAllowed)
 	tok, _ = tag.Mint("wimse://identity.example.com/org/org_1/agent/a", asIssuer, map[string]any{"tenant": "org_1"})
 	if _, err := v.Validate(context.Background(), tok); err != nil {
 		t.Fatal(err)
@@ -812,8 +815,8 @@ func TestKeySourceIssuerMustMatch(t *testing.T) {
 }
 
 func TestReplayKeyUnambiguous(t *testing.T) {
-	a := wag.ReplayKey(wag.AgentKey{Issuer: "i", Tenant: "a"}, "b\x00J")
-	b := wag.ReplayKey(wag.AgentKey{Issuer: "i", Tenant: "a\x00b"}, "J")
+	a := wag.ReplayKey("i", "t", "a", "b\x00J")
+	b := wag.ReplayKey("i", "t", "a\x00b", "J")
 	if a == b {
 		t.Fatal("collision")
 	}
@@ -863,6 +866,6 @@ func TestClaudeTagSubjectShape(t *testing.T) {
 	} {
 		tok, _ := tag.Mint(sub, asIssuer, map[string]any{"tenant": "org_1"})
 		_, err := v.Validate(context.Background(), tok)
-		wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonClaimInvalid)
+		wantReason(t, err, wag.CodeInvalidGrant, wag.ReasonAgentNotAllowed)
 	}
 }

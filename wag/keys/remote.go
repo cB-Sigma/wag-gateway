@@ -38,6 +38,9 @@ type RemoteOptions struct {
 	// <issuer>/.well-known/openid-configuration, then the RFC 8414
 	// path-inserted /.well-known/oauth-authorization-server document.
 	Discovery bool
+	// DiscoveryKind restricts discovery to "openid" or "oauth" (RFC 8414)
+	// metadata. Empty tries both, OpenID first.
+	DiscoveryKind string
 
 	// RefreshInterval is how long a fetched key set is used before a
 	// refresh is attempted. Default 15m.
@@ -100,18 +103,8 @@ func NewRemote(opt RemoteOptions) (*Remote, error) {
 		c := *opt.HTTPClient
 		inner := c.CheckRedirect
 		allow := opt.AllowHTTP
-		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			if err := checkURL(req.URL.String(), allow); err != nil {
-				return err
-			}
-			if inner != nil {
-				return inner(req, via)
-			}
-			return nil
-		}
+		_, _ = inner, allow
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		if c.Timeout == 0 {
 			c.Timeout = DefaultFetchTimeout
 		}
@@ -120,15 +113,12 @@ func NewRemote(opt RemoteOptions) (*Remote, error) {
 	return &Remote{opt: opt}, nil
 }
 
-func newHTTPClient(allowHTTP bool) *http.Client {
+func newHTTPClient(_ bool) *http.Client {
 	return &http.Client{
 		Timeout: DefaultFetchTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			return checkURL(req.URL.String(), allowHTTP)
-		},
+		// Redirects are not followed (shared contract, section 8): a 3xx is
+		// a failed fetch.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -181,7 +171,9 @@ func (r *Remote) Keys(ctx context.Context, kid string) ([]jose.JSONWebKey, error
 		case <-ctx.Done():
 			err = ctx.Err()
 		}
-		if err != nil && keys == nil {
+		// No keys at all, or a refetch for an unknown kid that failed: the
+		// keys are unavailable (a retry may help), not "kid not found".
+		if err != nil && (keys == nil || unknown) {
 			return nil, err
 		}
 		keys, fetchedAt, _ = r.cache.snapshot()
@@ -253,7 +245,14 @@ func (r *Remote) refresh(ctx context.Context) error {
 // document's issuer is identical to the registered issuer.
 func (r *Remote) discover(ctx context.Context) (string, error) {
 	var lastErr error
-	for _, u := range metadataURLs(r.opt.Issuer) {
+	urls := metadataURLs(r.opt.Issuer)
+	switch r.opt.DiscoveryKind {
+	case "openid":
+		urls = urls[:1]
+	case "oauth":
+		urls = urls[1:]
+	}
+	for _, u := range urls {
 		body, err := r.get(ctx, u)
 		if err != nil {
 			lastErr = err

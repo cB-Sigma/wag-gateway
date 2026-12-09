@@ -22,11 +22,9 @@ type Redis struct {
 	now    func() time.Time
 }
 
-// NewRedis wraps a go-redis client. prefix defaults to "wag:jti:".
+// NewRedis wraps a go-redis client. Keys from wag.ReplayKey already carry
+// the shared "oauth-wag:jti:" prefix, so prefix is normally empty.
 func NewRedis(client redis.UniversalClient, prefix string) *Redis {
-	if prefix == "" {
-		prefix = "wag:jti:"
-	}
 	return &Redis{client: client, prefix: prefix, now: time.Now}
 }
 
