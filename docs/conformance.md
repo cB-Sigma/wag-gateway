@@ -71,6 +71,10 @@ To set them up, configure the server under test as follows:
 1. Trust the second mock issuer as an **enterprise identity provider**, with discovery or its JWKS URL. It is
    served next to the first, at `-idjag-issuer-url`, which defaults to `-issuer-url` followed by `/idp`.
    `-print-config` prints both. One issuer is never both kinds.
+   An identity provider's issuer must be an `https://` URL; wag-gateway with `insecure_dev` also accepts `http://`
+   on `localhost`, `127.0.0.1` or `[::1]`. When the mock issuers run over plain http elsewhere, give the identity
+   provider an https name with `-idjag-issuer-url` (for example `https://idp.conformance.test`) and configure its
+   keys inline with the `jwks` that `-print-config` prints; the server under test never fetches them.
 2. Link one subject to a local user.
 3. Register a `client_secret_basic` client that may act for that user.
 4. Allow that user and client a resource.

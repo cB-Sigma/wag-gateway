@@ -30,12 +30,13 @@ func TestGatewayConforms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A mock IdP on loopback http: accepted only with insecure_dev.
 	idp, err = mockissuer.New(issSrv.URL+"/issuers/conf-idp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	const gw = "http://gateway.test"
+	const gw = "http://localhost" // http is accepted for loopback only
 	const secret = "conformance-secret-0123456789-abcdef"
 	secretFile := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(secretFile, []byte(secret), 0o600); err != nil {

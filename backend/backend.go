@@ -70,6 +70,9 @@ type Token struct {
 	Scopes []string
 	// IssuedTokenType is an RFC 8693 token type URI, if meaningful.
 	IssuedTokenType string
+	// Principal names the downstream identity the token acts as (e.g. a
+	// service account), for the audit log only; never a secret.
+	Principal string
 	// LifetimeSetDownstream marks tokens whose lifetime the downstream
 	// identity system decides (e.g. Entra access tokens live 60-90 minutes)
 	// and the gateway cannot shorten. The server then accepts an ExpiresIn
@@ -82,10 +85,25 @@ type Token struct {
 	Extra map[string]any
 }
 
+// ErrNotAgent is returned by AgentSubject and AgentClaims for a request
+// that is not for an agent (a person's, or one without a grant).
+var ErrNotAgent = errors.New("backend: not an agent request")
+
+func checkAgent(req *Request) error {
+	if req == nil || req.Grant == nil || req.Person != nil {
+		return ErrNotAgent
+	}
+	return nil
+}
+
 // AgentClaims returns the claims a backend's per-agent JWT carries to
 // describe the agent: the prefixed subject is set by the caller, these
-// record where it came from and which policy admitted it.
-func AgentClaims(req *Request) map[string]any {
+// record where it came from and which policy admitted it. It refuses a
+// request that is not for an agent.
+func AgentClaims(req *Request) (map[string]any, error) {
+	if err := checkAgent(req); err != nil {
+		return nil, err
+	}
 	g := req.Grant
 	c := map[string]any{
 		"wag_iss": req.Agent.Issuer, "wag_sub": req.Agent.Subject,
@@ -97,13 +115,30 @@ func AgentClaims(req *Request) map[string]any {
 			c[k] = v
 		}
 	}
-	return c
+	return c, nil
 }
 
 // AgentSubject is the subject of every per-agent JWT the gateway signs for a
 // downstream system: "<registration>:<agent sub>". The registration prefix
 // keeps agents of different registrations apart even if their subjects match.
-func AgentSubject(req *Request) string { return req.Registration + ":" + req.Agent.Subject }
+// It refuses a request that is not for an agent.
+func AgentSubject(req *Request) (string, error) {
+	if err := checkAgent(req); err != nil {
+		return "", err
+	}
+	return req.Registration + ":" + req.Agent.Subject, nil
+}
+
+// PersonSubjectPrefix starts PersonSubject. '@' never appears in a
+// registration, identity provider or user name, so a person's subject is
+// never an agent's "<registration>:<agent sub>".
+const PersonSubjectPrefix = "person@"
+
+// PersonSubject is the subject of a per-person JWT the gateway signs for a
+// downstream system that also trusts its per-agent JWTs by subject (AWS):
+// "person@<identity provider>:<user>". Neither the identity provider name
+// nor the user name contains ':' or '@'.
+func PersonSubject(p *Person) string { return PersonSubjectPrefix + p.IdentityProvider + ":" + p.User }
 
 // Backend issues tokens.
 type Backend interface {

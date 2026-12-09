@@ -16,8 +16,11 @@ is handled:
 
 !!! note "Status"
     ID-JAG is specified in draft-ietf-oauth-identity-assertion-authz-grant-06, an OAuth working group Internet-Draft
-    and not yet an RFC. wag-gateway follows the shared behavioural contract and test vectors of
-    [oauth-wag](https://github.com/cB-Sigma/oauth-wag) (`spec/vectors/idjag.json`).
+    and not yet an RFC. wag-gateway verifies ID-JAGs with the Go `idjag` package of
+    [oauth-wag](https://github.com/cB-Sigma/oauth-wag), its reference implementation of the shared behavioural
+    contract, and runs that project's test vectors (`spec/vectors/idjag.json`) in its own tests.
+    Identity provider issuers and key URLs must be `https://` URLs; with `insecure_dev`, `http://` is also
+    accepted on `localhost`, `127.0.0.1` or `[::1]` (and nowhere else), for mock identity providers.
 
 ## The request
 
@@ -106,6 +109,60 @@ id_jag:
   max_assertion_lifetime: 5m                # exp - iat of an ID-JAG
   max_client_assertion_lifetime: 5m         # private_key_jwt assertions
 ```
+
+### Clients by metadata document (CIMD)
+
+Instead of registering every client, you can accept clients whose `client_id` is the https URL of a **Client ID
+Metadata Document** (draft-ietf-oauth-client-id-metadata-document). The gateway fetches the document, checks it and
+verifies the client's `private_key_jwt` assertion with the keys it publishes. It is off by default:
+
+```yaml
+cimd:
+  enabled: true
+  allowed_hosts: [agents.example.com, "*.partner.example"]   # required
+  # allow_query: false        # a query in client_id URLs
+  # max_document_bytes: 5120
+  # fetch_timeout: 5s
+  # min_cache_ttl: 5m         # documents are cached for their Cache-Control max-age, within these bounds
+  # max_cache_ttl: 24h
+  # denied_clients: []        # revoke individual document clients
+  # rate_limit: {per_second: 5, burst: 20}   # per client_id host, before any fetch; 10x that in total
+```
+
+- **Only `private_key_jwt`.** An ID-JAG needs an authenticated client, so documents must declare
+  `token_endpoint_auth_method: private_key_jwt` with `jwks` or `jwks_uri`, and list
+  `urn:ietf:params:oauth:grant-type:jwt-bearer` in `grant_types`.
+- **Hosts.** `allowed_hosts` is required: exact host names, or `*.example.com` for any subdomain (not the apex;
+  a wildcard needs at least two labels, and may not cover the gateway's own host). `jwks_uri` hosts follow the same
+  rule. Never allow a wildcard on shared hosting (`*.github.io`, `*.vercel.app` and the like): anyone could publish a
+  document there. Fetches are SSRF-safe: https only, no redirects, no private, loopback or special-use addresses,
+  bounded size and time. They go direct: `HTTPS_PROXY` is not used for documents. `allow_loopback` (with
+  `insecure_dev`) is for local testing only.
+- **Pin your clients.** An identity provider without `clients`, or a policy without `match.clients`, accepts any
+  document client on the allowed hosts that the identity provider issues an ID-JAG to. List the URLs you expect.
+- **Naming them.** A document client may be listed in an identity provider's `clients` and a policy's
+  `match.clients` by its URL, like a registered client. A registered client's id may not itself be a URL that
+  `cimd` would accept, so removing a registration never turns it into a document client. A `client_id` may not
+  equal (ignoring case of scheme and host and a trailing slash) a resource, an issuer, or this server's issuer or
+  token endpoint.
+- **Abuse limits.** A document is fetched only after the ID-JAG verifies for that `client_id` (signed by a
+  configured identity provider, for this server), so no one can make the gateway fetch documents without a grant
+  issued to that client. Until the client has authenticated, any refusal of the grant is only `invalid_client`
+  ("client authentication failed"), even while an identity provider's keys are unreachable; the reason is in the
+  gateway's log, with the claimed client. (Response times can still differ between unknown and configured
+  issuers.) Fetches of documents and key sets are also rate-limited per host and in total
+  (`rate_limit`); a fetch over the limit is a 503 to retry, and clients whose documents are cached are unaffected. Assertion `jti`s
+  of all document clients share one replay store, stored only after the signature verifies.
+- **One spelling.** A `client_id` with a default, empty or zero-padded port, an empty query, percent-encoding or an
+  empty path segment is not accepted, so a trusted or denied id can't be reached by an equivalent URL. `denied_clients` entries are compared
+  ignoring the case of scheme and host and a trailing slash.
+- **Revocation.** Add a client to `denied_clients`. SSH certificate re-checks accept a document client while `cimd`
+  is enabled, its host allowed and the client not denied; they do not fetch the document again.
+- **The identity provider still decides.** The client must be the ID-JAG's `client_id`; people, policies and
+  scopes apply exactly as for registered clients.
+- A document that can't be fetched gets `invalid_client` with HTTP 503, so the client retries; failures are
+  remembered briefly so one client can't make the gateway fetch repeatedly. The verification is oauth-wag's
+  `go/cimd`.
 
 ### Configuration rules
 
@@ -207,6 +264,7 @@ With identity providers configured, `/.well-known/oauth-authorization-server` li
 
 - both grant profiles, `urn:ietf:params:oauth:grant-profile:wag` and `urn:ietf:params:oauth:grant-profile:id-jag`;
 - the client authentication methods in use (`none` for WAGs, plus `client_secret_basic` and/or `private_key_jwt`);
-- the client assertion algorithms.
+- the client assertion algorithms;
+- `client_id_metadata_document_supported: true` when `cimd` is enabled.
 
 It never lists the identity providers you trust.

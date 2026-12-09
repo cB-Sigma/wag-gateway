@@ -249,7 +249,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		extra["POST "+issuerPathOf(f.Issuer)+"/ssh/sign"] = &sshcert.Handler{
 			Verifier: deps.Verifier, Policy: deps.Policy, Signers: deps.SSHSigners,
 			People:      func() *people.Directory { return directory },
-			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Has(id) },
+			ClientKnown: func(id string) bool { return clientSet != nil && clientSet.Known(id) },
 			IdentityProviderAllows: func(idp, iss, tenant, client string) bool {
 				return idjagInfo != nil && idjagInfo.allows(idp, iss, tenant, client)
 			},
@@ -295,7 +295,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	byRole := map[string][]*policy.Rule{}
 	for _, r := range engine.Rules() {
 		if ab, ok := backends[r.Backend].(awsRoles); ok {
-			k := strings.ToLower(ab.RoleFor(r.Params)) // IAM role names are case-insensitive
+			k := roleKey(ab.RoleFor(r.Params))
 			byRole[k] = append(byRole[k], r)
 		}
 	}
@@ -310,10 +310,34 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 			return nil, fmt.Errorf("config: role %s is reached by %d policies and some narrow it with a session policy; an agent could ask for the other policy instead. Give each policy its own role, or set session_tags: [policy] on every aws backend involved and condition the role's trust policy on aws:RequestTag/wag_policy", role, len(rs))
 		}
 	}
+	// People and agents never share a role: a trust policy that admits one
+	// would otherwise be one condition away from admitting the other, and a
+	// role's permissions are written for one kind. A backend's role_arn is
+	// an agents' role (people never fall back to it).
+	type awsDefault interface{ DefaultRole() string }
+	agentRoles := map[string]string{} // lower-cased role -> where
+	for name, b := range backends {
+		if ab, ok := b.(awsDefault); ok && ab.DefaultRole() != "" {
+			agentRoles[roleKey(ab.DefaultRole())] = "role_arn of backend " + name
+		}
+	}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok && !r.IsPerson() {
+			agentRoles[roleKey(ab.RoleFor(r.Params))] = "agent policy " + r.Name
+		}
+	}
+	for _, r := range engine.Rules() {
+		if ab, ok := backends[r.Backend].(awsRoles); ok && r.IsPerson() {
+			if where, shared := agentRoles[roleKey(ab.RoleFor(r.Params))]; shared {
+				return nil, fmt.Errorf("config: policy %q for people uses role %s, which is also the %s; give people their own roles", r.Name, ab.RoleFor(r.Params), where)
+			}
+		}
+	}
 
-	// A federated token acts as the agent's principal everywhere in its
-	// workload identity pool, including generateAccessToken on service
-	// accounts that impersonating backends rely on: never both in one pool.
+	// A federated token acts as the agent's (or person's) principal
+	// everywhere in its workload identity pool, including generateAccessToken
+	// on service accounts that impersonating backends rely on: never both in
+	// one pool, whether the backends serve agents, people or both.
 	type gcpPool interface {
 		Pool() string
 		ReturnsFederatedToken() bool
@@ -441,6 +465,17 @@ func knownTypes() string {
 }
 
 func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {
+	return keySourceMode(issuer, k, insecure, false)
+}
+
+// keySourceLoopback is keySource for identity providers: with insecure_dev,
+// http is allowed only on localhost, 127.0.0.1 or [::1], for the issuer
+// (discovery), jwks_uri and a discovered jwks_uri alike.
+func keySourceLoopback(issuer string, k Keys, insecure bool) (keys.Source, error) {
+	return keySourceMode(issuer, k, false, insecure)
+}
+
+func keySourceMode(issuer string, k Keys, allowHTTP, allowLoopbackHTTP bool) (keys.Source, error) {
 	n := 0
 	for _, set := range []bool{k.Discovery, k.JWKSURI != "", k.JWKSFile != "", k.JWKS.Kind != 0} {
 		if set {
@@ -471,7 +506,7 @@ func keySource(issuer string, k Keys, insecure bool) (keys.Source, error) {
 	return keys.NewRemote(keys.RemoteOptions{
 		Issuer: issuer, Discovery: k.Discovery, JWKSURI: k.JWKSURI,
 		RefreshInterval: k.RefreshInterval, MinRefetchInterval: k.MinRefetchInterval, MaxStale: k.MaxStale,
-		AllowHTTP: insecure,
+		AllowHTTP: allowHTTP, AllowLoopbackHTTP: allowLoopbackHTTP,
 	})
 }
 
@@ -480,3 +515,19 @@ const shutdownTimeout = 10 * time.Second
 
 // ShutdownTimeout is exported for the command.
 func ShutdownTimeout() time.Duration { return shutdownTimeout }
+
+// roleKey identifies an IAM role for comparisons: the account and the role
+// name (the last path segment), lower-cased. Role names are unique per
+// account whatever their path, and case-insensitively, so two ARNs that
+// differ only in partition, path or case name the same role here.
+func roleKey(arn string) string {
+	parts := strings.SplitN(arn, ":", 6) // arn:partition:iam::account:role/path/name
+	if len(parts) != 6 {
+		return strings.ToLower(arn)
+	}
+	name := parts[5]
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.ToLower(parts[4] + ":" + name)
+}

@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+
 	"github.com/cB-Sigma/wag-gateway/extpolicy"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/wag"
@@ -84,7 +86,7 @@ func agentSubject(g *wag.Grant) extpolicy.Entity {
 }
 
 // personSubject describes a person (and the client acting for them).
-func personSubject(res *wag.IDJAGResult, user string) extpolicy.Entity {
+func personSubject(res *idjag.Result, user string) extpolicy.Entity {
 	props := map[string]any{"identity_provider": res.Registration, "client_id": res.ClientID}
 	if res.User.Tenant != "" {
 		props["tenant"] = res.User.Tenant

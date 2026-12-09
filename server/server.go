@@ -21,6 +21,8 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/cB-Sigma/oauth-wag/go/idjag"
+
 	"github.com/cB-Sigma/wag-gateway/backend"
 	"github.com/cB-Sigma/wag-gateway/extpolicy"
 	"github.com/cB-Sigma/wag-gateway/people"
@@ -67,7 +69,7 @@ type Config struct {
 
 	// IDJAG, Clients and People enable ID-JAGs (a client acting for a
 	// person); all three or none.
-	IDJAG   *wag.IDJAGValidator
+	IDJAG   *idjag.Verifier
 	Clients *Clients
 	People  *people.Directory
 	// IDJAGDefaultResource per identity provider, used when neither the
@@ -194,7 +196,7 @@ func (s *Server) Metadata() map[string]any {
 // grantMetadata adds issuer, token endpoint, grant types, grant profiles
 // and client authentication methods to a metadata document.
 func (s *Server) grantMetadata(base map[string]any) map[string]any {
-	m, err := wag.GrantMetadata(base, s.cfg.Issuer, s.TokenEndpoint(), s.grantProfiles(), false)
+	m, err := wag.GrantMetadata(base, s.cfg.Issuer, s.TokenEndpoint(), s.grantProfiles(), s.cfg.Clients.CIMD())
 	if err != nil { // the issuer was validated in New
 		panic(err)
 	}
@@ -418,12 +420,15 @@ func (s *Server) refuse(w http.ResponseWriter, log *slog.Logger, e *wag.Error, s
 		status = http.StatusUnauthorized
 	case wag.CodeTemporarilyUnavailable:
 		status = http.StatusServiceUnavailable
-		if w.Header().Get("Retry-After") == "" {
-			w.Header().Set("Retry-After", "5")
-		}
+	}
+	if e.HTTPStatus >= 400 && e.HTTPStatus <= 599 {
+		status = e.HTTPStatus
+	}
+	if status == http.StatusServiceUnavailable && w.Header().Get("Retry-After") == "" {
+		w.Header().Set("Retry-After", "5")
 	}
 	level := slog.LevelInfo
-	if status >= 500 {
+	if status >= 500 && e.Code != wag.CodeInvalidClient { // a client's own document or rate limit is not our error
 		level = slog.LevelError
 	}
 	log.Log(context.Background(), level, "token refused", "error", e.Code, "reason", string(e.Reason),

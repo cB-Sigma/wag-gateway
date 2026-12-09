@@ -56,6 +56,10 @@ type RemoteOptions struct {
 	HTTPClient *http.Client
 	// AllowHTTP permits http:// URLs. For local development and tests only.
 	AllowHTTP bool
+	// AllowLoopbackHTTP permits http:// URLs on exactly localhost,
+	// 127.0.0.1 or [::1] (with any port), and no other http URL. For local
+	// development only.
+	AllowLoopbackHTTP bool
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -75,10 +79,10 @@ func NewRemote(opt RemoteOptions) (*Remote, error) {
 		return nil, errors.New("keys: exactly one of jwks_uri or discovery must be set")
 	}
 	if opt.Discovery {
-		if err := checkURL(opt.Issuer, opt.AllowHTTP); err != nil {
+		if err := checkURL(opt.Issuer, opt.AllowHTTP, opt.AllowLoopbackHTTP); err != nil {
 			return nil, fmt.Errorf("keys: issuer: %w", err)
 		}
-	} else if err := checkURL(opt.JWKSURI, opt.AllowHTTP); err != nil {
+	} else if err := checkURL(opt.JWKSURI, opt.AllowHTTP, opt.AllowLoopbackHTTP); err != nil {
 		return nil, fmt.Errorf("keys: jwks_uri: %w", err)
 	}
 	if opt.RefreshInterval <= 0 {
@@ -122,7 +126,7 @@ func newHTTPClient(_ bool) *http.Client {
 	}
 }
 
-func checkURL(raw string, allowHTTP bool) error {
+func checkURL(raw string, allowHTTP, allowLoopbackHTTP bool) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return err
@@ -130,6 +134,7 @@ func checkURL(raw string, allowHTTP bool) error {
 	switch {
 	case u.Scheme == "https":
 	case u.Scheme == "http" && allowHTTP:
+	case u.Scheme == "http" && allowLoopbackHTTP && isLoopbackHost(u.Hostname()):
 	default:
 		return fmt.Errorf("%q: scheme must be https", raw)
 	}
@@ -276,7 +281,7 @@ func (r *Remote) discover(ctx context.Context) (string, error) {
 			lastErr = fmt.Errorf("keys: metadata at %s has no jwks_uri", u)
 			continue
 		}
-		if err := checkURL(md.JWKSURI, r.opt.AllowHTTP); err != nil {
+		if err := checkURL(md.JWKSURI, r.opt.AllowHTTP, r.opt.AllowLoopbackHTTP); err != nil {
 			lastErr = fmt.Errorf("keys: metadata jwks_uri: %w", err)
 			continue
 		}
@@ -319,4 +324,10 @@ func (r *Remote) get(ctx context.Context, u string) ([]byte, error) {
 		return nil, fmt.Errorf("GET %s: document larger than %d bytes", u, maxDocumentBytes)
 	}
 	return body, nil
+}
+
+// isLoopbackHost is an exact match: localhost, 127.0.0.1 or ::1 (no other
+// 127/8 address, no name that merely resolves to loopback).
+func isLoopbackHost(h string) bool {
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }

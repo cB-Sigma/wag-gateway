@@ -23,7 +23,7 @@ backends:
     config:
       sts_endpoint: http://moto:5000          # production: omit (or set region)
       role_arn: arn:aws:iam::123456789012:role/wag-agents
-      session_tags: [workspace, agent_id, policy]   # principal tags; the trust policy must allow sts:TagSession
+      session_tags: [workspace, agent_id, policy, user, client]   # principal tags; the trust policy must allow sts:TagSession
   - name: aws-token
     type: aws
     config:
@@ -48,3 +48,35 @@ policies:
     resources: [https://aws.example.test/web-identity]
     backend: aws-token
     token_ttl: 15m              # sessions the agent creates with the token are capped at this
+  # People: a client acting for a person (ID-JAG from the identity provider
+  # below) gets a session of their own role, named after the person and the
+  # client, with the user as source identity. Never the agents' role_arn.
+  - name: people-aws
+    identity_provider: corp
+    match:
+      users: [alice]
+      clients: [desk-agent]
+    resources: [https://aws.example.test/people]
+    backend: aws
+    token_ttl: 15m
+    params:
+      aws_role_arn: arn:aws:iam::123456789012:role/wag-people   # required for people
+
+# wag-gateway's mock identity provider (keys from ../common/setup.sh).
+# DEMO ONLY: never reuse this gateway.yaml (or these identity_providers)
+# outside the demo. The identity provider's key derives from the public seed
+# "corp", so anyone can mint ID-JAGs it accepts.
+identity_providers:
+  - name: corp
+    issuer: https://idp.example.com
+    keys:
+      jwks_file: /common/idp-jwks.json
+clients:
+  - client_id: desk-agent
+    auth_method: client_secret_basic
+    secret_file: /common/client-secret
+users:
+  - name: alice
+    links:
+      - identity_provider: corp
+        subject: 00u-alice
