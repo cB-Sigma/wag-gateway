@@ -280,10 +280,11 @@ type header struct {
 	alg      string
 	algOK    bool
 	kid      string
-	kidSet   bool // kid present
-	kidOK    bool // kid present and a non-empty string
-	typOK    bool // step 2 passes
-	typLoose bool // typ is "jwt" or absent: decided at step 6b
+	kidSet   bool   // kid present
+	kidOK    bool   // kid present and a non-empty string
+	typOK    bool   // step 2 passes
+	typLoose bool   // typ is "jwt" or absent: decided at step 6b
+	typNorm  string // typ normalised (lower case, no application/), "" if absent or not a string
 	crit     bool
 }
 
@@ -346,7 +347,8 @@ func decode(compact string) (header, claimSet, error) {
 	if raw, present := hs.raw["typ"]; !present {
 		h.typOK, h.typLoose = true, true
 	} else if t, ok := rawString(raw); ok {
-		switch normTyp(t) {
+		h.typNorm = normTyp(t)
+		switch h.typNorm {
 		case TypWAG:
 			h.typOK = true
 		case "jwt":
@@ -424,7 +426,7 @@ func (v *Validator) verify(ctx context.Context, reg *Registration, input, sig []
 	}
 	ks, err := reg.Keys.Keys(ctx, h.kid)
 	if err != nil {
-		return unavailableErr(ReasonKeysUnavailable, "the workload identity provider's keys could not be obtained; retry later", err)
+		return unavailableErr(ReasonKeysUnavailable, "the issuer's keys could not be obtained; retry later", err)
 	}
 	var candidates []jose.JSONWebKey
 	for _, k := range ks {

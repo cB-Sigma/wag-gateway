@@ -420,7 +420,7 @@ func isCategory(s string) bool {
 		}
 	}
 	return strings.HasSuffix(s, "_invalid") || strings.HasSuffix(s, "_missing") || strings.HasSuffix(s, "_required") ||
-		strings.HasSuffix(s, "_forbidden")
+		strings.HasSuffix(s, "_forbidden") || strings.HasSuffix(s, "_ambiguous")
 }
 
 func TestVectors(t *testing.T) {
