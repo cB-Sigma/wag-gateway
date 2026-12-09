@@ -76,7 +76,7 @@ users:
 `
 }
 
-func setupIDJAG(t *testing.T, extra string) *idjagEnv {
+func setupIDJAG(t *testing.T, extra string, tail ...string) *idjagEnv {
 	t.Helper()
 	idp, err := mockissuer.New(idpIss, nil)
 	if err != nil {
@@ -95,7 +95,7 @@ func setupIDJAG(t *testing.T, extra string) *idjagEnv {
 	t.Setenv("IDP_JWKS", filepath.Join(dir, "idp.jwks"))
 	t.Setenv("CLIENT_JWKS", filepath.Join(dir, "client.jwks"))
 	t.Setenv("CLIENT_SECRET", filepath.Join(dir, "secret"))
-	return &idjagEnv{env: setup(t, idjagYAML(extra)), idp: idp, client: cl}
+	return &idjagEnv{env: setup(t, idjagYAML(extra)+strings.Join(tail, "")), idp: idp, client: cl}
 }
 
 func (e *idjagEnv) idjag(sub, client string, overrides map[string]any) string {

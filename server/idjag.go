@@ -116,6 +116,11 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	}
 	log = log.With("policy", dec.Rule.Name, "resource", dec.Resource, "backend", dec.Rule.Backend)
 
+	log, e := s.external(r.Context(), log, dec, personSubject(res, user.Name), "id-jag")
+	if e != nil {
+		refuse(denied(e), false)
+		return
+	}
 	if err := s.cfg.IDJAG.Consume(r.Context(), res); err != nil {
 		refuse(wag.AsError(err), false)
 		return

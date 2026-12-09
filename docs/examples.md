@@ -15,6 +15,7 @@ every pull request. The [demo videos](demos.md) walk through three of them.
 | [mcp-server](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/mcp-server) | Grant → gateway-signed access token → call to a protected MCP-style server. |
 | [aws](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/aws) | Grant → STS AssumeRoleWithWebIdentity → temporary credentials. STS is **emulated by moto**, which doesn't check the token or the trust policy. |
 | [kubernetes](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/kubernetes) | Grant → gateway token → a real kube-apiserver authenticates the agent; RBAC decides. |
+| [opa](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/opa) | Grant → the gateway's policy allows, then Open Policy Agent decides; another agent is refused, and so is every request while OPA is down. |
 | [gcp](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/gcp) | Google Cloud Workload Identity Federation. Configuration only, because it needs a real project. |
 | [entra](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/entra) | Microsoft Entra ID in app mode and Agent ID mode. Configuration only, because it needs a real tenant. |
 

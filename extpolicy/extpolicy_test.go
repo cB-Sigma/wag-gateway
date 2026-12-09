@@ -1,0 +1,266 @@
+package extpolicy
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func req() *Request {
+	return &Request{Subject: Entity{Type: "agent", ID: "acme:agent-1"}, Action: Action{Name: ActionIssueCredential},
+		Resource: Entity{Type: "resource", ID: "https://mcp.example.com"}, Context: map[string]any{"time": "now"}}
+}
+
+func client(t *testing.T, kind, url string, mod func(*Options)) *Client {
+	t.Helper()
+	o := Options{Name: "pdp", Kind: kind, URL: url, AllowHTTP: true, Timeout: 300 * time.Millisecond}
+	if mod != nil {
+		mod(&o)
+	}
+	c, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestAuthZEN(t *testing.T) {
+	var body []byte
+	var path, auth string
+	reply := `{"decision": true}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, auth = r.URL.Path, r.Header.Get("Authorization")
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer srv.Close()
+	c := client(t, KindAuthZEN, srv.URL+"/pdp", func(o *Options) { o.BearerToken = "tok" })
+	if d := c.Decide(context.Background(), req()); !d.Allowed || d.Err != nil {
+		t.Fatalf("%+v", d)
+	}
+	var got Request
+	if path != "/pdp/access/v1/evaluation" || auth != "Bearer tok" || json.Unmarshal(body, &got) != nil || got.Action.Name != ActionIssueCredential {
+		t.Fatalf("path %s auth %s body %s", path, auth, body)
+	}
+	for _, r := range []string{`{"decision": false}`, `{"decision": "true"}`, `{"decision": null}`, `{}`, `[]`, `not json`, `{"decision": 1}`} {
+		reply = r
+		if d := c.Decide(context.Background(), req()); d.Allowed {
+			t.Errorf("%s allowed", r)
+		}
+	}
+}
+
+func TestOPA(t *testing.T) {
+	var in map[string]json.RawMessage
+	reply := `{"result": true}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &in)
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer srv.Close()
+	if _, err := New(Options{Name: "x", Kind: KindOPA, URL: srv.URL + "/allow", AllowHTTP: true}); err == nil {
+		t.Fatal("an OPA url outside /v1/data accepted")
+	}
+	c := client(t, KindOPA, srv.URL+"/v1/data/wag/allow", nil)
+	if d := c.Decide(context.Background(), req()); !d.Allowed {
+		t.Fatalf("%+v", d)
+	}
+	if _, ok := in["input"]; !ok {
+		t.Fatal("no input member")
+	}
+	reply = `{"result": {"allow": true, "reason": "ok"}}`
+	if d := c.Decide(context.Background(), req()); !d.Allowed {
+		t.Fatalf("object result: %+v", d)
+	}
+	for _, r := range []string{`{}`, `{"result": false}`, `{"result": {"allow": false}}`, `{"result": {}}`, `{"result": {"allow": "yes"}}`, `{"result": null}`, `{"result": [true]}`} {
+		reply = r
+		if d := c.Decide(context.Background(), req()); d.Allowed {
+			t.Errorf("%s allowed", r)
+		}
+	}
+}
+
+func TestFailClosed(t *testing.T) {
+	for name, h := range map[string]http.HandlerFunc{
+		"500": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(500)
+			_, _ = w.Write([]byte(`{"decision": true}`))
+		},
+		"slow": func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(time.Second)
+			_, _ = w.Write([]byte(`{"decision": true}`))
+		},
+		"redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+		},
+		"oversized": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"decision": true, "context": {"pad": "` + strings.Repeat("x", MaxResponseSize) + `"}}`))
+		},
+		"200 then close": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"decision": tr`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			d := client(t, KindAuthZEN, srv.URL, nil).Decide(context.Background(), req())
+			if d.Allowed || d.Err == nil {
+				t.Fatalf("%+v", d)
+			}
+		})
+	}
+	// Unreachable.
+	d := client(t, KindAuthZEN, "http://127.0.0.1:1", nil).Decide(context.Background(), req())
+	if d.Allowed || d.Err == nil {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestCacheAllowsOnly(t *testing.T) {
+	var calls atomic.Int32
+	allow := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		if allow {
+			_, _ = w.Write([]byte(`{"decision": true}`))
+		} else {
+			_, _ = w.Write([]byte(`{"decision": false}`))
+		}
+	}))
+	defer srv.Close()
+	now := time.Unix(1000, 0)
+	c := client(t, KindAuthZEN, srv.URL, func(o *Options) { o.CacheTTL = 30 * time.Second; o.Now = func() time.Time { return now } })
+	r := req()
+	c.Decide(context.Background(), r)
+	r.Context["time"] = "later" // the time does not change the key
+	if d := c.Decide(context.Background(), r); !d.Cached || calls.Load() != 1 {
+		t.Fatalf("not cached: %+v, %d calls", d, calls.Load())
+	}
+	now = now.Add(31 * time.Second)
+	allow = false
+	if d := c.Decide(context.Background(), r); d.Allowed {
+		t.Fatal("expired allow reused")
+	}
+	if d := c.Decide(context.Background(), r); d.Allowed || d.Cached || calls.Load() != 3 {
+		t.Fatalf("deny cached: %+v %d", d, calls.Load())
+	}
+}
+
+func TestOptions(t *testing.T) {
+	for name, o := range map[string]Options{
+		"http without dev": {Name: "a", Kind: KindAuthZEN, URL: "http://pdp.example.com"},
+		"userinfo":         {Name: "a", Kind: KindAuthZEN, URL: "https://u:p@pdp.example.com"},
+		"query":            {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/?x=1"},
+		"unknown kind":     {Name: "a", Kind: "xacml", URL: "https://pdp.example.com"},
+		"long timeout":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", Timeout: time.Hour},
+		"long cache":       {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", CacheTTL: time.Hour},
+		"newline in token": {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", BearerToken: "a\nb"},
+		"NUL in token":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", BearerToken: "a\x00b"},
+		"bare query":       {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com?"},
+		"bare fragment":    {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/x#"},
+		"OPA dot-dot":      {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/../../health"},
+		"OPA whole tree":   {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/"},
+		"OPA double slash": {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data//wag/allow"},
+		"OPA encoded":      {Name: "a", Kind: KindOPA, URL: "https://opa.example.com/v1/data/a%2Fb"},
+		"dot segment":      {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/a/../b"},
+		"double slash":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com//"},
+		"encoded dots":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com/%2e%2e/"},
+		"DEL in token":     {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", BearerToken: "a\x7fb"},
+		"cert without key": {Name: "a", Kind: KindAuthZEN, URL: "https://pdp.example.com", CertFile: "x"},
+	} {
+		if _, err := New(o); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestDuplicateMembers(t *testing.T) {
+	for kind, bodies := range map[string][]string{
+		KindAuthZEN: {`{"decision":false,"decision":true}`, `{"decision":true,"context":{"a":1,"a":2}}`,
+			`{"decision":false,"\u0064ecision":true}`, `{"x":{},"decision":false,"y":[{}],"decision":true}`,
+			`{"x":[{"a":1,"a":1}],"decision":true}`, `{"decision":true}{"decision":true}`},
+		KindOPA: {`{"result":false,"result":{"allow":true}}`, `{"result":{"allow":false,"allow":true}}`},
+	} {
+		for _, b := range bodies {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(b)) }))
+			u := srv.URL
+			if kind == KindOPA {
+				u += "/v1/data/wag/allow"
+			}
+			d := client(t, kind, u, nil).Decide(context.Background(), req())
+			srv.Close()
+			if d.Allowed || d.Err == nil {
+				t.Errorf("%s %s: %+v", kind, b, d)
+			}
+		}
+	}
+	// Repeated names in different objects are fine.
+	if err := noDuplicates([]byte(`{"decision":true,"context":{"decision":1,"x":[{"a":1},{"a":2}]}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	var got atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Store(r.URL.Path)
+		_, _ = w.Write([]byte(`{"decision":true}`))
+	}))
+	defer srv.Close()
+	for _, base := range []string{srv.URL, srv.URL + "/", srv.URL + "/pdp", srv.URL + "/pdp/"} {
+		client(t, KindAuthZEN, base, nil).Decide(context.Background(), req())
+		want := strings.TrimSuffix(strings.TrimPrefix(base, srv.URL), "/") + "/access/v1/evaluation"
+		if got.Load() != want {
+			t.Errorf("%s: posted to %v, want %s", base, got.Load(), want)
+		}
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	for name, c := range map[string]struct {
+		h    http.HandlerFunc
+		want bool
+	}{
+		"503":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, true},
+		"slow":      {func(_ http.ResponseWriter, _ *http.Request) { time.Sleep(time.Second) }, true},
+		"403":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(403) }, false},
+		"429":       {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }, true},
+		"undefined": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, false},
+		"oversized": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"decision": true, "pad": "` + strings.Repeat("x", MaxResponseSize) + `"}`))
+		}, false},
+	} {
+		srv := httptest.NewServer(c.h)
+		d := client(t, KindAuthZEN, srv.URL, nil).Decide(context.Background(), req())
+		srv.Close()
+		if d.Allowed || d.Err == nil || d.Unavailable != c.want || d.RequestID == "" {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+	if d := client(t, KindAuthZEN, "http://127.0.0.1:1", nil).Decide(context.Background(), req()); !d.Unavailable {
+		t.Errorf("unreachable: %+v", d)
+	}
+}
+
+func TestCacheTTLFromSend(t *testing.T) {
+	now := time.Unix(1000, 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		now = now.Add(20 * time.Second) // the PDP is slow
+		_, _ = w.Write([]byte(`{"decision": true}`))
+	}))
+	defer srv.Close()
+	c := client(t, KindAuthZEN, srv.URL, func(o *Options) { o.CacheTTL = 30 * time.Second; o.Now = func() time.Time { return now } })
+	c.Decide(context.Background(), req())
+	now = now.Add(11 * time.Second) // 31s after sending, 11s after the answer
+	if d := c.Decide(context.Background(), req()); d.Cached {
+		t.Fatal("allow cached past cache_ttl from when it was asked")
+	}
+}

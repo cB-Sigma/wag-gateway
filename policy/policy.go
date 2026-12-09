@@ -70,6 +70,9 @@ type Rule struct {
 	Backend          string
 	// Params are passed to the backend verbatim (e.g. a Vault role).
 	Params map[string]string
+	// ExternalPolicy names an external policy decision point that must
+	// also allow requests this rule allows ("" for none).
+	ExternalPolicy string
 }
 
 // Decision is the outcome of a successful evaluation.
