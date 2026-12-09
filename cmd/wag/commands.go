@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -297,6 +298,19 @@ func cmdMint(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// noRedirectClient never follows redirects, so a token request (and its
+// credentials) goes only to the endpoint given.
+var noRedirectClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// isLoopback reports whether host is localhost or a loopback IP.
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // --- mint-idjag ---
 
 // cmdMintIDJAG signs a test ID-JAG (typ oauth-id-jag+jwt) as a mock
@@ -322,6 +336,7 @@ func cmdMintIDJAG(args []string, stdout, stderr io.Writer) int {
 	var seedBytes []byte
 	if *seed != "" {
 		seedBytes = []byte(*seed)
+		fmt.Fprintln(stderr, "wag mint-idjag: warning: the key is derived from -seed; anyone who knows the seed can sign ID-JAGs for this issuer (testing only)")
 	}
 	idp, err := mockissuer.New(*iss, seedBytes)
 	if err != nil {
@@ -413,6 +428,14 @@ func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *scope != "" {
 		form.Set("scope", *scope)
 	}
+	if *clientID != "" {
+		// Never send the client's secret in the clear off this machine.
+		u, err := url.Parse(endpoint)
+		if err != nil || (u.Scheme != "https" && (u.Scheme != "http" || !isLoopback(u.Hostname()))) {
+			fmt.Fprintln(stderr, "wag redeem: with client authentication the token endpoint must be https (or http on a loopback host)")
+			return 2
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
@@ -426,7 +449,7 @@ func cmdRedeem(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// RFC 6749 section 2.3.1: form-encode id and secret before Basic.
 		req.SetBasicAuth(url.QueryEscape(*clientID), url.QueryEscape(clientSecret))
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := noRedirectClient.Do(req)
 	if err != nil {
 		fmt.Fprintln(stderr, "wag redeem:", err)
 		return 1

@@ -23,15 +23,24 @@ backends:
 ```
 
 Re-signed assertion: `iss` = gateway issuer, `sub` = `<registration>:<agent sub>`, `aud` as configured, 60 s
-lifetime, fresh `jti`, plus `wag_iss`, `wag_sub`, `wag_tenant`, `wag_workspace`, `wag_agent_id`,
-`wag_registration`, `wag_policy`.
+lifetime, fresh `jti`, plus `subject_type: agent`, `wag_iss`, `wag_sub`, `wag_tenant`, `wag_workspace`,
+`wag_agent_id`, `wag_registration`, `wag_policy`. A person's assertion has the same `iss`, key and `aud`; the upstream
+tells the two apart only by `sub` and `subject_type` (see [For people](#for-people-id-jag)).
 
-The scope sent upstream is the backend's `scope`, or else the scopes the policy granted. A policy can set its own
-with `params.upstream_scope` (a space-separated scope string):
+The scope sent upstream is the backend's `scope`, or else the scopes the policy granted. A policy can cap it with
+`params.upstream_scope`, the only param this backend takes:
 
 | Param | Meaning |
 | --- | --- |
-| `upstream_scope` | scope sent upstream for this policy, instead of `scope` or the granted scopes. Required for people. |
+| `upstream_scope` | space-separated ceiling: the granted scopes within it are sent upstream (instead of `scope` or all granted scopes), and the request is refused with `invalid_scope` if none are. Must be within the policy's `scopes.allowed` and, for agents' policies, within the backend's `scope` when that is set. Required for people. |
+
+With `upstream_scope`, the token response reports exactly the scope sent upstream, or the upstream's own `scope` if it
+returns one; an upstream token with a scope that wasn't requested is refused.
+
+!!! note "Changed with people support"
+    Earlier versions ignored `params` on this backend. Now an unknown key (a typo such as `upstream_scopes`) fails the
+    configuration check, and `upstream_scope` on an agents' policy changes the scope sent upstream as described
+    above. Agents' assertions now also carry `subject_type: agent`.
 
 ## Keycloak (26.x)
 
@@ -76,8 +85,9 @@ With `grant: jwt_bearer`, the backend also serves policies for people ([People (
 client acting for a person, the person linked to a local user. `client_credentials` does not (it would give every
 person one shared identity), and the configuration check refuses a policy for people on it.
 
-A policy for people must set `params.upstream_scope`. A person's scope upstream is never the backend's `scope` or
-the agents' granted scopes, and the configuration check refuses a policy for people without it.
+A policy for people must set `params.upstream_scope`, and the configuration check refuses one without it. A person's
+scope upstream is the scopes granted to them within it, never the backend's `scope`. It must also be within the
+identity provider's `scopes`, when that is set.
 
 ```yaml
 policies:
@@ -100,9 +110,9 @@ The re-signed assertion for a person:
 - `subject_type: person`, `client_id` and `act.sub` = the client acting for the person, `idjag_identity_provider`,
   `idjag_iss`, `idjag_sub` (the person's subject at their identity provider), `idjag_tenant` (multi-tenant identity
   providers), `idjag_user`, `idjag_policy`, `idjag_resource`, `idjag_email_link` (an opaque id, when the person was
-  linked by email), and `scope` = `upstream_scope`.
-- The same `iss`, `aud`, lifetime (`assertion.lifetime`, at most 5m) and fresh `jti` as an agent's. Agents' assertions
-  are unchanged.
+  linked by email), and `scope` = the scope sent upstream (the granted scopes within `upstream_scope`).
+- The same `iss`, key, `aud`, lifetime (`assertion.lifetime`, at most 5m) and fresh `jti` as an agent's. Only `sub`
+  and `subject_type` tell a person from an agent, so the upstream's links or trust relationships must be per subject.
 
 The token's lifetime is capped as for agents: the gateway refuses an upstream token that outlives the policy's
 `token_ttl` unless `accept_downstream_lifetime` is set. The gateway's audit log names the person and the client
@@ -114,18 +124,32 @@ The token's lifetime is capped as for agents: the gateway refuses an upstream to
 Keycloak resolves the assertion's `sub` to a Keycloak user only through a **federated identity link**: the user must
 already be linked to the gateway's identity provider, with the link's `userId` set to `person@<identity
 provider>:<user>`. Keycloak's JWT authorization grant documentation requires that link and describes no other way
-(it doesn't describe finding the user with identity-provider mappers), so create the link beforehand. Keycloak refuses a person
-with no link (the gateway returns `invalid_grant`, "the downstream identity system refused this person"); the
-[example](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/keycloak) checks this. Link people in the admin
-console (Users → the user → Identity provider links), with the admin API
+(it doesn't describe finding the user with identity-provider mappers), so create the link beforehand. Keycloak refuses
+a person with no link (the gateway returns `invalid_grant`, "the downstream identity system refused the token
+request"); the [example](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/keycloak) checks this. Link people
+in the admin console (Users → the user → Identity provider links), with the admin API
 (`POST /admin/realms/<realm>/users/<id>/federated-identity/<alias>` with `userId` and `userName`), or in a realm import
 (`federatedIdentities`, as in [examples/keycloak](https://github.com/cB-Sigma/wag-gateway/tree/main/examples/keycloak)).
-A person may be linked to the same Keycloak user as their own browser login.
 
-The link is per gateway identity provider: if a local user may come through two of them, link both subjects, or only
-the one you want Keycloak to accept. To tell people from agents in Keycloak, a `jwt-claim-enforcer` client policy can
-require `subject_type`, and `downscope-assertion-grant-enforcer` keeps the requested scope within the assertion's
-`scope`. Turn on the identity provider's "Limit access token expiration" if tokens should not outlive the assertion.
+A Keycloak user has at most one link per identity provider alias, so it answers to exactly one gateway subject. If a
+local user may come through two gateway identity providers (`person@corp:alice` and `person@partner:alice`), link the
+one Keycloak should accept; the other gets no token. The same holds for agents: a Keycloak user linked to an agent
+can't also be linked to a person.
+
+A person may be linked to the Keycloak user of their own browser login. Tokens from both then name the same user, so
+resource servers that must tell "alice, through the gateway's client acting for her" from "alice in her browser"
+should check `azp` (the gateway's Keycloak client, versus the browser application's).
+
+**Separate people from agents.** Agents' and people's assertions share issuer, key and audience. To have Keycloak
+itself keep them apart, give people their own Keycloak client: a second confidential client (for example
+`wag-gateway-people`, allowed the same identity provider) and a second `keycloak` backend with that `client_id`, used
+only by the people policies. Then add client policies, each with a client condition for one client:
+
+- a `jwt-claim-enforcer` executor requiring `subject_type` = `person` for the people client, and `agent` for the
+  agents' client. One enforcer requiring `person` on a shared client would refuse every agent;
+- `downscope-assertion-grant-enforcer`, which refuses a requested scope that isn't in the assertion's `scope`.
+
+Turn on the identity provider's "Limit access token expiration" if tokens should not outlive the assertion.
 
 ### Ory Hydra
 

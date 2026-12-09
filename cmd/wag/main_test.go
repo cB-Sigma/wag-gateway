@@ -203,3 +203,40 @@ users:
 		t.Fatal("-client-id without a secret file accepted")
 	}
 }
+
+// redeem never follows a redirect, and sends client credentials only over
+// https or to a loopback host.
+func TestRedeemNoRedirectAndHTTPSOnly(t *testing.T) {
+	var followed bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/token", http.StatusTemporaryRedirect)
+	}))
+	defer redir.Close()
+	secretFile := filepath.Join(t.TempDir(), "secret")
+	_ = os.WriteFile(secretFile, []byte("a-secret"), 0o600)
+	code, out, _ := runCmd("tok", "redeem", "-json", "-client-id", "c", "-client-secret-file", secretFile, redir.URL+"/token")
+	if code != 1 || followed || !strings.Contains(out, "307") {
+		t.Fatalf("redirect: %d followed=%v %s", code, followed, out)
+	}
+	for _, u := range []string{"http://auth.example.com/token", "http://10.0.0.1/token", "ftp://auth.example.com/token"} {
+		if code, _, errs := runCmd("tok", "redeem", "-client-id", "c", "-client-secret-file", secretFile, u); code != 2 || !strings.Contains(errs, "https") {
+			t.Errorf("%s: %d %s", u, code, errs)
+		}
+	}
+	if !isLoopback("127.0.0.1") || !isLoopback("::1") || !isLoopback("LOCALHOST") || isLoopback("localhost.example.com") {
+		t.Fatal("isLoopback")
+	}
+}
+
+func TestMintIDJAGSeedWarning(t *testing.T) {
+	_, _, errs := runCmd("", "mint-idjag", "-seed", "x", "-print-jwks")
+	if !strings.Contains(errs, "anyone who knows the seed") {
+		t.Fatalf("no warning: %q", errs)
+	}
+	_, _, errs = runCmd("", "mint-idjag", "-print-jwks")
+	if errs != "" {
+		t.Fatalf("warning without -seed: %q", errs)
+	}
+}

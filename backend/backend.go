@@ -165,6 +165,11 @@ func Refused(err error) error { return &Error{Refused: true, Err: err} }
 
 // ToOAuth maps a backend error to an OAuth error for the caller.
 func ToOAuth(err error) *wag.Error {
+	// A backend may refuse with a specific OAuth error (e.g. invalid_scope).
+	var we *wag.Error
+	if errors.As(err, &we) {
+		return we
+	}
 	var be *Error
 	if errors.As(err, &be) {
 		switch {

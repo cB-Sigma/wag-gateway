@@ -18,6 +18,7 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
+	"github.com/cB-Sigma/wag-gateway/backend/upstream"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/protectedresource"
@@ -363,6 +364,17 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		}
 		if pc, ok := backends[r.Backend].(backend.PolicyChecker); ok {
 			if err := pc.CheckPolicy(r.Name, r.TokenTTL, r.Params); err != nil {
+				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
+			}
+		}
+		// upstream_scope caps the granted scopes, so it must be within them.
+		// An agents' policy may only narrow the backend's own scope.
+		if ub, ok := backends[r.Backend].(*upstream.Backend); ok {
+			err := upstream.ScopeWithin(r.Params, r.Scopes.Allowed, "the policy's scopes.allowed")
+			if cs := ub.ConfigScope(); err == nil && cs != nil && !r.IsPerson() {
+				err = upstream.ScopeWithin(r.Params, cs, "the backend's scope")
+			}
+			if err != nil {
 				return nil, fmt.Errorf("config: policy %q: %w", r.Name, err)
 			}
 		}

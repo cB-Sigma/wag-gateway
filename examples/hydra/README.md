@@ -37,7 +37,7 @@ Two admin API calls:
   gateway's key signs, so Hydra could no longer refuse `bob`.
 
 The gateway's `tickets-people` policy sets `params.upstream_scope` (required for people). The client `desk-agent`
-authenticates with `client_secret_basic` (secret in `../common/desk-agent-secret`, an example value). The identity
+authenticates with `client_secret_basic` (a random secret that `../common/setup.sh` writes to `../common/desk-agent-secret`; not committed). The identity
 provider is a mock: `wag mint-idjag` signs its ID-JAGs, with keys from `../common/setup.sh`.
 
 Hydra trusts a static key, not a JWKS URL. Rerun the setup whenever the gateway's key changes. This example's gateway

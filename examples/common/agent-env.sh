@@ -22,11 +22,14 @@ export IDP=https://idp.example.com CLIENT=desk-agent
 # the example identity provider, for the client desk-agent, to grant.jwt
 mint_idjag() {
   local sub=$1; shift
-  wag mint-idjag -seed idp -iss "$IDP" -sub "$sub" -aud "$GATEWAY" -client-id "$CLIENT" "$@" > grant.jwt
+  wag mint-idjag -seed idp -iss "$IDP" -sub "$sub" -aud "$GATEWAY" -client-id "$CLIENT" "$@" 2> >(grep -v 'anyone who knows the seed' >&2) > grant.jwt
 }
 
 # get_person_token RESOURCE: like get_token, authenticating as desk-agent
+# (client_secret_basic; wag redeem reads the secret from the file setup.sh
+# generated, so it never appears in a command line)
 get_person_token() {
+  [ -s "$COMMON/desk-agent-secret" ] || { echo "FAIL: run ../common/setup.sh first (no desk-agent-secret)"; exit 1; }
   get_token "$1" -client-id "$CLIENT" -client-secret-file "$COMMON/desk-agent-secret"
 }
 

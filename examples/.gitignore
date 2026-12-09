@@ -1,6 +1,7 @@
 common/bin/
 common/issuer-jwks.json
 common/idp-jwks.json
+common/desk-agent-secret
 */grant.jwt
 */token.txt
 */.last.json

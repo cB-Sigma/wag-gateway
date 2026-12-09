@@ -17,6 +17,7 @@ import (
 
 	"github.com/cB-Sigma/wag-gateway/backend"
 	jwtbackend "github.com/cB-Sigma/wag-gateway/backend/jwt"
+	"github.com/cB-Sigma/wag-gateway/backend/upstream"
 	"github.com/cB-Sigma/wag-gateway/people"
 	"github.com/cB-Sigma/wag-gateway/policy"
 	"github.com/cB-Sigma/wag-gateway/replay"
@@ -261,11 +262,18 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 	// Identity providers.
 	var regs []idjag.Registration
 	dirIDPs := map[string]people.IdentityProvider{}
+	// Names are unique ignoring case, so "Corp" and "corp" are not two
+	// identity providers (or an identity provider and an issuer).
+	taken := map[string]bool{}
+	for n := range wagRegs {
+		taken[strings.ToLower(n)] = true
+	}
 	for _, ic := range f.IdentityProviders {
-		if !validName(ic.Name) || wagRegs[ic.Name] || id.idpNames[ic.Name] {
-			return fail("identity provider name %q: use letters, digits, '.', '_' or '-', unique across issuers and identity_providers", ic.Name)
+		if !validName(ic.Name) || taken[strings.ToLower(ic.Name)] {
+			return fail("identity provider name %q: use letters, digits, '.', '_' or '-', unique across issuers and identity_providers, ignoring case", ic.Name)
 		}
 		id.idpNames[ic.Name] = true
+		taken[strings.ToLower(ic.Name)] = true
 		src, err := keySourceLoopback(ic.Issuer, ic.Keys, f.InsecureDev)
 		if err != nil {
 			return fail("identity provider %q: %v", ic.Name, err)
@@ -384,6 +392,11 @@ func (id *idjagParts) checkRules(e *policy.Engine, backends map[string]backend.B
 				hint = " (a jwt backend with subject: original cannot tell users from agents)"
 			}
 			return fmt.Errorf("config: policy %q: backend %q does not issue tokens for people%s", r.Name, r.Backend, hint)
+		}
+		if _, ok := b.(*upstream.Backend); ok && id.idpScopes[r.IdentityProvider] != nil {
+			if err := upstream.ScopeWithin(r.Params, id.idpScopes[r.IdentityProvider], "identity provider "+r.IdentityProvider+"'s scopes"); err != nil {
+				return fmt.Errorf("config: policy %q: %w", r.Name, err)
+			}
 		}
 		if pp, ok := b.(interface{ PeopleParam() string }); ok && strings.TrimSpace(r.Params[pp.PeopleParam()]) == "" {
 			return fmt.Errorf("config: policy %q: a policy for people on backend %q must set params.%s, so people never get the agents' default", r.Name, r.Backend, pp.PeopleParam())

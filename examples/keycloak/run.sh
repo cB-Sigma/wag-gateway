@@ -40,5 +40,5 @@ expect '.status == 401 and .body.error == "invalid_client"' "unauthenticated cli
 
 echo "== bob is linked at the gateway but has no Keycloak link: Keycloak refuses"
 mint_idjag 00u-bob -resource https://api.example.test && get_person_token https://api.example.test
-expect '.status == 400 and .body.error == "invalid_grant" and (.body.error_description | test("refused this person"))' "unlinked person refused by Keycloak"
+expect '.status == 400 and .body.error == "invalid_grant" and (.body.error_description | test("refused the token request"))' "unlinked person refused by Keycloak"
 echo PASS

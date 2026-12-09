@@ -62,6 +62,7 @@ wag mint-idjag -seed idp -iss https://idp.example.com -sub 00u-alice -client-id 
 ```
 
 Optional claims: `-scope`, `-resource`, `-email` (with `-email-verified`), `-tenant`. `-lifetime` defaults to 5m.
+With `-seed` the key is derived from the seed, and the command warns that anyone who knows the seed can sign.
 
 ## redeem
 
@@ -72,7 +73,8 @@ wag mint -aud https://auth.example.com | wag redeem -resource https://mcp.exampl
 ```
 
 An ID-JAG needs client authentication: `-client-id` with `-client-secret-file` sends `client_secret_basic` (the
-secret is read from the file and never printed).
+secret is read from the file and never printed). With them the endpoint must be `https`, or `http` on a loopback host.
+`redeem` never follows redirects.
 
 ```sh
 wag mint-idjag ... | wag redeem -client-id desk-agent -client-secret-file desk.secret https://auth.example.com/token

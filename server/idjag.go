@@ -183,7 +183,7 @@ func (s *Server) tokenIDJAG(w http.ResponseWriter, r *http.Request, form url.Val
 	if err != nil {
 		e := backend.ToOAuth(err)
 		if e.Reason == wag.ReasonAgentNotAllowed {
-			e.Description = "the downstream identity system refused this person"
+			e.Description = "the downstream identity system refused the token request"
 		}
 		refuse(e, false)
 		return

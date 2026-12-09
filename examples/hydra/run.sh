@@ -34,5 +34,5 @@ expect '.active == true and .sub == "person@corp:alice"' "token is active"
 
 echo "== bob is linked at the gateway but Hydra has no trust relationship for him"
 mint_idjag 00u-bob -resource https://tickets.example.test && get_person_token https://tickets.example.test
-expect '.status == 400 and .body.error == "invalid_grant" and (.body.error_description | test("refused this person"))' "unlinked person refused by Hydra"
+expect '.status == 400 and .body.error == "invalid_grant" and (.body.error_description | test("refused the token request"))' "unlinked person refused by Hydra"
 echo PASS

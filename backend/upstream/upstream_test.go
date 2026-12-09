@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,7 +175,7 @@ func TestHugeExpiresInRefused(t *testing.T) {
 func personReq(params map[string]string) *backend.Request {
 	return &backend.Request{Person: &backend.Person{User: "alice", IdentityProvider: "corp", Issuer: "https://idp.example.com",
 		Subject: "00u-alice", ClientID: "desk"}, Policy: "people", Resource: "https://api.example.com",
-		Scopes: []string{"read"}, TTL: 5 * time.Minute, Params: params}
+		Scopes: []string{"profile", "email", "read"}, TTL: 5 * time.Minute, Params: params}
 }
 
 func TestPersonJWTBearer(t *testing.T) {
@@ -192,6 +193,11 @@ func TestPersonJWTBearer(t *testing.T) {
 	tok, err := b.Issue(context.Background(), personReq(map[string]string{"upstream_scope": "profile  email"}))
 	if err != nil || tok.AccessToken != "kc-person" || tok.ExpiresIn != 5*time.Minute {
 		t.Fatalf("%v %+v", err, tok)
+	}
+	// The upstream returned no scope: the token reports exactly what was
+	// sent (granted within upstream_scope), never all granted scopes.
+	if strings.Join(tok.Scopes, " ") != "profile email" {
+		t.Fatalf("reported scopes %v", tok.Scopes)
 	}
 	f := (*got)[0].form
 	if f.Get("scope") != "profile email" || f.Get("grant_type") != "urn:ietf:params:oauth:grant-type:jwt-bearer" {
@@ -265,23 +271,81 @@ func TestClientCredentialsNoPeople(t *testing.T) {
 	}
 }
 
-// upstream_scope on an agents' policy overrides config.scope; without it,
-// agents keep the configured or granted scope.
+// Agents: without upstream_scope, config.scope (or the granted scopes) is
+// sent as before; with it, the granted scopes within it.
 func TestAgentScopes(t *testing.T) {
 	ks, _ := signing.Generate("ES256")
 	srv, got := server(t, 200, map[string]any{"access_token": "x", "expires_in": 60})
-	b, _ := New("kc", Config{TokenEndpoint: srv.URL, ClientID: "gw", ClientAuth: AuthNone, Scope: "cfg"}, "https://wag.example.com", ks, false)
+	b, _ := New("kc", Config{TokenEndpoint: srv.URL, ClientID: "gw", ClientAuth: AuthNone, Scope: "cfg read"}, "https://wag.example.com", ks, false)
 	b.http.Transport = srv.Client().Transport
 	r := req()
-	_, _ = b.Issue(context.Background(), r)
-	r.Params = map[string]string{"upstream_scope": "pol"}
-	_, _ = b.Issue(context.Background(), r)
-	if (*got)[0].form.Get("scope") != "cfg" || (*got)[1].form.Get("scope") != "pol" {
+	r.Scopes = []string{"read", "write"}
+	tok, err := b.Issue(context.Background(), r)
+	if err != nil || tok.Scopes != nil { // unchanged: the server reports the granted scopes
+		t.Fatalf("%v %+v", err, tok)
+	}
+	r.Params = map[string]string{"upstream_scope": "read other"}
+	tok, err = b.Issue(context.Background(), r)
+	if err != nil || strings.Join(tok.Scopes, " ") != "read" {
+		t.Fatalf("%v %+v", err, tok)
+	}
+	if (*got)[0].form.Get("scope") != "cfg read" || (*got)[1].form.Get("scope") != "read" {
 		t.Fatalf("%v / %v", (*got)[0].form, (*got)[1].form)
 	}
 	c := claims(t, ks, (*got)[0].form.Get("assertion"))
-	if _, ok := c["subject_type"]; ok {
-		t.Fatal("agents' assertion changed")
+	if c["subject_type"] != "agent" || c["sub"] != "acme:agent/1" {
+		t.Fatalf("agent assertion %v", c)
+	}
+	// Nothing granted within upstream_scope: invalid_scope, nothing sent.
+	r.Params = map[string]string{"upstream_scope": "other"}
+	_, err = b.Issue(context.Background(), r)
+	if e := backend.ToOAuth(err); e.Code != wag.CodeInvalidScope || len(*got) != 2 {
+		t.Fatalf("%v", err)
+	}
+}
+
+// A capped request refuses a token with scopes beyond those sent, and
+// reports the upstream's own (narrower) scope.
+func TestUpstreamScopeBeyondRequestRefused(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	for scope, ok := range map[string]bool{"profile": true, "profile email": false, "admin": false} {
+		srv, _ := server(t, 200, map[string]any{"access_token": "x", "expires_in": 60, "scope": scope})
+		b, _ := New("kc", Config{TokenEndpoint: srv.URL, ClientID: "gw", ClientAuth: AuthNone}, "https://wag.example.com", ks, false)
+		b.http.Transport = srv.Client().Transport
+		tok, err := b.Issue(context.Background(), personReq(map[string]string{"upstream_scope": "profile"}))
+		if (err == nil) != ok {
+			t.Errorf("returned %q: %v", scope, err)
+		}
+		if ok && strings.Join(tok.Scopes, " ") != scope {
+			t.Errorf("reported %v", tok.Scopes)
+		}
+	}
+}
+
+// Agents and people share the assertion's iss, key and aud; the upstream
+// tells them apart only by sub (and subject_type). A person's sub has '@'
+// before its first ':', which no registration name (an agent's prefix) has.
+func TestAgentAndPersonShareAudienceDifferBySub(t *testing.T) {
+	ks, _ := signing.Generate("ES256")
+	srv, got := server(t, 200, map[string]any{"access_token": "x", "expires_in": 60})
+	b, _ := New("kc", Config{TokenEndpoint: srv.URL, ClientID: "gw", ClientAuth: AuthNone}, "https://wag.example.com", ks, false)
+	b.http.Transport = srv.Client().Transport
+	if _, err := b.Issue(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Issue(context.Background(), personReq(map[string]string{"upstream_scope": "profile"})); err != nil {
+		t.Fatal(err)
+	}
+	a, p := claims(t, ks, (*got)[0].form.Get("assertion")), claims(t, ks, (*got)[1].form.Get("assertion"))
+	if a["aud"] != p["aud"] || a["iss"] != p["iss"] {
+		t.Fatalf("agent %v / person %v", a, p)
+	}
+	as, ps := a["sub"].(string), p["sub"].(string)
+	aPrefix, _, _ := strings.Cut(as, ":")
+	pPrefix, _, _ := strings.Cut(ps, ":")
+	if as == ps || strings.Contains(aPrefix, "@") || !strings.Contains(pPrefix, "@") ||
+		a["subject_type"] != "agent" || p["subject_type"] != "person" {
+		t.Fatalf("agent sub %q / person sub %q", as, ps)
 	}
 }
 
@@ -295,5 +359,8 @@ func TestCheckPolicy(t *testing.T) {
 	}
 	if err := b.CheckPolicy("p", time.Minute, nil); err != nil {
 		t.Fatal(err)
+	}
+	if err := b.CheckPolicy("p", time.Minute, map[string]string{"upstream_scopes": "profile"}); err == nil {
+		t.Fatal("unknown param accepted")
 	}
 }
