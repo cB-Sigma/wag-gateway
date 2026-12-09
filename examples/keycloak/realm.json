@@ -5,7 +5,7 @@
   "identityProviders": [
     {
       "alias": "wag-gateway",
-      "displayName": "wag-gateway (re-signed agent assertions)",
+      "displayName": "wag-gateway (re-signed assertions for agents and people)",
       "providerId": "jwt-authorization-grant",
       "enabled": true,
       "config": {
@@ -39,6 +39,29 @@
     }
   ],
   "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@example.com",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Example",
+      "federatedIdentities": [
+        {
+          "identityProvider": "wag-gateway",
+          "userId": "person@corp:alice",
+          "userName": "alice"
+        }
+      ]
+    },
+    {
+      "username": "bob",
+      "enabled": true,
+      "email": "bob@example.com",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Example"
+    },
     {
       "username": "agent_011demo",
       "enabled": true,
