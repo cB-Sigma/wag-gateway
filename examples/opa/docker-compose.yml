@@ -1,0 +1,16 @@
+# wag-gateway asking Open Policy Agent before it issues a token. See README.md.
+name: wag-example-opa
+
+services:
+  gateway:
+    image: ${WAG_IMAGE:-ghcr.io/cb-sigma/wag-gateway:latest}
+    command: ["serve", "-config", "/example/gateway.yaml"]
+    volumes: ["./:/example:ro", "../common:/common:ro"]
+    ports: ["8080:8080"]
+
+  opa:
+    # The official image, pinned by digest (openpolicyagent/opa:1.10.1).
+    image: openpolicyagent/opa@sha256:4715d0574ca2f8c5ecd65b4e5b0833a53aea0f79c31e52a93972b104bbd614fd
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "/policy/wag.rego"]
+    volumes: ["./policy:/policy:ro"]
+    ports: ["8181:8181"]

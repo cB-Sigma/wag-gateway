@@ -262,7 +262,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	for _, pc := range f.Policies {
 		rules = append(rules, policy.Rule{
 			Name: pc.Name, Registration: pc.Issuer, IdentityProvider: pc.IdentityProvider, Resources: pc.Resources, TokenTTL: pc.TokenTTL,
-			Backend: pc.Backend, Params: pc.Params,
+			Backend: pc.Backend, Params: pc.Params, ExternalPolicy: externalFor(f, pc),
 			Match: policy.Match{
 				Workspace: pc.Match.Workspace, AgentID: pc.Match.AgentID, Subject: pc.Match.Sub,
 				SubPrefix: pc.Match.SubPrefix, AudTenant: pc.Match.AudTenant, Claims: pc.Match.Claims,
@@ -381,12 +381,17 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 		logger.Warn("policy allows every agent of its issuer registration; narrow it by workspace or agent_id if you can", "policy", name)
 	}
 
+	pdps, err := buildExternalPolicies(f)
+	if err != nil {
+		return nil, err
+	}
 	srv, err := server.New(server.Config{
 		Issuer: f.Issuer, TokenPath: f.TokenPath, Validator: v, Policy: engine, Backends: backends,
 		DefaultResource: defaultResource, JWKS: ks.JWKS, RateLimit: f.RateLimit.PerSecond, RateBurst: f.RateLimit.Burst,
 		Ready: ready, Logger: logger, Extra: extra, InsecureHTTPIssuer: f.InsecureDev,
 		MaxDownstreamTTL: f.MaxDownstreamTokenTTL,
 		IDJAG:            id.verifier, Clients: id.clients, People: id.people, IDJAGDefaultResource: id.defaultResource,
+		ExternalPolicies: pdps,
 	})
 	if err != nil {
 		closeAll()

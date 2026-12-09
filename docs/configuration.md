@@ -121,6 +121,12 @@ These sections let clients act for **people**, using Identity Assertion JWT Auth
 agents. A policy for people names `identity_provider` instead of `issuer`, and matches `users` (or
 `all_users: true`) and optionally `clients`. See [People (ID-JAG)](guides/id-jag.md) for every field and rule.
 
+## `external_policies`, `external_policy`
+
+Optional policy decision points (OpenID AuthZEN or Open Policy Agent), asked after a policy allows a request. They can
+only refuse, and every failure refuses. A policy sets `external_policy: <name>` or `none` to override the top-level
+default. See [External policy](external-policy.md).
+
 ## Example
 
 A complete example is in [`examples/config.yaml`](https://github.com/cB-Sigma/wag-gateway/blob/main/examples/config.yaml).

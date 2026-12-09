@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ./common/setup.sh
 ./check-configs.sh
-examples=("$@"); [ ${#examples[@]} -gt 0 ] || examples=(vault openbao ssh-certs keycloak hydra mcp-server aws kubernetes)
+examples=("$@"); [ ${#examples[@]} -gt 0 ] || examples=(vault openbao ssh-certs keycloak hydra mcp-server aws kubernetes opa)
 for ex in "${examples[@]}"; do
   echo "######## $ex"
   if [ -x "$ex/build.sh" ]; then "$ex/build.sh"; fi
