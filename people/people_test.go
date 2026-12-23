@@ -3,6 +3,7 @@ package people
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -134,5 +135,36 @@ func TestEmailLinkIDKeyed(t *testing.T) {
 	// Linking by subject needs no key.
 	if _, err := New([]User{{Name: "a", Links: []Link{{IdentityProvider: "corp", Subject: "s"}}}}, idps, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An issuer that only ever sends verified addresses (Claude-issued
+// assertions carry email but no email_verified) matches email links without
+// email_verified, and only where both trust_email and
+// email_verified_by_issuer are set.
+func TestEmailVerifiedByIssuer(t *testing.T) {
+	users := []User{{Name: "alex", Links: []Link{{IdentityProvider: "claude", Email: "alex@example.com"}}},
+		{Name: "bob", Links: []Link{{IdentityProvider: "okta", Email: "bob@example.com"}}}}
+	d, err := New(users, map[string]IdentityProvider{"claude": {TrustEmail: true, EmailVerifiedByIssuer: true},
+		"okta": {TrustEmail: true}}, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude := &idjag.Result{Registration: "claude", Email: "Alex@Example.com", Claims: map[string]json.RawMessage{}}
+	claude.User.Subject = "opaque-sub"
+	if u, _, err := d.ResolveLink(claude); err != nil || u.Name != "alex" {
+		t.Fatalf("claude, no email_verified: %v %v", u, err)
+	}
+	// An issuer that says the address is unverified is believed.
+	claude.Claims["email_verified"] = json.RawMessage("false")
+	if _, _, err := d.ResolveLink(claude); err == nil {
+		t.Fatal("email_verified: false was overridden")
+	}
+	if _, _, err := d.ResolveSubject("okta", "x", "bob@example.com", false); err == nil {
+		t.Fatal("an unverified address matched at a provider without email_verified_by_issuer")
+	}
+	if _, err := New(nil, map[string]IdentityProvider{"x": {EmailVerifiedByIssuer: true}}, nil); err == nil ||
+		!strings.Contains(err.Error(), "needs trust_email") {
+		t.Fatalf("without trust_email: %v", err)
 	}
 }

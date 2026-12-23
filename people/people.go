@@ -44,6 +44,12 @@ type User struct {
 // IdentityProvider is what the directory needs to know about one.
 type IdentityProvider struct {
 	TrustEmail bool
+	// EmailVerifiedByIssuer: an email link matches when the assertion has
+	// no email_verified claim (Claude-issued assertions name the address of
+	// the person's Claude account and carry none); an explicit false is
+	// still refused. Needs TrustEmail. The configuration allows it only on
+	// Claude issuers.
+	EmailVerifiedByIssuer bool
 }
 
 type key struct{ idp, value string }
@@ -58,6 +64,7 @@ type Directory struct {
 	emailLinkIDP map[string]string
 	// pseudonymKey keys email link ids (HMAC-SHA256).
 	pseudonymKey []byte
+	idps         map[string]IdentityProvider
 }
 
 // MinPseudonymKey is the shortest key accepted for email link ids.
@@ -70,7 +77,13 @@ const MinPseudonymKey = 32
 // email, and must stay the same across restarts and on every instance.
 func New(users []User, idps map[string]IdentityProvider, pseudonymKey []byte) (*Directory, error) {
 	d := &Directory{bySubject: map[key]*User{}, byEmail: map[key]*User{}, byName: map[string]*User{},
-		byEmailLink: map[string]*User{}, emailLinkIDP: map[string]string{}}
+		byEmailLink: map[string]*User{}, emailLinkIDP: map[string]string{}, idps: map[string]IdentityProvider{}}
+	for name, idp := range idps {
+		if idp.EmailVerifiedByIssuer && !idp.TrustEmail {
+			return nil, fmt.Errorf("identity provider %q: email_verified_by_issuer needs trust_email", name)
+		}
+		d.idps[name] = idp
+	}
 	if len(pseudonymKey) > 0 {
 		if len(pseudonymKey) < MinPseudonymKey {
 			return nil, fmt.Errorf("the pseudonym key must be at least %d bytes", MinPseudonymKey)
@@ -145,7 +158,11 @@ func (d *Directory) Resolve(r *idjag.Result) (*User, error) {
 // used ("" when the person was linked by subject), so a later re-check can
 // test exactly that link without the token carrying the address.
 func (d *Directory) ResolveLink(r *idjag.Result) (*User, string, error) {
-	return d.ResolveSubject(r.Registration, r.User.Subject, r.Email, r.EmailVerified)
+	// email_verified_by_issuer stands in for a missing email_verified only:
+	// an issuer that says false is believed.
+	_, sent := r.Claims["email_verified"]
+	verified := r.EmailVerified || (!sent && d.idps[r.Registration].EmailVerifiedByIssuer)
+	return d.ResolveSubject(r.Registration, r.User.Subject, r.Email, verified)
 }
 
 // ResolveSubject is ResolveLink for a person named by identity provider and

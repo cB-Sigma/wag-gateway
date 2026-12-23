@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -94,6 +95,9 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			return fail("identity provider %q has the same issuer as %s; an issuer is either a workload identity provider or an enterprise identity provider", ic.Name, prev)
 		}
 		issuerURLs[normIssuer(ic.Issuer)] = "identity provider " + ic.Name
+		if ic.EmailVerifiedByIssuer && !isClaudeIssuer(ic.Issuer, f.InsecureDev) {
+			return fail("identity provider %q: email_verified_by_issuer is only for Claude-issued assertions (an issuer https://identity.anthropic.com/issuers/<id>); an identity provider's email may be any address its administrators set", ic.Name)
+		}
 	}
 	for _, ec := range f.EntraPeople {
 		iss := normIssuer(entrapeople.IssuerFor(entraAuthority(ec), strings.ToLower(ec.TenantID)))
@@ -331,7 +335,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			Tenant: ic.Tenant, AudTenants: ic.AudTenants, MaxLifetime: ic.MaxAssertionLifetime,
 			TrustEmail: ic.TrustEmail, Policy: pol,
 		})
-		dirIDPs[ic.Name] = people.IdentityProvider{TrustEmail: ic.TrustEmail}
+		dirIDPs[ic.Name] = people.IdentityProvider{TrustEmail: ic.TrustEmail, EmailVerifiedByIssuer: ic.EmailVerifiedByIssuer}
 	}
 	// go/idjag applies no defaults or upper bounds: use the gateway's.
 	if f.IDJAG.MaxAssertionLifetime < 0 || f.IDJAG.MaxAssertionLifetime > wag.MaxAssertionLifetimeCap {
@@ -697,4 +701,22 @@ func limitedClient(c *http.Client, limit func(string) bool) *http.Client {
 	cc := *c
 	cc.Transport = limitedTransport{next: c.Transport, limit: limit}
 	return &cc
+}
+
+// claudeIssuerPath is the path of a Claude organization's issuer of ID-JAGs.
+var claudeIssuerPath = regexp.MustCompile(`^/issuers/[A-Za-z0-9_-]+$`)
+
+// isClaudeIssuer reports whether issuer is a Claude organization's issuer:
+// https://identity.anthropic.com/issuers/<id>, or (insecure_dev, for tests
+// with a stand-in) the same path on an http loopback host.
+func isClaudeIssuer(issuer string, insecureDev bool) bool {
+	u, err := url.Parse(issuer)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" || u.User != nil || !claudeIssuerPath.MatchString(u.Path) || u.RawPath != "" {
+		return false
+	}
+	if u.Scheme == "https" && u.Host == "identity.anthropic.com" {
+		return true
+	}
+	h := u.Hostname()
+	return insecureDev && u.Scheme == "http" && (h == "127.0.0.1" || h == "::1" || h == "localhost")
 }
