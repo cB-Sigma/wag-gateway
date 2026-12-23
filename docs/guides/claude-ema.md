@@ -92,7 +92,7 @@ policies:
 - **`email_verified_by_issuer`** is accepted only on a Claude issuer (`https://identity.anthropic.com/issuers/<id>`),
   never on your identity provider's entry, whose `email` may be any address its administrators set. It stands in for
   a missing `email_verified` only: an assertion that says `email_verified: false` is refused. Turning it off stops
-  new tokens; tokens already issued keep working at `/ssh/sign` until they expire (`token_ttl`).
+  new tokens; tokens already issued stay valid until they expire (`token_ttl`), at the MCP server and at `/ssh/sign`.
 
 For **IdP-issued** assertions (Okta), add your identity provider as for any [ID-JAG](idjag-okta.md) and link people by
 subject, without `email_verified_by_issuer`. In Okta's Cross App Access setup, give Claude's client ID as
@@ -134,7 +134,7 @@ wag-gateway meets Anthropic's checks for the assertion and the token request. Wh
 | Anthropic | wag-gateway |
 | --- | --- |
 | Express admin setup: a **Connect** button, the `ema_issuer:manage` scope and a setup endpoint | Not supported: the gateway has no sign-in pages. Register the issuer in the configuration (step 3). |
-| Refuse a bad assertion with `invalid_grant`, a bad `resource` with `invalid_target` | Claude's client is a metadata document, so the gateway checks the assertion before fetching it and authenticating Claude. Every refusal at that stage (issuer, signature, `aud`, tenant, `client_id`, `resource`, time) is an opaque `invalid_client`, so an unauthenticated caller can't test assertions. Only a replayed assertion (`invalid_grant`) and an unlinked person (`access_denied`) come later. The gateway's log has the reason. |
+| Refuse a bad assertion with `invalid_grant`, a bad `resource` with `invalid_target` | Claude's client is a metadata document, so the gateway checks the assertion before fetching it and authenticating Claude. Every refusal at that stage (issuer, signature, `aud`, tenant, `client_id`, `resource`, time) is an opaque `invalid_client`, so an unauthenticated caller can't test assertions. After Claude is authenticated come a replayed assertion (`invalid_grant`), a grant naming several resources without a `resource` parameter (`invalid_target`), and a person who is unlinked or not allowed by policy (`access_denied`). The gateway's log has the reason. |
 | Accept Claude's public client (`https://claude.ai/oauth/mcp-oauth-client-metadata`) as well as `/confidential_client` | Only `/confidential_client`, which authenticates with `private_key_jwt`. Claude uses it because the gateway advertises `private_key_jwt`. |
 | A `resource` claim naming several servers, without a `resource` parameter, passes | Refused: send the `resource` parameter (Claude does). |
 | `aud_tenant` ignored when you use no tenant IDs | Refused when `aud_tenants` isn't set: don't enter a Tenant ID in Claude unless you set `aud_tenants`. |

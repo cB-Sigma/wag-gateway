@@ -23,7 +23,9 @@ func TestIsClaudeIssuer(t *testing.T) {
 			t.Errorf("%s: %v, want %v", iss, got, want)
 		}
 	}
-	if !isClaudeIssuer("http://127.0.0.1:8080/issuers/x", true) || isClaudeIssuer("http://10.0.0.1/issuers/x", true) {
+	if !isClaudeIssuer("http://127.0.0.1:8080/issuers/x", true) || !isClaudeIssuer("http://[::1]:8080/issuers/x", true) ||
+		!isClaudeIssuer("http://localhost:8080/issuers/x", true) || isClaudeIssuer("http://10.0.0.1/issuers/x", true) ||
+		isClaudeIssuer("http://127.0.0.2/issuers/x", true) || isClaudeIssuer("https://127.0.0.1/issuers/x", true) {
 		t.Error("insecure_dev stand-in")
 	}
 }

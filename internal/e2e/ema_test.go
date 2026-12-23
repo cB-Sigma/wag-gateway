@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -208,7 +209,9 @@ users:
 				t.Fatalf("%d %v; want %s", status, body, c.want)
 			}
 			// Refused for the reason under test, not another one.
-			if l := logBuf.Since(before); !strings.Contains(l, c.reason) {
+			// The reason as a whole token: replay, not replay_unavailable.
+			exact := regexp.MustCompile(`(?:^|[\s"(=])` + regexp.QuoteMeta(c.reason) + `(?:[\s")]|$)`)
+			if l := logBuf.Since(before); !exact.MatchString(l) {
 				t.Fatalf("refused, but not for %s:\n%s", c.reason, l)
 			}
 		})

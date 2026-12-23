@@ -5,7 +5,7 @@ release a version without one and puts GitHub's generated list of pull
 requests after it. Use `###` and below inside a section. Changes not yet released go under
 `## Unreleased`; rename it to the version before releasing.
 
-## Unreleased
+## v0.4.0
 
 - **Claude's Enterprise Managed Auth (auto-connect):** a new guide,
   [Claude's Enterprise Managed Auth](https://cb-sigma.github.io/wag-gateway/guides/claude-ema/), for people in a
