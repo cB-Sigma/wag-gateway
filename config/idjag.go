@@ -331,7 +331,7 @@ func buildIDJAG(f *File, cache wag.ReplayCache, wagRegs map[string]bool, logger 
 			Tenant: ic.Tenant, AudTenants: ic.AudTenants, MaxLifetime: ic.MaxAssertionLifetime,
 			TrustEmail: ic.TrustEmail, Policy: pol,
 		})
-		dirIDPs[ic.Name] = people.IdentityProvider{TrustEmail: ic.TrustEmail}
+		dirIDPs[ic.Name] = people.IdentityProvider{TrustEmail: ic.TrustEmail, EmailVerifiedByIssuer: ic.EmailVerifiedByIssuer}
 	}
 	// go/idjag applies no defaults or upper bounds: use the gateway's.
 	if f.IDJAG.MaxAssertionLifetime < 0 || f.IDJAG.MaxAssertionLifetime > wag.MaxAssertionLifetimeCap {

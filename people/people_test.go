@@ -136,3 +136,27 @@ func TestEmailLinkIDKeyed(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An issuer that only ever sends verified addresses (Claude-issued
+// assertions carry email but no email_verified) matches email links without
+// email_verified, and only where both trust_email and
+// email_verified_by_issuer are set.
+func TestEmailVerifiedByIssuer(t *testing.T) {
+	users := []User{{Name: "alex", Links: []Link{{IdentityProvider: "claude", Email: "alex@example.com"}}},
+		{Name: "bob", Links: []Link{{IdentityProvider: "okta", Email: "bob@example.com"}}}}
+	d, err := New(users, map[string]IdentityProvider{"claude": {TrustEmail: true, EmailVerifiedByIssuer: true},
+		"okta": {TrustEmail: true}}, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, _, err := d.ResolveSubject("claude", "opaque-sub", "Alex@Example.com", false); err != nil || u.Name != "alex" {
+		t.Fatalf("claude: %v %v", u, err)
+	}
+	if _, _, err := d.ResolveSubject("okta", "x", "bob@example.com", false); err == nil {
+		t.Fatal("an unverified address matched at a provider without email_verified_by_issuer")
+	}
+	if _, err := New(nil, map[string]IdentityProvider{"x": {EmailVerifiedByIssuer: true}}, nil); err == nil ||
+		!strings.Contains(err.Error(), "needs trust_email") {
+		t.Fatalf("without trust_email: %v", err)
+	}
+}

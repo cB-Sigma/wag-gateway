@@ -5,6 +5,16 @@ release a version without one and puts GitHub's generated list of pull
 requests after it. Use `###` and below inside a section. Changes not yet released go under
 `## Unreleased`; rename it to the version before releasing.
 
+## Unreleased
+
+- **Claude's Enterprise Managed Auth (auto-connect):** a new guide,
+  [Claude's Enterprise Managed Auth](https://cb-sigma.github.io/wag-gateway/guides/claude-ema/), for people in a
+  Claude Team or Enterprise organization reaching your MCP servers through the gateway, with Claude-issued or
+  IdP-issued ID-JAGs and Claude's client metadata document. Tested against Anthropic's documented request and its
+  "cases to check before launch".
+- New `identity_providers[].email_verified_by_issuer` (with `trust_email`): links by email match without
+  `email_verified`, for issuers whose `email` is always verified, such as Claude-issued assertions.
+
 ## v0.3.2
 
 ### Email link ids are keyed

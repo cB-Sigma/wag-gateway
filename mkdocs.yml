@@ -99,6 +99,7 @@ nav:
           - "People (ID-JAG)": guides/id-jag.md
           - "ID-JAG with Okta, Entra or Keycloak": guides/idjag-okta.md
           - CIMD clients: guides/cimd.md
+          - "Claude's Enterprise Managed Auth": guides/claude-ema.md
           - "People signed in with Entra (on-behalf-of)": guides/entra-obo.md
       - Credentials:
           - Vault / OpenBao tokens: guides/vault.md

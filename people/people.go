@@ -44,6 +44,11 @@ type User struct {
 // IdentityProvider is what the directory needs to know about one.
 type IdentityProvider struct {
 	TrustEmail bool
+	// EmailVerifiedByIssuer: the issuer puts only verified addresses in
+	// email (Claude-issued assertions name the address of the person's
+	// Claude account and carry no email_verified), so an email link
+	// matches without email_verified. Needs TrustEmail.
+	EmailVerifiedByIssuer bool
 }
 
 type key struct{ idp, value string }
@@ -58,6 +63,7 @@ type Directory struct {
 	emailLinkIDP map[string]string
 	// pseudonymKey keys email link ids (HMAC-SHA256).
 	pseudonymKey []byte
+	idps         map[string]IdentityProvider
 }
 
 // MinPseudonymKey is the shortest key accepted for email link ids.
@@ -70,7 +76,13 @@ const MinPseudonymKey = 32
 // email, and must stay the same across restarts and on every instance.
 func New(users []User, idps map[string]IdentityProvider, pseudonymKey []byte) (*Directory, error) {
 	d := &Directory{bySubject: map[key]*User{}, byEmail: map[key]*User{}, byName: map[string]*User{},
-		byEmailLink: map[string]*User{}, emailLinkIDP: map[string]string{}}
+		byEmailLink: map[string]*User{}, emailLinkIDP: map[string]string{}, idps: map[string]IdentityProvider{}}
+	for name, idp := range idps {
+		if idp.EmailVerifiedByIssuer && !idp.TrustEmail {
+			return nil, fmt.Errorf("identity provider %q: email_verified_by_issuer needs trust_email", name)
+		}
+		d.idps[name] = idp
+	}
 	if len(pseudonymKey) > 0 {
 		if len(pseudonymKey) < MinPseudonymKey {
 			return nil, fmt.Errorf("the pseudonym key must be at least %d bytes", MinPseudonymKey)
@@ -158,7 +170,7 @@ func (d *Directory) ResolveSubject(idp, subject, email string, emailVerified boo
 			return u, "", nil
 		}
 	}
-	if email != "" && emailVerified {
+	if email != "" && (emailVerified || d.idps[idp].EmailVerifiedByIssuer) {
 		if e := normEmail(email); e != "" {
 			if u := d.byEmail[key{idp, e}]; u != nil {
 				return u, d.EmailLinkID(idp, e), nil
