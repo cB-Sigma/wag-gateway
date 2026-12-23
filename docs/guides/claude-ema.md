@@ -88,6 +88,10 @@ policies:
   creating users.
 - **`pseudonym_key_file`**: tokens record a keyed id of the email link, never the address. See the
   [configuration reference](../reference/configuration.md).
+- **More than one instance:** set `replay.type: redis`. The default memory store is per instance, so an assertion
+  could otherwise be redeemed once at each. See [Running in production](production.md).
+- **`email_verified_by_issuer`** stands in for a missing `email_verified` only: an assertion that says
+  `email_verified: false` is refused.
 
 For **IdP-issued** assertions (Okta), add your identity provider as for any [ID-JAG](idjag-okta.md) and link people by
 subject. In Okta's Cross App Access setup, give Claude's client ID as

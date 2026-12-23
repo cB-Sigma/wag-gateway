@@ -3,6 +3,7 @@ package people
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -149,8 +150,15 @@ func TestEmailVerifiedByIssuer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u, _, err := d.ResolveSubject("claude", "opaque-sub", "Alex@Example.com", false); err != nil || u.Name != "alex" {
-		t.Fatalf("claude: %v %v", u, err)
+	claude := &idjag.Result{Registration: "claude", Email: "Alex@Example.com", Claims: map[string]json.RawMessage{}}
+	claude.User.Subject = "opaque-sub"
+	if u, _, err := d.ResolveLink(claude); err != nil || u.Name != "alex" {
+		t.Fatalf("claude, no email_verified: %v %v", u, err)
+	}
+	// An issuer that says the address is unverified is believed.
+	claude.Claims["email_verified"] = json.RawMessage("false")
+	if _, _, err := d.ResolveLink(claude); err == nil {
+		t.Fatal("email_verified: false was overridden")
 	}
 	if _, _, err := d.ResolveSubject("okta", "x", "bob@example.com", false); err == nil {
 		t.Fatal("an unverified address matched at a provider without email_verified_by_issuer")

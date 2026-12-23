@@ -184,6 +184,7 @@ users:
 		"resource claim not ours":           {mint(map[string]any{"resource": "https://evil.example.com/mcp"}), nil, "invalid_client"},
 		"resource parameter not ours":       {mint(nil), []string{"resource", "https://evil.example.com/mcp"}, "invalid_client"},
 		"client_id claim of another client": {mint(map[string]any{"client_id": "https://other.example.com/client"}), nil, "invalid_client"},
+		"email_verified: false":             {mint(map[string]any{"email_verified": false}), nil, "access_denied"},
 		"address no user has":               {mint(map[string]any{"email": "mallory@example.com"}), nil, "access_denied"},
 		"expired":                           {mint(map[string]any{"exp": claudeIss.Now().Unix() - 120}), nil, "invalid_client"},
 	} {

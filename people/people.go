@@ -157,7 +157,11 @@ func (d *Directory) Resolve(r *idjag.Result) (*User, error) {
 // used ("" when the person was linked by subject), so a later re-check can
 // test exactly that link without the token carrying the address.
 func (d *Directory) ResolveLink(r *idjag.Result) (*User, string, error) {
-	return d.ResolveSubject(r.Registration, r.User.Subject, r.Email, r.EmailVerified)
+	// email_verified_by_issuer stands in for a missing email_verified only:
+	// an issuer that says false is believed.
+	_, sent := r.Claims["email_verified"]
+	verified := r.EmailVerified || (!sent && d.idps[r.Registration].EmailVerifiedByIssuer)
+	return d.ResolveSubject(r.Registration, r.User.Subject, r.Email, verified)
 }
 
 // ResolveSubject is ResolveLink for a person named by identity provider and
@@ -170,7 +174,7 @@ func (d *Directory) ResolveSubject(idp, subject, email string, emailVerified boo
 			return u, "", nil
 		}
 	}
-	if email != "" && (emailVerified || d.idps[idp].EmailVerifiedByIssuer) {
+	if email != "" && emailVerified {
 		if e := normEmail(email); e != "" {
 			if u := d.byEmail[key{idp, e}]; u != nil {
 				return u, d.EmailLinkID(idp, e), nil
