@@ -12,8 +12,9 @@ requests after it. Use `###` and below inside a section. Changes not yet release
   Claude Team or Enterprise organization reaching your MCP servers through the gateway, with Claude-issued or
   IdP-issued ID-JAGs and Claude's client metadata document. Tested against Anthropic's documented request and its
   "cases to check before launch".
-- New `identity_providers[].email_verified_by_issuer` (with `trust_email`): links by email match without
-  `email_verified`, for issuers whose `email` is always verified, such as Claude-issued assertions.
+- New `identity_providers[].email_verified_by_issuer` (with `trust_email`, only on a Claude issuer
+  `https://identity.anthropic.com/issuers/<id>`): links by email match when a Claude-issued assertion carries no
+  `email_verified`. An explicit `email_verified: false` is still refused.
 
 ## v0.3.2
 

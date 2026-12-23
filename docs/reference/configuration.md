@@ -208,7 +208,7 @@ Enterprise identity providers whose ID-JAGs (a client acting for a person) are t
 | `identity_providers[].aud_tenants` | none | Accepted `aud_tenant` values. |
 | `identity_providers[].max_assertion_lifetime` | `id_jag.max_assertion_lifetime` | Bound on `exp - iat` for this provider; at most `1h`. |
 | `identity_providers[].trust_email` | `false` | Allow `users` links by email; the grant must carry `email_verified: true`. |
-| `identity_providers[].email_verified_by_issuer` | `false` | With `trust_email`: the issuer's `email` is always a verified address, so links by email match without `email_verified`. For Claude-issued assertions (Claude's Enterprise Managed Auth), which name the address of the person's Claude account and carry no `email_verified`. Only for an issuer you trust to verify addresses. |
+| `identity_providers[].email_verified_by_issuer` | `false` | With `trust_email`, only on a Claude issuer (`https://identity.anthropic.com/issuers/<id>`): links by email match when the assertion has no `email_verified` claim. Claude-issued assertions (Claude's Enterprise Managed Auth) name the address of the person's Claude account and carry none. An explicit `email_verified: false` is still refused. Link only addresses you have verified belong to that person. |
 | `identity_providers[].clients` | any client | Clients that may present this provider's grants. Each must be in `clients` (or a `cimd` URL). |
 | `identity_providers[].subjects` | any | Only these subjects. |
 | `identity_providers[].sub_prefix` | any | Only subjects with this prefix. |

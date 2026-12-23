@@ -44,10 +44,11 @@ type User struct {
 // IdentityProvider is what the directory needs to know about one.
 type IdentityProvider struct {
 	TrustEmail bool
-	// EmailVerifiedByIssuer: the issuer puts only verified addresses in
-	// email (Claude-issued assertions name the address of the person's
-	// Claude account and carry no email_verified), so an email link
-	// matches without email_verified. Needs TrustEmail.
+	// EmailVerifiedByIssuer: an email link matches when the assertion has
+	// no email_verified claim (Claude-issued assertions name the address of
+	// the person's Claude account and carry none); an explicit false is
+	// still refused. Needs TrustEmail. The configuration allows it only on
+	// Claude issuers.
 	EmailVerifiedByIssuer bool
 }
 

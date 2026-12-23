@@ -44,7 +44,6 @@ A complete configuration for Claude-issued assertions. Replace the issuer with t
 issuer: https://auth.example.com
 signing:
   key_file: /run/secrets/wag-signing-key.pem
-issuers: []
 
 identity_providers:
   - name: claude-acme                     # one entry per Claude organization
@@ -83,18 +82,20 @@ policies:
 
 - **The issuer is matched exactly**, path included. Claude organizations differ only in the path, so never trust
   `identity.anthropic.com` as a whole.
-- **Link only addresses you know are that person's.** An issuer URL isn't a secret, and the address is what the
-  Claude organization says. The gateway signs people in only through the `users` links you configure, never by
-  creating users.
+- **Link only addresses you have verified belong to that person.** What makes an email link safe is your
+  `users` entry, not the assertion: an issuer URL isn't a secret, and the address is whatever the Claude
+  organization says. The gateway signs people in only through the links you configure, never by creating users.
 - **`pseudonym_key_file`**: tokens record a keyed id of the email link, never the address. See the
   [configuration reference](../reference/configuration.md).
 - **More than one instance:** set `replay.type: redis`. The default memory store is per instance, so an assertion
   could otherwise be redeemed once at each. See [Running in production](production.md).
-- **`email_verified_by_issuer`** stands in for a missing `email_verified` only: an assertion that says
-  `email_verified: false` is refused.
+- **`email_verified_by_issuer`** is accepted only on a Claude issuer (`https://identity.anthropic.com/issuers/<id>`),
+  never on your identity provider's entry, whose `email` may be any address its administrators set. It stands in for
+  a missing `email_verified` only: an assertion that says `email_verified: false` is refused. Turning it off stops
+  new tokens; tokens already issued keep working at `/ssh/sign` until they expire (`token_ttl`).
 
 For **IdP-issued** assertions (Okta), add your identity provider as for any [ID-JAG](idjag-okta.md) and link people by
-subject. In Okta's Cross App Access setup, give Claude's client ID as
+subject, without `email_verified_by_issuer`. In Okta's Cross App Access setup, give Claude's client ID as
 `https://claude.ai/oauth/mcp-oauth-client-metadata/confidential_client`: the assertion's `client_id` must equal the
 client Claude authenticates as.
 
@@ -114,15 +115,17 @@ The MCP server accepts only the gateway's tokens: verify them with the gateway's
 
 You need an Owner or Primary Owner of a Team or Enterprise organization.
 
-1. **Add the MCP server as a custom connector** for the organization. For a server that isn't a Verified directory
-   listing, email `mcp-review@anthropic.com` to have Enterprise Managed Auth enabled for it, with the
-   **Organization ID** from Claude's organization settings, as
+1. **Add the MCP server as a custom connector** for the organization. An email to `mcp-review@anthropic.com` is needed
+   only to test at the URL of a published directory listing from another organization, as
    [Anthropic describes](https://claude.com/docs/connectors/building/enterprise-managed-auth#add-your-connector-and-run-the-connection-test).
 2. **Open the connector and choose Set up on the Auto-connect row.** Under **Identity source**, choose
    **Claude-issued** (or **IdP-managed** for Okta).
 3. **Copy the Issuer URL** Claude shows into the gateway's `identity_providers[].issuer`, and restart the gateway.
    If you enter a **Tenant ID**, put the same value in `aud_tenants`.
-4. **Click Test connection.** Claude shows each step, what it sent and what came back.
+4. **Click Test connection.** Claude shows each step, what it sent and what came back. A mistyped issuer, a wrong
+   `aud` or tenant, a refused `resource` and an expired assertion all show as `invalid_client` "client
+   authentication failed" (see below): the gateway's log line `ID-JAG refused before the client's document was
+   fetched` has the actual reason.
 
 ## What differs from Anthropic's recommendations
 
@@ -131,16 +134,32 @@ wag-gateway meets Anthropic's checks for the assertion and the token request. Wh
 | Anthropic | wag-gateway |
 | --- | --- |
 | Express admin setup: a **Connect** button, the `ema_issuer:manage` scope and a setup endpoint | Not supported: the gateway has no sign-in pages. Register the issuer in the configuration (step 3). |
-| Refuse a bad assertion with `invalid_grant`, a bad `resource` with `invalid_target` | Refused too, but before Claude's client is authenticated the answer is an opaque `invalid_client`, so an unauthenticated caller can't test assertions. The gateway's log has the reason. |
+| Refuse a bad assertion with `invalid_grant`, a bad `resource` with `invalid_target` | Claude's client is a metadata document, so the gateway checks the assertion before fetching it and authenticating Claude. Every refusal at that stage (issuer, signature, `aud`, tenant, `client_id`, `resource`, time) is an opaque `invalid_client`, so an unauthenticated caller can't test assertions. Only a replayed assertion (`invalid_grant`) and an unlinked person (`access_denied`) come later. The gateway's log has the reason. |
+| Accept Claude's public client (`https://claude.ai/oauth/mcp-oauth-client-metadata`) as well as `/confidential_client` | Only `/confidential_client`, which authenticates with `private_key_jwt`. Claude uses it because the gateway advertises `private_key_jwt`. |
+| A `resource` claim naming several servers, without a `resource` parameter, passes | Refused: send the `resource` parameter (Claude does). |
+| `aud_tenant` ignored when you use no tenant IDs | Refused when `aud_tenants` isn't set: don't enter a Tenant ID in Claude unless you set `aud_tenants`. |
 | Ignore a trailing slash, host case and default port in `resource` | Exact match: publish the same string in the metadata and the policy. |
 | `aud_tenant` optional | Required when `aud_tenants` is set; omit `aud_tenants` if you don't enter a Tenant ID. |
 | A person unknown to the workspace: `access_denied` naming the cause | `access_denied`, with the same description for every refused person, so a client can't tell who is linked. |
 
-## What was tested
+## What was tested, and what wasn't
 
 The gateway's tests replay Claude's documented token request against stand-ins for `claude.ai` and
 `identity.anthropic.com`, using the fields of Claude's published client documents (`client_id`, `jwks_uri`,
-`private_key_jwt` with ES256) and a Claude-issued assertion in Anthropic's documented shape. The tests also check each
-of Anthropic's "cases to check before launch": another organization's issuer, a replayed assertion, a wrong `aud`,
-`aud_tenant` or `client_id`, a foreign `resource` claim or parameter, an expired assertion and an unknown address.
-Each is refused and no token is issued. It hasn't yet been run against a real Claude organization.
+`private_key_jwt` with ES256) and a Claude-issued assertion in Anthropic's documented shape. They also check
+Anthropic's "cases to check before launch", each refused for its own reason (checked in the gateway's log) with no
+token issued:
+
+- another organization's issuer, differing only in its path, with its keys published;
+- a replayed assertion;
+- a wrong `aud`, `aud_tenant` or `client_id`, or a missing `aud_tenant`;
+- a foreign `resource` claim or parameter;
+- an expired assertion;
+- an unknown address, and `email_verified: false`.
+
+A removed or replaced issuer is simply no longer in the configuration. One issuer can't be registered twice: the
+gateway refuses such a configuration.
+
+**Not verified:** a real Claude organization, Okta as the identity provider, and which `aud` Claude puts in its client
+assertion. The gateway accepts its own `issuer` there; if Claude sends the token endpoint's URL instead, every request
+fails at client authentication.

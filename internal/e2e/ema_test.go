@@ -1,12 +1,17 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/cB-Sigma/wag-gateway/config"
 	"github.com/cB-Sigma/wag-gateway/mockissuer"
 )
 
@@ -55,9 +60,15 @@ func TestClaudeEnterpriseManagedAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idp.Config.Handler = claudeIss.Handler()
+	// Another Claude organization on the same host, keys served too, whose
+	// issuer differs only in its path.
+	other, err := mockissuer.New(idp.URL+"/issuers/q8Zr2kTx", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idp.Config.Handler = mockissuer.Serve(claudeIss, other)
 
-	var logBuf strings.Builder
+	logBuf := &syncBuf{}
 	host := strings.Split(strings.TrimPrefix(claudeURL, "http://"), ":")[0]
 	e := setupLog(t, `  - name: people-claude
     identity_provider: claude-org
@@ -86,7 +97,7 @@ users:
     links:
       - identity_provider: claude-org
         email: alex@example.com
-`, &logBuf)
+`, logBuf)
 
 	// What Claude reads first: the jwt-bearer grant and private_key_jwt in
 	// the authorization server metadata.
@@ -165,9 +176,9 @@ users:
 	// pre-check, which runs before the client's documents are fetched) is
 	// an opaque invalid_client rather than invalid_grant or invalid_target,
 	// so an unauthenticated caller can't test assertions.
-	other, _ := mockissuer.New(idp.URL+"/issuers/q8Zr2kTx", nil) // another organization: the issuer differs only in its path
-	otherTok, _ := other.MintIDJAG("someone", gwIssuer, clientID, map[string]any{"aud": []string{gwIssuer}, "email": "alex@example.com",
-		"exp": other.Now().Unix() + 45})
+	otherTok, _ := other.MintIDJAG("abcdefghijklmnopqrstuvwxyz", gwIssuer, clientID, map[string]any{"aud": []string{gwIssuer},
+		"email": "alex@example.com", "resource": docs, "scope": "docs:read", "aud_tenant": "acme-workspace", "exp": other.Now().Unix() + 45})
+	now := claudeIss.Now().Unix()
 	replayed := mint(nil)
 	if status, _ := exchange(replayed); status != 200 {
 		t.Fatal(status)
@@ -176,27 +187,74 @@ users:
 		assertion string
 		extra     []string
 		want      string
+		reason    string // in the gateway's log
 	}{
-		"issuer of another organization":    {otherTok, nil, "invalid_client"},
-		"assertion presented again":         {replayed, nil, "invalid_grant"},
-		"aud not this gateway":              {mint(map[string]any{"aud": []string{"https://other.example.com"}}), nil, "invalid_client"},
-		"aud_tenant of another workspace":   {mint(map[string]any{"aud_tenant": "other-workspace"}), nil, "invalid_client"},
-		"resource claim not ours":           {mint(map[string]any{"resource": "https://evil.example.com/mcp"}), nil, "invalid_client"},
-		"resource parameter not ours":       {mint(nil), []string{"resource", "https://evil.example.com/mcp"}, "invalid_client"},
-		"client_id claim of another client": {mint(map[string]any{"client_id": "https://other.example.com/client"}), nil, "invalid_client"},
-		"email_verified: false":             {mint(map[string]any{"email_verified": false}), nil, "access_denied"},
-		"address no user has":               {mint(map[string]any{"email": "mallory@example.com"}), nil, "access_denied"},
-		"expired":                           {mint(map[string]any{"exp": claudeIss.Now().Unix() - 120}), nil, "invalid_client"},
+		"issuer of another organization":          {otherTok, nil, "invalid_client", "issuer_unknown"},
+		"assertion presented again":               {replayed, nil, "invalid_grant", "replay"},
+		"aud not this gateway":                    {mint(map[string]any{"aud": []string{"https://other.example.com"}}), nil, "invalid_client", "aud_mismatch"},
+		"aud_tenant of another workspace":         {mint(map[string]any{"aud_tenant": "other-workspace"}), nil, "invalid_client", "aud_tenant_invalid"},
+		"no aud_tenant where aud_tenants are set": {mint(map[string]any{"aud_tenant": nil}), nil, "invalid_client", "aud_tenant_invalid"},
+		"resource claim not ours":                 {mint(map[string]any{"resource": "https://evil.example.com/mcp"}), nil, "invalid_client", "resource_not_allowed"},
+		"resource parameter not ours":             {mint(nil), []string{"resource", "https://evil.example.com/mcp"}, "invalid_client", "resource_mismatch"},
+		"client_id claim of another client":       {mint(map[string]any{"client_id": "https://other.example.com/client"}), nil, "invalid_client", "client_mismatch"},
+		"email_verified: false":                   {mint(map[string]any{"email_verified": false}), nil, "access_denied", "user_unknown"},
+		"address no user has":                     {mint(map[string]any{"email": "mallory@example.com"}), nil, "access_denied", "user_unknown"},
+		"expired":                                 {mint(map[string]any{"iat": now - 165, "exp": now - 120}), nil, "invalid_client", "expired"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The last resource parameter wins in url.Values.Get, so replace it.
+			before := logBuf.Len()
 			status, body := exchangeReplace(t, e.srv.URL, claudeClient, clientID, c.assertion, c.extra...)
 			if status < 400 || body["error"] != c.want {
 				t.Fatalf("%d %v; want %s", status, body, c.want)
 			}
+			// Refused for the reason under test, not another one.
+			if l := logBuf.Since(before); !strings.Contains(l, c.reason) {
+				t.Fatalf("refused, but not for %s:\n%s", c.reason, l)
+			}
 		})
 	}
 }
+
+// email_verified_by_issuer is refused on an issuer that isn't a Claude
+// organization's: an identity provider's email may be any address its
+// administrators set.
+func TestEmailVerifiedByIssuerOnlyForClaude(t *testing.T) {
+	y := baseYAML(t) + "identity_providers:\n  - name: okta\n    issuer: https://acme.okta.com\n    keys: {discovery: true}\n" +
+		"    trust_email: true\n    email_verified_by_issuer: true\ncimd: {enabled: true, allowed_hosts: [claude.ai]}\n"
+	f, err := config.Parse([]byte(y))
+	if err == nil {
+		_, err = config.Build(context.Background(), f, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	if err == nil || !strings.Contains(err.Error(), "only for Claude-issued assertions") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// syncBuf is a log sink the gateway writes to while the test reads it.
+type syncBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Len()
+}
+
+func (s *syncBuf) Since(n int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()[n:]
+}
+
+func (s *syncBuf) String() string { return s.Since(0) }
 
 func exchangeCA(t *testing.T, base, clientID, assertion, ca string, kv ...string) (int, map[string]any) {
 	t.Helper()

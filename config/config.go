@@ -122,9 +122,10 @@ type IdentityProvider struct {
 	MaxAssertionLifetime time.Duration `yaml:"max_assertion_lifetime"`
 	// TrustEmail allows users to be linked by verified email address.
 	TrustEmail bool `yaml:"trust_email"`
-	// EmailVerifiedByIssuer: the issuer's email claim is always a verified
-	// address, though it sends no email_verified (Claude-issued assertions).
-	// Needs trust_email.
+	// EmailVerifiedByIssuer: email links match when the assertion carries
+	// no email_verified (Claude-issued assertions name the address of the
+	// person's Claude account and carry none). Needs trust_email; only on a
+	// Claude issuer. The safety of an email link rests on users[].links.
 	EmailVerifiedByIssuer bool `yaml:"email_verified_by_issuer"`
 	// Clients that may present this provider's grants (default: any
 	// registered client the grant names).

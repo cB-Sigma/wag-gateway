@@ -211,7 +211,7 @@ func Build(ctx context.Context, f *File, logger *slog.Logger) (*Runtime, error) 
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	if len(regs) == 0 {
+	if len(regs) == 0 && len(f.IdentityProviders) == 0 && len(f.EntraPeople) == 0 {
 		logger.Warn("no issuers configured: every token request will be refused")
 	}
 
